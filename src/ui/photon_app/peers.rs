@@ -188,6 +188,7 @@ impl PhotonApp {
         }
         let friends = told.len();
         // Then everyone else the phonebook holds, nearest to us first by node id (BLAKE3 of the device key, XOR distance), direct only: the share of the network this device answers for (docs/phonebook-web.md "The web"), which while the network is small is all of it; the relay is spent on friends alone.
+        // Bytes, not text: the node id hashes the 32-byte device key (raised in text-hash-gate.sh, 2026-11-28).
         let Some(mine) = self.device_keypair.as_ref().map(|k| *blake3::hash(k.public.as_bytes()).as_bytes()) else {
             return;
         };
@@ -201,6 +202,7 @@ impl PhotonApp {
             .filter(|r| Some(r.handle_proof) != own_hp && !told.contains(r.device_pubkey.as_bytes()) && !self.contacts.iter().any(|c| c.handle_proof == r.handle_proof))
             .filter(|r| !crate::network::traverse::gather::is_bogus_addr(&r.ip))
             .map(|r| {
+                // Bytes, not text: a device key.
                 let id = blake3::hash(r.device_pubkey.as_bytes());
                 let mut d = [0u8; 32];
                 for (k, b) in d.iter_mut().enumerate() {

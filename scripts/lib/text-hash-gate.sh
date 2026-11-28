@@ -24,7 +24,7 @@ photon/src/storage/cloud.rs 1
 photon/src/crypto/clutch.rs 3
 photon/src/types/device.rs 1
 photon/src/types/conversation.rs 1
-photon/src/ui/photon_app/peers.rs 1
+photon/src/ui/photon_app/peers.rs 3
 photon/src/types/contact.rs 1
 photon/src/network/traverse/punch.rs 1
 photon/src/ui/avatar.rs 1
