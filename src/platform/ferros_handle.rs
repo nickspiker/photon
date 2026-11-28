@@ -1,5 +1,6 @@
 //! A granted region reached through its handle (ferros SANDBOX.md "Handles"; ferros_sys `Handle`, restated): Photon is masked code, so a load of a region outside its arc lands in the arc, and a shared run or a mailbox view is read and written only as `base + (offset & mask)` with the pair the kernel wrote in the handle table at the arc's start.
 //! The kernel puts a view's handle at the first free pair, so its slot is known only at run time; the table's load takes the slot as an immediate (the only form the checker allows), so each access dispatches over the table's 32 slots to one instance per slot.
+//! The checker's form writes x23 and x22 (the pair) and x21 (the masked offset), which this target does not reserve (it reserves x24 to x28), so every block names them as clobbers: left out, the compiler kept live values there across a read, and v159 died at its first socket bind calling thru a pointer the pair had overwritten (2026-11-28, the Pro: x21 = x23 = the ring's view).
 
 /// The handle table's pairs: 512 bytes of 16-byte pairs.
 pub const SLOTS: u64 = 1 << 5;
@@ -8,7 +9,7 @@ pub const SLOTS: u64 = 1 << 5;
 fn pair_c<const S: u64>() -> (u64, u64) {
     let (b, m): (u64, u64);
     // SAFETY: the table load into the pair registers, the form the checker allows (ferros_sys Handle::pair); the table is read-only to the process and always mapped.
-    unsafe { core::arch::asm!("ldp x23, x22, [x28, #{t}]", "mov {b}, x23", "mov {m}, x22", b = out(reg) b, m = out(reg) m, t = const 16 * S, options(nostack, readonly, preserves_flags)) };
+    unsafe { core::arch::asm!("ldp x23, x22, [x28, #{t}]", "mov {b}, x23", "mov {m}, x22", b = out(reg) b, m = out(reg) m, out("x22") _, out("x23") _, t = const 16 * S, options(nostack, readonly, preserves_flags)) };
     (b, m)
 }
 
@@ -16,14 +17,14 @@ fn pair_c<const S: u64>() -> (u64, u64) {
 fn read64_c<const S: u64>(off: u64) -> u64 {
     let v: u64;
     // SAFETY: the offset masked by the region's own mask before the load (ferros_sys Handle::read64): every address it forms is inside the granted region.
-    unsafe { core::arch::asm!("ldp x23, x22, [x28, #{t}]", "and x21, {o}, x22", "ldr {v}, [x23, x21]", o = in(reg) off, v = out(reg) v, t = const 16 * S, options(nostack, readonly, preserves_flags)) };
+    unsafe { core::arch::asm!("ldp x23, x22, [x28, #{t}]", "and x21, {o}, x22", "ldr {v}, [x23, x21]", o = in(reg) off, v = out(reg) v, out("x21") _, out("x22") _, out("x23") _, t = const 16 * S, options(nostack, readonly, preserves_flags)) };
     v
 }
 
 #[inline(always)]
 fn write64_c<const S: u64>(off: u64, v: u64) {
     // SAFETY: as `read64_c`, a store (ferros_sys Handle::write64); the region is granted read-write or the kernel faults the store.
-    unsafe { core::arch::asm!("ldp x23, x22, [x28, #{t}]", "and x21, {o}, x22", "str {v}, [x23, x21]", o = in(reg) off, v = in(reg) v, t = const 16 * S, options(nostack, preserves_flags)) };
+    unsafe { core::arch::asm!("ldp x23, x22, [x28, #{t}]", "and x21, {o}, x22", "str {v}, [x23, x21]", o = in(reg) off, v = in(reg) v, out("x21") _, out("x22") _, out("x23") _, t = const 16 * S, options(nostack, preserves_flags)) };
 }
 
 macro_rules! by_slot {
