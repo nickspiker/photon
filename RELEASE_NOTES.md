@@ -6,6 +6,8 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+
+## v159
 - **A new device reaches your other devices wherever they are.** After your yes, the new device hands its request to every device of yours over the internet as well as the network it is on, so a phone on mobile data beside it can still add it with a Bluetooth pick, a tap or its words.
 - **Photon never sends you to the bootstrap.** The "look thru fgtw.org" buttons are gone; your Fleet page reads fgtw.org by itself, only when nothing nearby or online has offered a device.
 - **A device that is still joining can send its log.** The join screen has a line to send this device's log, so a join that does not finish can be read from both ends.
@@ -16,6 +18,8 @@ One sentence per line, however long; plain language for the person who installs 
 - **The friend search box shows how the search went.** It glows yellow while a search is out, then green or red with the result.
 - **Glows reach as far as their light does.** The orb's glow, the wordmark's and the press halos fade smoothly instead of stopping at an edge.
 - **Photon on ferros streams beams and takes the microphone.** A beam plays on ferros, an incoming wave rings, and your voice goes out from the phone's microphones.
+
+Built from photon 57a9a5db · chirp fdc25a82 · fgtw 8a1fea4d · fluor f0c67ed3 · ihi 92796ee6 · kete c712e071 · limbus 30ab5cc3 · manifestus 48dfb168 · nunc b518ad11 · opsin 9ff95017 · rarangi 387b44ab · spirix 35d57456 · tapuwae 8ee062fa · tohu 90ffb986 · voca 04dcf2df · vsf ee3886c4
 
 ## v158
 - **Your name and picture are signed by you.** Your preferred name and picture are now signed by your own identity, not by a key anyone who knows your handle could work out, and they live with the rest of your identity on every device of yours.
