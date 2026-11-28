@@ -70,6 +70,36 @@ object PhotonWifiDirect {
         } catch (e: Exception) {
             android.util.Log.w("PhotonWFD", "metered watch unavailable: $e")
         }
+        watchWifi(cm)
+    }
+
+    /**
+     * Say in the log whether Wi-Fi is up and whether Android routes Photon over it (2026-11-28: a phone beside the joiner on the same Wi-Fi heard nothing on the LAN, with no IPv4 at all).
+     * Android sends an app's traffic over the DEFAULT network only; a Wi-Fi it has not validated (no internet seen) or one "switch to mobile data" passed over is up but not ours, and the LAN beside us is then out of reach.
+     * Evidence only: the edge is logged, nothing is rebound.
+     */
+    private fun watchWifi(cm: android.net.ConnectivityManager) {
+        try {
+            val req = android.net.NetworkRequest.Builder().addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI).build()
+            cm.registerNetworkCallback(req, object : android.net.ConnectivityManager.NetworkCallback() {
+                private var said: String? = null
+                override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                    val validated = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    val isDefault = cm.activeNetwork == network
+                    val line = "Wi-Fi up — validated=$validated, Photon's route=${if (isDefault) "this Wi-Fi" else "another network (the LAN here is out of reach)"}"
+                    if (line != said) {
+                        said = line
+                        PhotonLog.i("WIFI", line)
+                    }
+                }
+                override fun onLost(network: android.net.Network) {
+                    said = null
+                    PhotonLog.i("WIFI", "Wi-Fi down")
+                }
+            })
+        } catch (e: Exception) {
+            PhotonLog.w("WIFI", "Wi-Fi watch unavailable: $e")
+        }
     }
 
     fun onPermissionsGranted() {

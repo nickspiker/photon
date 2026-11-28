@@ -2298,6 +2298,8 @@ pub struct PhotonApp {
     join_roots: Option<tohu::SessionIdentity>,
     join_nfc_secret: Option<[u8; 32]>,
     join_req: Option<crate::network::fgtw::fleet::BindRequest>,
+    /// The request frame last handed over the internet (Do::HandFar), sent straight to each device the resolve names.
+    join_far_frame: Option<Vec<u8>>,
     /// The join's radios while the machine holds them on: the BLE beacon for the request stamp, the NFC tap secret.
     join_beacon: Option<crate::network::pairing_beacon::AnnounceGuard>,
     join_nfc: Option<crate::network::pairing_nfc::ServeGuard>,
@@ -2614,9 +2616,10 @@ pub struct PhotonApp {
     join_startfresh_hit_id: HitId,
     /// "Copy words" tappable on the JOIN words screen — puts the space-separated pairing words on the clipboard so they can ride any channel (email, messenger) to the device that types them, instead of being read + retyped by hand.
     join_copywords_hit_id: HitId,
-    /// "My devices aren't nearby: ask through fgtw.org" on the JOIN words screen, and "Not nearby? Look through fgtw.org" on the Add-device screen (local first, 2026-11-10).
+    /// "Not in range? Show words to copy/paste or dictate" on the JOIN screen.
     join_mailbox_hit_id: HitId,
-    add_mailbox_hit_id: HitId,
+    /// "Send this device's log" on the JOIN screen: a joiner's log, filed before it is in the fleet.
+    join_sendlog_hit_id: HitId,
     /// The join watch thread's registry flag: set when the Join machine says fgtw.org holds the request (Do::Watch { registry }), after which the thread also reads fgtw.org's copy of the chain.
     join_mailbox: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// The Security page's removal (fgtw::flow::depart::Removal): the handle box after Remove, its Unbind and Cancel pills, and the typed handle's proof running off the UI thread (with whether it is for "Copy, then release").
@@ -3629,6 +3632,7 @@ impl PhotonApp {
             join_roots: None,
             join_nfc_secret: None,
             join_req: None,
+            join_far_frame: None,
             join_beacon: None,
             join_nfc: None,
             join_tx: None,
@@ -3756,7 +3760,7 @@ impl PhotonApp {
             join_startfresh_hit_id: HIT_NONE,
             join_copywords_hit_id: HIT_NONE,
             join_mailbox_hit_id: HIT_NONE,
-            add_mailbox_hit_id: HIT_NONE,
+            join_sendlog_hit_id: HIT_NONE,
             join_mailbox: None,
             release_confirm_tb: None,
             release_confirm_base: HIT_NONE,
@@ -4732,6 +4736,10 @@ enum JoinUpdate {
     Minted(Result<(crate::network::fgtw::fleet::BindRequest, Vec<u8>), String>),
     /// fgtw.org's registry answered Do::PostRegistry.
     Posted(Result<(), String>),
+    /// Do::HandFar resolved the fleet's devices: each one's published address (and another) to hand the request to straight.
+    FarDirect(Vec<([u8; 32], std::net::SocketAddr, Option<std::net::SocketAddr>)>),
+    /// Do::HandFar's answer: whether any device of the fleet took the request (its open pipe delivered it).
+    FarHanded(bool),
     /// This device is now in the fleet — hand off to the normal attest. Carries the fleet key recovered from the fan-out (None = bound but the green-confirm rotation hasn't landed yet; the post-attest sync retries) plus the session roots derived ONCE at join start, so the attest skips the second ~1s memory-hard proof.
     Joined(Option<[u8; 32]>, tohu::SessionIdentity),
     /// A device of the fleet picked this one (`bind_select`, its sender checked against the fleet's chain): the green, carrying that device and its name. Nothing is bound yet; the keys follow the person's Add.

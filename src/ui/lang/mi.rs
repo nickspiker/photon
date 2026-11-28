@@ -124,7 +124,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "E whakamana ana i tō handle…".into(),
             1 => "E taki ana mēnā ko tēnei pūrere tētahi o ōu…".into(),
-            2 => "E pātai ana ki a fgtw.org mō tō handle…".into(),
+            2 => "E kimi ana i tō handle…".into(),
             3 => "E huaki ana i te pātaka hiri o tēnei pūrere…".into(),
             _ => "E uta ana i ō kōrero…".into(),
         },
@@ -512,6 +512,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "Kāore anō he rangitaki hei tuku".into(),
         Msg::SendingLog(size) => format!("E tuku ana i te rangitaki ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Kāore e taea te tuku: kāore i te takiuru".into(),
+        Msg::JoinSendLog => "Tukuna te pūkete o tēnei pūrere".into(),
         Msg::DiagRecordInspect { ts, lines } => if lines == 1 { format!("Rēkoata VSF \u{00b7} {ts} \u{00b7} {} rārangi \u{00b7} pāwhiritia a Hoki mō te rārangi katoa", fmt_mag(1)) } else { format!("Rēkoata VSF \u{00b7} {ts} \u{00b7} {} ngā rārangi \u{00b7} pāwhiritia a Hoki mō te rārangi katoa", fmt_mag(lines as u64)) }.into(),
         Msg::DiagDecoding => "E wetewete ana i te rangitaki\u{2026}".into(),
         Msg::DiagMeta { count, size } => if count == 1 { format!("{} rēkoata \u{00b7} {size} \u{00b7} ko te hou kei raro \u{00b7} pāwhiritia he rārangi mō tōna VSF", fmt_mag(1)) } else { format!("{} ngā rēkoata \u{00b7} {size} \u{00b7} ko te hou kei raro \u{00b7} pāwhiritia he rārangi mō tōna VSF", fmt_mag(count as u64)) }.into(),

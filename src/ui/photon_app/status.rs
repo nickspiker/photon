@@ -500,7 +500,7 @@ impl PhotonApp {
         let mut rotations_after: Vec<([u8; 32], Vec<u8>, [u8; 32])> = Vec::new();
         let mut addresses_after: Vec<crate::network::fgtw::PeerRecord> = Vec::new();
         // The join over the mesh, deferred likewise: binding request frames handed to this sponsor (for the Add machine, screen up or not), and fan-outs handed to this device.
-        let mut bind_reqs_after: Vec<(Vec<u8>, std::net::SocketAddr)> = Vec::new();
+        let mut bind_reqs_after: Vec<(Vec<u8>, std::net::SocketAddr, [u8; 32])> = Vec::new();
         // Fleet devices heard on this network while joining: told to the Join machine after the drain.
         let mut join_heard_after: Vec<([u8; 32], std::net::SocketAddr)> = Vec::new();
         // Own-handle LAN beacons heard this drain, for the Add machine (it marks the device nearby).
@@ -3272,7 +3272,7 @@ impl PhotonApp {
                             }
                             // A device under our handle that is none of ours is a joiner: its binding request rides PT, which opens a transfer only for a device vouched for.
                             if !self.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(dk)) {
-                                crate::network::status::admit_lan_device(dk, super::join::BIND_REQ_MAX);
+                                crate::network::status::admit_lan_device(dk, crate::network::status::BIND_REQ_MAX);
                             }
                             if !self.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(dk)) && !self.lan_heard.iter().any(|(k, _)| *k == dk) {
                                 let to = std::net::SocketAddr::from((local_ip, port));
@@ -4572,8 +4572,8 @@ impl PhotonApp {
                 }
                 // A joining device's request: the Add machine checks it is for OUR fleet and fresh, and keeps it so the candidate is on the AddDevice screen the moment the human opens it — the request arrives whenever the joiner hears us beacon, not when the screen happens to be up.
                 // The human at that screen is still the gate, the words the selector; nothing binds without them.
-                StatusUpdate::BindReqFrame { bytes, from, .. } => {
-                    bind_reqs_after.push((bytes, from));
+                StatusUpdate::BindReqFrame { bytes, from, sender_pubkey } => {
+                    bind_reqs_after.push((bytes, from, sender_pubkey.key));
                 }
                 // A fan-out for our fleet (a sibling's grow or rotation), or for the fleet this device is joining (the sponsor's grow — its key).
                 StatusUpdate::FleetStatePushed { handle_proof, sealed, sender_pubkey } => {
@@ -5991,9 +5991,12 @@ impl PhotonApp {
             changed!();
         }
         // The Add machine lives the whole session and every own-handle beacon is a step: the screen moves only when what its page draws (`add_view`) moved.
-        for (bytes, from) in bind_reqs_after {
+        for (bytes, from, sender) in bind_reqs_after {
             let before = self.add_view.clone();
-            self.add_step(fgtw::flow::Event::Frame { bytes: &bytes, from: Some(from) });
+            // Nearby only when its device beaconed on this network: a request handed over the internet (or the relay) is held as fgtw.org's copy would be, picked by Bluetooth, NFC or its words, never by a touch.
+            let near = from != crate::network::status::RELAY_ADDR && self.lan_heard.iter().any(|(k, _)| *k == sender);
+            crate::logf!("ADD-DEVICE: a binding request from {} ({})", crate::fp(&sender), if near { "on this network" } else { "from another network" });
+            self.add_step(fgtw::flow::Event::Frame { bytes: &bytes, from: near.then_some(from) });
             if self.add_view != before {
                 changed!();
             }

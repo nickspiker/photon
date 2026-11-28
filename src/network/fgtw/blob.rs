@@ -298,14 +298,14 @@ pub fn put_blob_blocking(
 
 /// Submits the on-device diagnostic log to FGTW (the "press log → it lands where the dev can pull it" flow).
 /// The log and its note are sealed to the maintainer's log key alone ([`crate::crypto::log_seal`], ferros docs/PHOTON.md M6) and filed under this identity's handle proof, so the maintainer finds them by typing the handle and nobody else can open them.
-/// Sends `log_submit`, signed by this device for its identity: the worker files only for a current member of that fleet. Storing on FGTW instead of on-device is deliberate for now: an outbound HTTPS POST is NAT-immune, so it works exactly where the P2P path is failing, and it needs no USB pull. Each submission is filed by its own time, so this ADDS to a device's log history rather than overwriting.
+/// Sends `log_submit`, signed by this device for its identity: the worker files only for a current member of that fleet, or for a device joining it that carries its binding request (`join`). Storing on FGTW instead of on-device is deliberate for now: an outbound HTTPS POST is NAT-immune, so it works exactly where the P2P path is failing, and it needs no USB pull. Each submission is filed by its own time, so this ADDS to a device's log history rather than overwriting.
 #[cfg(target_os = "ferros")]
-pub fn put_log_blocking(_log_bytes: &[u8], _note: &str, _device_keypair: &Keypair, _handle_proof: &[u8; 32]) -> Result<(), BlobError> {
+pub fn put_log_blocking(_log_bytes: &[u8], _note: &str, _device_keypair: &Keypair, _handle_proof: &[u8; 32], _join: Option<&super::fleet::BindRequest>) -> Result<(), BlobError> {
     unreachable_from_ferros()
 }
 
 #[cfg(not(target_os = "ferros"))]
-pub fn put_log_blocking(log_bytes: &[u8], note: &str, device_keypair: &Keypair, handle_proof: &[u8; 32]) -> Result<(), BlobError> {
+pub fn put_log_blocking(log_bytes: &[u8], note: &str, device_keypair: &Keypair, handle_proof: &[u8; 32], join: Option<&super::fleet::BindRequest>) -> Result<(), BlobError> {
     let client = reqwest::blocking::Client::builder()
         // 300s: a capped-at-24MB log on a slow cellular uplink (1 Mbps up ≈ 3+ min) must finish, not die mid-body as "error sending request".
         .timeout(std::time::Duration::from_secs(300))
@@ -321,6 +321,10 @@ pub fn put_log_blocking(log_bytes: &[u8], note: &str, device_keypair: &Keypair, 
     // The note rides only when the user typed one; a blank one is simply absent.
     if let Some(note) = sealed.note {
         fields.push(("note".to_string(), VsfType::v(b'e', note)));
+    }
+    // A device still joining is no member yet: its own signed binding request admits the log instead, checked by the worker as the registry checks one (fresh, the identity's co-signature), so only someone holding the handle can file under it.
+    if let Some(req) = join {
+        fields.extend(super::fleet::bindreq_fields(req));
     }
 
     // ONE RETRY ON A WINDOW REFUSAL (2026-09-17, Theresa's "timestamp outside valid window" on every submit): the worker's refusal carries its own clock; adopt it as photon's time base and sign the document again, so its creation time is stamped afresh. The server judging the window is the time source that matters for this frame.
@@ -855,7 +859,7 @@ mod log_capability_tests {
         let hp = [0x11u8; 32];
         let payload = b"SMOKE photon.log capability roundtrip payload".to_vec();
 
-        put_log_blocking(&payload, "smoke note", &kp, &hp).expect("submit");
+        put_log_blocking(&payload, "smoke note", &kp, &hp, None).expect("submit");
 
         let keys = log_list_by_proof_blocking(&hp).expect("list");
         assert!(!keys.is_empty(), "no keys listed under the proof after submit");

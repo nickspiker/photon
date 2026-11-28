@@ -109,7 +109,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "Proving your handle…".into(),
             1 => "Checking this device is one of yours…".into(),
-            2 => "Asking fgtw.org about your handle…".into(),
+            2 => "Looking up your handle…".into(),
             3 => "Opening this device’s sealed store…".into(),
             _ => "Loading your conversations…".into(),
         },
@@ -623,6 +623,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "No log to send yet".into(),
         Msg::SendingLog(size) => format!("Sending log ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Can't send: not signed in".into(),
+        Msg::JoinSendLog => "Send this device’s log".into(),
         Msg::DiagRecordInspect { ts, lines } => format!("Record VSF \u{00b7} {ts} \u{00b7} {} {} \u{00b7} tap Back for the list", fmt_mag(lines as u64), if lines == 1 { "line" } else { "lines" }).into(),
         Msg::DiagDecoding => "Decoding log\u{2026}".into(),
         Msg::DiagMeta { count, size } => format!("{} {} \u{00b7} {size} \u{00b7} newest at the bottom \u{00b7} tap a row for its VSF", fmt_mag(count as u64), if count == 1 { "record" } else { "records" }).into(),

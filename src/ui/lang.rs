@@ -651,6 +651,8 @@ pub enum Msg<'a> {
     /// The pre-formatted size (unit_size: `n KiB`, or the bare hex bit count).
     SendingLog(&'a str),
     CantSendNotSignedIn,
+    /// The joining device's press to send its log before it is in the fleet (filed under the identity it is joining).
+    JoinSendLog,
     DiagRecordInspect { ts: &'a str, lines: usize },
     DiagDecoding,
     DiagMeta { count: usize, size: &'a str },

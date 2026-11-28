@@ -805,6 +805,14 @@ impl PhotonApp {
                     Err(e) => self.join_step(fgtw::flow::Event::Minted { t: 0, result: Err(&e) }),
                 },
                 JoinUpdate::Posted(r) => self.join_step(fgtw::flow::Event::Posted { result: r.as_ref().map(|_| ()).map_err(|e| e.as_str()) }),
+                JoinUpdate::FarDirect(devices) => {
+                    for (dev, addr, alt) in devices {
+                        if let Some(frame) = self.join_far_frame.clone() {
+                            self.send_frame_direct(frame, dev, addr, alt);
+                        }
+                    }
+                }
+                JoinUpdate::FarHanded(reached) => self.join_step(fgtw::flow::Event::FarHanded { reached }),
                 JoinUpdate::Joined(fleet_key, session) => {
                     // In the fleet: the machine stops the radios and withdraws a registry copy.
                     self.join_step(fgtw::flow::Event::InFleet);

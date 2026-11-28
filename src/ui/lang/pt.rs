@@ -125,7 +125,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "Provando seu handle…".into(),
             1 => "Verificando se este dispositivo é um dos seus…".into(),
-            2 => "Perguntando ao fgtw.org sobre seu handle…".into(),
+            2 => "Procurando seu handle…".into(),
             3 => "Abrindo o cofre selado deste dispositivo…".into(),
             _ => "Carregando suas conversas…".into(),
         },
@@ -518,6 +518,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "Ainda não há registro para enviar".into(),
         Msg::SendingLog(size) => format!("Enviando registro ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Não dá para enviar: sem sessão ativa".into(),
+        Msg::JoinSendLog => "Enviar o log deste dispositivo".into(),
         Msg::DiagRecordInspect { ts, lines } => format!("Entrada VSF \u{00b7} {ts} \u{00b7} {} {} \u{00b7} toque em Voltar para a lista", fmt_mag(lines as u64), if lines == 1 { "linha" } else { "linhas" }).into(),
         Msg::DiagDecoding => "Decodificando o registro\u{2026}".into(),
         Msg::DiagMeta { count, size } => format!("{} {} \u{00b7} {size} \u{00b7} as mais novas embaixo \u{00b7} toque numa linha para ver o VSF dela", fmt_mag(count as u64), if count == 1 { "entrada" } else { "entradas" }).into(),

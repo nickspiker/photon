@@ -138,7 +138,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "Доводимо твій handle…".into(),
             1 => "Перевіряємо, що цей пристрій твій…".into(),
-            2 => "Питаємо fgtw.org про твій handle…".into(),
+            2 => "Шукаємо твій handle…".into(),
             3 => "Відкриваємо запечатаний сейф цього пристрою…".into(),
             _ => "Завантажуємо твої розмови…".into(),
         },
@@ -523,6 +523,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "Поки що нема чого надсилати".into(),
         Msg::SendingLog(size) => format!("Надсилаю журнал ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Не можу надіслати: ідентичності нема".into(),
+        Msg::JoinSendLog => "Надіслати лог цього пристрою".into(),
         Msg::DiagRecordInspect { ts, lines } => format!("Запис VSF \u{00b7} {ts} \u{00b7} {} {} \u{00b7} торкнись Назад, щоб побачити список", fmt_mag(lines as u64), plural(lines as u64, "рядок", "рядки", "рядків")).into(),
         Msg::DiagDecoding => "Розбираю журнал\u{2026}".into(),
         Msg::DiagMeta { count, size } => format!("{} {} \u{00b7} {size} \u{00b7} найновіше внизу \u{00b7} торкнись рядка, щоб побачити його VSF", fmt_mag(count as u64), plural(count as u64, "запис", "записи", "записів")).into(),

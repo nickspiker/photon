@@ -137,7 +137,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "Preuve de ton handle…".into(),
             1 => "On vérifie que cet appareil est l’un des tiens…".into(),
-            2 => "On interroge fgtw.org sur ton handle…".into(),
+            2 => "On cherche ton handle…".into(),
             3 => "Ouverture du coffre scellé de cet appareil…".into(),
             _ => "Chargement de tes conversations…".into(),
         },
@@ -521,6 +521,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "Pas encore de journal à envoyer".into(),
         Msg::SendingLog(size) => format!("Envoi du journal ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Envoi impossible : aucune session ouverte".into(),
+        Msg::JoinSendLog => "Envoyer le journal de cet appareil".into(),
         Msg::DiagRecordInspect { ts, lines } => format!("Entrée VSF \u{00b7} {ts} \u{00b7} {} {} \u{00b7} touche Retour pour la liste", fmt_mag(lines as u64), if lines == 1 { "ligne" } else { "lignes" }).into(),
         Msg::DiagDecoding => "Décodage du journal\u{2026}".into(),
         Msg::DiagMeta { count, size } => format!("{} {} \u{00b7} {size} \u{00b7} la plus récente en bas \u{00b7} touche une ligne pour son VSF", fmt_mag(count as u64), if count == 1 { "entrée" } else { "entrées" }).into(),

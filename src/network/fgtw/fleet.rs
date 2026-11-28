@@ -336,23 +336,33 @@ pub fn make_bind_request(device_key: &impl FleetSigner, identity_seed: &[u8; 32]
 }
 
 /// Post an already-built binding request to the seed's registry (the `bindreq_put` body, field for field). `Err("device_owned…")` is the seed's one-owner verdict and stays a verdict; any other error is the seed being unreachable — the LAN copy carries the request regardless.
+/// A binding request's fields as the worker reads them (its `parse_bindreq_section`): the registry post, and a joiner's log submit, which the request admits.
+pub fn bindreq_fields(req: &BindRequest) -> Vec<(String, vsf::VsfType)> {
+    let mut f = vec![
+        ("dk".to_string(), vsf::VsfType::ke(req.device_pubkey.to_vec())),
+        ("t".to_string(), vsf::VsfType::e(vsf::types::EtType::e6(req.t))),
+        ("ds".to_string(), vsf::VsfType::ge(eggs_to_bytes(&req.device_sig))),
+        ("is".to_string(), vsf::VsfType::ge(req.identity_sig.clone())),
+    ];
+    if let Some(b) = &req.bundle {
+        f.push(("kb".to_string(), vsf::VsfType::ge(b.to_bytes())));
+    }
+    if let Some(p) = &req.plate {
+        f.push(("pl".to_string(), vsf::VsfType::hb(p.to_vec())));
+    }
+    if req.plate_kind != fgtw::fleet::plate::UNSTATED {
+        f.push(("pk".to_string(), vsf::VsfType::u(req.plate_kind as usize, false)));
+    }
+    f.push(("nh".to_string(), vsf::VsfType::hb(req.nfc_hash.to_vec())));
+    f
+}
+
 pub fn bindreq_post(req: &BindRequest, handle_proof: &[u8; 32]) -> Result<(), String> {
     let mut section = vsf::VsfSection::new("bindreq_put");
     section.add_field("hp", vsf::VsfType::hP(handle_proof.to_vec()));
-    section.add_field("dk", vsf::VsfType::ke(req.device_pubkey.to_vec()));
-    section.add_field("t", vsf::VsfType::e(vsf::types::EtType::e6(req.t)));
-    section.add_field("ds", vsf::VsfType::ge(eggs_to_bytes(&req.device_sig)));
-    section.add_field("is", vsf::VsfType::ge(req.identity_sig.clone()));
-    if let Some(b) = &req.bundle {
-        section.add_field("kb", vsf::VsfType::ge(b.to_bytes()));
+    for (name, value) in bindreq_fields(req) {
+        section.add_field(&name, value);
     }
-    if let Some(p) = &req.plate {
-        section.add_field("pl", vsf::VsfType::hb(p.to_vec()));
-    }
-    if req.plate_kind != fgtw::fleet::plate::UNSTATED {
-        section.add_field("pk", vsf::VsfType::u(req.plate_kind as usize, false));
-    }
-    section.add_field("nh", vsf::VsfType::hb(req.nfc_hash.to_vec()));
     let body = vsf::VsfBuilder::new()
         .creation_time_oscillations(vsf::eagle_time_oscillations())
         .add_section_direct(section)

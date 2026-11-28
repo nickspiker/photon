@@ -126,7 +126,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "तुम्हारा हैंडल साबित हो रहा है…".into(),
             1 => "जाँच रहे हैं कि यह डिवाइस तुम्हारा ही है…".into(),
-            2 => "fgtw.org से तुम्हारे हैंडल के बारे में पूछ रहे हैं…".into(),
+            2 => "तुम्हारा हैंडल ढूँढ रहे हैं…".into(),
             3 => "इस डिवाइस की सीलबंद तिजोरी खुल रही है…".into(),
             _ => "तुम्हारी बातचीत लोड हो रही है…".into(),
         },
@@ -517,6 +517,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "अभी भेजने लायक़ कोई लॉग नहीं".into(),
         Msg::SendingLog(size) => format!("लॉग भेजा जा रहा है ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "भेजा नहीं जा सकता: अंदर नहीं हो".into(),
+        Msg::JoinSendLog => "इस डिवाइस का लॉग भेजो".into(),
         // "लाइन" तिर्यक बहुवचन में "लाइनें" हो जाती है, इसलिए यहाँ शाखा चाहिए।
         Msg::DiagRecordInspect { ts, lines } => format!("रिकॉर्ड VSF \u{00b7} {ts} \u{00b7} {} {} \u{00b7} सूची के लिए वापस दबाओ", fmt_mag(lines as u64), if lines == 1 { "लाइन" } else { "लाइनें" }).into(),
         Msg::DiagDecoding => "लॉग डिकोड हो रहा है\u{2026}".into(),

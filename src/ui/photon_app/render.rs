@@ -1852,6 +1852,22 @@ impl PhotonApp {
                         None,
                     );
                 }
+                // "Send this device's log": a joiner cannot reach Diagnostics, and a join that fails is read from both ends (owner 2026-11-28). The line says what happened to the last send: sending, sent, or why not.
+                {
+                    y += line_h * 1.1;
+                    let size = line_h * 0.62;
+                    let label = if self.log_submit_inflight {
+                        tr(Msg::SendingLog(&crate::unit_size(crate::log_size_bytes(), crate::SizeUnit::KiB))).into_owned()
+                    } else if let Some(t) = self.ready_toast.as_ref() {
+                        t.clone()
+                    } else {
+                        tr(Msg::JoinSendLog).into_owned()
+                    };
+                    // WHY/PROOF (a rect, not the paint): the line's padded tap band, as Start fresh above, before the text paints.
+                    let half_w = buf_w as f32 * 0.4;
+                    claim_hit_rect_under(&mut chrome.hit_test_map, canvas.pixels, buf_w, buf_h, (cx - half_w) as isize, (y - size * 0.8) as isize, (cx + half_w) as isize, (y + size * 0.8) as isize, self.join_sendlog_hit_id);
+                    ctx.text.draw_text_center(&mut canvas, &label, cx, y, &TextStyle::new(size, fluor::theme::HINT_COLOUR).weight(500).font("Oxanium"), None, None);
+                }
                 }
             } else {
                 // Hint slot — static "handle" label below the textbox. Tells the user what to type.
@@ -5509,23 +5525,6 @@ impl PhotonApp {
                     y += row_h;
                 }
                 y += gap;
-            }
-            // The fgtw.org opt-in (local first, 2026-11-10): binding requests from devices that aren't nearby are read only on this tap, once per tap; it reads as in progress while the read is out.
-            let listing = add_view.as_ref().is_some_and(|v| v.listing);
-            {
-                let (label, colour) = if listing {
-                    (tr(fgtw::text::Msg::AddLookingFgtw), fluor::theme::HINT_COLOUR)
-                } else {
-                    (tr(fgtw::text::Msg::AddLookFgtw), *theme::CONTACT_NAME_COLOUR)
-                };
-                let size = u * 0.45;
-                // WHY/PROOF (a rect, not the paint): the line's tap band, as a nearby row's, before the label paints.
-                if !listing {
-                    let half_w = buf_w as f32 * 0.42;
-                    claim_hit_rect_under(&mut chrome.hit_test_map, canvas.pixels, buf_w, buf_h, (cx - half_w) as isize, y as isize, (cx + half_w) as isize, (y + size * 2.) as isize, self.add_mailbox_hit_id);
-                }
-                ctx.text.draw_text_center(&mut canvas, &label, cx, y + size, &TextStyle::new(size, colour).font("Oxanium"), None, None);
-                y += size * 2. + gap;
             }
             // Status row, from the machine's view.
             let (status, typo) = Self::add_status_line(add_view.as_ref(), self.session.as_ref().map(|s| s.identity_seed));

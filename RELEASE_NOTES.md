@@ -6,6 +6,16 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **A new device reaches your other devices wherever they are.** After your yes, the new device hands its request to every device of yours over the internet as well as the network it is on, so a phone on mobile data beside it can still add it with a Bluetooth pick, a tap or its words.
+- **Photon never sends you to the bootstrap.** The "look thru fgtw.org" buttons are gone; your Fleet page reads fgtw.org by itself, only when nothing nearby or online has offered a device.
+- **A device that is still joining can send its log.** The join screen has a line to send this device's log, so a join that does not finish can be read from both ends.
+- **Computers hear and are heard on every network they are on.** Photon listens for and announces itself on each network a computer is connected to, not just the one its default route uses, which on Windows is often a virtual adapter.
+- **Every device keeps the whole phonebook, your friends first.** When your address changes, every device in your phonebook hears it at once, and a device that moves networks says so straight away.
+- **Friends on your own network are reached directly.** A device behind the same router as you is reached at its address on your network, a network address from somewhere else is never tried, and a temporary IPv6 address is never published.
+- **Large messages that fall back to a direct connection arrive.** A transfer that could not get thru as packets and fell back to a direct connection is now read and delivered, whatever kind it is.
+- **The friend search box shows how the search went.** It glows yellow while a search is out, then green or red with the result.
+- **Glows reach as far as their light does.** The orb's glow, the wordmark's and the press halos fade smoothly instead of stopping at an edge.
+- **Photon on ferros streams beams and takes the microphone.** A beam plays on ferros, an incoming wave rings, and your voice goes out from the phone's microphones.
 
 ## v158
 - **Your name and picture are signed by you.** Your preferred name and picture are now signed by your own identity, not by a key anyone who knows your handle could work out, and they live with the rest of your identity on every device of yours.

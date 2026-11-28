@@ -126,7 +126,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "Inathibitisha handle yako…".into(),
             1 => "Inahakikisha kifaa hiki ni chako…".into(),
-            2 => "Inauliza fgtw.org kuhusu handle yako…".into(),
+            2 => "Inatafuta handle yako…".into(),
             3 => "Inafungua hazina iliyotiwa lakiri ya kifaa hiki…".into(),
             _ => "Inapakia mazungumzo yako…".into(),
         },
@@ -516,6 +516,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "Bado hakuna kumbukumbu za kutuma".into(),
         Msg::SendingLog(size) => format!("Inatuma kumbukumbu ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Haiwezi kutuma: hujaingia".into(),
+        Msg::JoinSendLog => "Tuma kumbukumbu ya kifaa hiki".into(),
         // "mstari" ni ngeli ya m-/mi-: umoja "mstari", wingi "mistari" — idadi huamua umbo.
         Msg::DiagRecordInspect { ts, lines } => if lines == 1 { format!("Rekodi VSF \u{00b7} {ts} \u{00b7} mstari {} \u{00b7} gusa Rudi kwa orodha", fmt_mag(1)) } else { format!("Rekodi VSF \u{00b7} {ts} \u{00b7} mistari {} \u{00b7} gusa Rudi kwa orodha", fmt_mag(lines as u64)) }.into(),
         Msg::DiagDecoding => "Inasimbua kumbukumbu\u{2026}".into(),

@@ -89,7 +89,7 @@ pub fn heard() -> Vec<HeardBeacon> {
     HEARD.lock().unwrap().clone()
 }
 
-/// Shared ingest for every courier: dedupe + store every advertised service UUID heard while scanning. There is no magic prefix to pre-filter on — the beacon is indistinguishable from any random service UUID by design — so the sponsor's matcher does the selection by recomputing each public-list entry's [`fgtw::pair::beacon_id`] and intersecting. Room noise that never matches is simply never looked up. No per-UUID log (without a magic, every fitness tracker in the room would spam it).
+/// Shared ingest for every courier: dedupe + store every advertised service UUID heard while scanning. There is no magic prefix to pre-filter on — the beacon is indistinguishable from any random service UUID by design — so the sponsor's matcher does the selection by recomputing each held request's [`fgtw::pair::beacon_id`] and intersecting. Each UUID is logged once per scan, the first time it is heard.
 pub fn on_uuid_heard(uuid: [u8; BEACON_UUID_LEN]) {
     if !*SCANNING.lock().unwrap() {
         return; // scan already stopped; late callback
@@ -111,6 +111,8 @@ pub fn on_uuid_heard(uuid: [u8; BEACON_UUID_LEN]) {
         }
     };
     if first {
+        // Once per beacon per scan, and a scan runs only while the Fleet page is open: a join that never lights a row leaves the beacons it did hear in the log (2026-11-28, a Windows joiner on a phone that heard nothing anyone could see).
+        crate::logf!("BLE: a beacon heard while scanning ({}); a held request it matches lights its row", hex::encode(&uuid[..4]));
         if let Some(wake) = WAKER.lock().unwrap().as_ref() {
             wake();
         }
@@ -433,8 +435,20 @@ mod imp {
                 publisher.Advertisement()?.ManufacturerData()?.Append(&md)?;
                 publisher.Start()?;
                 crate::log("BEACON: WinRT advertise started");
+                // Start returns before the radio does: a publisher the OS aborts (Bluetooth off, no adapter, a policy) says so only in its status, so it is read once the radio has had a second, and an abort is said (2026-11-28: a Windows joiner a phone never heard).
+                let mut checked = false;
+                let started = std::time::Instant::now();
                 while !stop.load(Ordering::Relaxed) {
                     std::thread::sleep(std::time::Duration::from_millis(200));
+                    if !checked && started.elapsed() >= std::time::Duration::from_secs(1) {
+                        checked = true;
+                        // BluetoothLEAdvertisementPublisherStatus: 0 Created, 1 Waiting, 2 Started, 3 Stopping, 4 Stopped, 5 Aborted.
+                        match publisher.Status() {
+                            Ok(s) if s.0 == 2 => crate::log("BEACON: WinRT advertise is on the air"),
+                            Ok(s) => crate::logf!("BEACON: WinRT advertise is NOT on the air (publisher status {}; 5 = aborted: Bluetooth off or no adapter)", s.0),
+                            Err(e) => crate::logf!("BEACON: WinRT advertise status unreadable: {}", e),
+                        }
+                    }
                 }
                 publisher.Stop()?;
                 crate::log("BEACON: WinRT advertise stopped");

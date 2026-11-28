@@ -6,9 +6,6 @@ use super::*;
 use fgtw::flow::join::{Do, JoinNote, Phase};
 use fgtw::pq::FleetSigner;
 
-/// The largest transfer a joiner heard under our handle may open on a sponsor: its binding request, every egg included (about 10 KB with SPHINCS+), with room to spare.
-pub(super) const BIND_REQ_MAX: u32 = 1 << 15;
-
 /// The largest transfer a device of the fleet we are joining may open on us: its chain (every op carries its eggs, about 10 KB each) or a fan-out.
 pub(super) const JOIN_HANDOFF_MAX: u32 = 1 << 21;
 
@@ -170,6 +167,7 @@ impl PhotonApp {
                 }
                 Do::Ble(None) => self.join_beacon = None,
                 Do::Nfc(s) => self.join_nfc = s.map(|s| crate::network::pairing_nfc::serve_guard(&s)),
+                Do::HandFar { frame } => self.join_hand_far(frame),
                 Do::PostRegistry => self.join_post(),
                 Do::Withdraw => {
                     let (Some(roots), Some(kp)) = (self.join_roots, self.device_keypair.clone()) else { continue };
@@ -216,6 +214,67 @@ impl PhotonApp {
             let req = crate::network::fgtw::fleet::make_bind_request(&device_key, &roots.identity_seed, &roots.handle_proof, &secret);
             let r = crate::network::fgtw::protocol::build_bind_req_vsf(&req, &roots.handle_proof, device_key.keypair().secret.as_bytes()).map(|frame| (req, frame));
             crate::log_err!(tx.send(JoinUpdate::Minted(r)), "the minted request to the UI thread");
+            if let Some(w) = wake.as_ref() {
+                super::wake_ui(w);
+            }
+        });
+    }
+
+    /// Do::HandFar: the request to every device of the fleet wherever it is (owner 2026-11-28: a sponsor on mobile data beside this device had no way to hold it).
+    /// The look-up names the fleet's devices and where each published itself (a brand-new device has no peer to ask, so this read is the first attest's own); each gets the request straight at its address (a sponsor with its Fleet page open admits it) and over its relay pipe, the path that crosses any NAT.
+    /// The answer is whether any open pipe took it: only when none did, and nobody answered on this network, does fgtw.org's registry get it.
+    fn join_hand_far(&mut self, frame: Vec<u8>) {
+        let (Some(roots), Some(tx), Some(kp)) = (self.join_roots, self.join_tx.clone(), self.device_keypair.clone()) else { return };
+        self.join_far_frame = Some(frame.clone());
+        let wake = self.event_proxy.clone();
+        crate::network::http::runtime().spawn(async move {
+            let mut devices: Vec<([u8; 32], std::net::SocketAddr, Option<std::net::SocketAddr>)> = Vec::new();
+            let mut keys: Vec<[u8; 32]> = Vec::new();
+            match crate::network::fgtw::phonebook_client::fetch_devices(&roots.handle_proof).await {
+                Ok((_view, addresses, sets)) => {
+                    for rec in addresses {
+                        let dev = rec.device_pubkey();
+                        if dev == kp.public.to_bytes() || keys.contains(&dev) {
+                            continue;
+                        }
+                        keys.push(dev);
+                        if let Some(addr) = crate::network::fgtw::phonebook_client::record_socket_addr(&rec) {
+                            devices.push((dev, addr, crate::network::fgtw::phonebook_client::record_local_addr(&rec)));
+                        }
+                    }
+                    for s in sets {
+                        if s.device == kp.public.to_bytes() {
+                            continue;
+                        }
+                        if !keys.contains(&s.device) {
+                            keys.push(s.device);
+                        }
+                        if devices.iter().any(|(d, _, _)| *d == s.device) {
+                            continue;
+                        }
+                        let lead = s.addrs.iter().find(|a| a.kind == fgtw::phonebook::AddrKind::Reflexive).or(s.addrs.first());
+                        if let Some(lead) = lead {
+                            let alt = s.addrs.iter().map(|a| a.addr).find(|a| *a != lead.addr);
+                            devices.push((s.device, lead.addr, alt));
+                        }
+                    }
+                }
+                Err(e) => crate::logf!("JOIN: the fleet's devices could not be looked up ({}); the request waits for this network, Bluetooth and NFC", e),
+            }
+            crate::logf!("JOIN: handing our binding request over the internet to {} device(s) of the fleet ({} with an address to try straight)", keys.len(), devices.len());
+            crate::log_err!(tx.send(JoinUpdate::FarDirect(devices)), "the fleet's addresses to the UI thread");
+            if let Some(w) = wake.as_ref() {
+                super::wake_ui(w);
+            }
+            let mut reached = 0usize;
+            for dev in &keys {
+                match crate::network::fgtw::relay::send_via_relay_always(&kp, dev, &frame).await {
+                    Ok(()) => reached += 1,
+                    Err(e) => crate::logf!("JOIN: the request to {} over its pipe did not land: {}", crate::fp(dev), e),
+                }
+            }
+            crate::logf!("JOIN: {} of {} device(s) of the fleet took the request over the internet", reached, keys.len());
+            crate::log_err!(tx.send(JoinUpdate::FarHanded(reached > 0)), "the far hand's answer to the UI thread");
             if let Some(w) = wake.as_ref() {
                 super::wake_ui(w);
             }

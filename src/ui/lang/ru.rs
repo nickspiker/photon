@@ -129,7 +129,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "Доказываем твой handle…".into(),
             1 => "Проверяем, что это устройство твоё…".into(),
-            2 => "Спрашиваем fgtw.org о твоём handle…".into(),
+            2 => "Ищем твой handle…".into(),
             3 => "Открываем запечатанный сейф этого устройства…".into(),
             _ => "Загружаем твои разговоры…".into(),
         },
@@ -535,6 +535,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "Отправлять пока нечего".into(),
         Msg::SendingLog(size) => format!("Отправляем журнал ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Нельзя отправить: вход не выполнен".into(),
+        Msg::JoinSendLog => "Отправить лог этого устройства".into(),
         Msg::DiagRecordInspect { ts, lines } => {
             let word = match (lines % 10, lines % 100) { (1, 11) => "строк", (1, _) => "строка", (2..=4, 12..=14) => "строк", (2..=4, _) => "строки", _ => "строк" };
             format!("Запись VSF \u{00b7} {ts} \u{00b7} {} {word} \u{00b7} коснись Назад, чтобы вернуться к списку", fmt_mag(lines as u64)).into()

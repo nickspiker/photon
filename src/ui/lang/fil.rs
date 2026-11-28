@@ -125,7 +125,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "Pinapatunayan ang handle mo…".into(),
             1 => "Tinitiyak na isa ito sa mga device mo…".into(),
-            2 => "Tinatanong ang fgtw.org tungkol sa handle mo…".into(),
+            2 => "Hinahanap ang handle mo…".into(),
             3 => "Binubuksan ang selyadong imbakan ng device na ito…".into(),
             _ => "Nilo-load ang mga usapan mo…".into(),
         },
@@ -510,6 +510,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "Wala pang log na maipapadala".into(),
         Msg::SendingLog(size) => format!("Ipinapadala ang log ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Hindi maipadala: hindi naka-sign in".into(),
+        Msg::JoinSendLog => "Ipadala ang log ng device na ito".into(),
         Msg::DiagRecordInspect { ts, lines } => format!("Tala ng VSF \u{00b7} {ts} \u{00b7} {} na linya \u{00b7} pindutin ang Balik para sa listahan", fmt_mag(lines as u64)).into(),
         Msg::DiagDecoding => "Dini-decode ang log\u{2026}".into(),
         Msg::DiagMeta { count, size } => format!("{} na tala \u{00b7} {size} \u{00b7} pinakabago sa ibaba \u{00b7} pindutin ang hanay para sa VSF nito", fmt_mag(count as u64)).into(),

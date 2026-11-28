@@ -125,7 +125,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "Đang chứng minh handle của bạn…".into(),
             1 => "Đang kiểm tra thiết bị này có phải của bạn…".into(),
-            2 => "Đang hỏi fgtw.org về handle của bạn…".into(),
+            2 => "Đang tìm handle của bạn…".into(),
             3 => "Đang mở két niêm phong của thiết bị này…".into(),
             _ => "Đang tải các cuộc trò chuyện của bạn…".into(),
         },
@@ -509,6 +509,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "Chưa có nhật ký nào để gửi".into(),
         Msg::SendingLog(size) => format!("Đang gửi nhật ký ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Không gửi được: chưa vào danh tính".into(),
+        Msg::JoinSendLog => "Gửi nhật ký của thiết bị này".into(),
         Msg::DiagRecordInspect { ts, lines } => format!("Bản ghi VSF \u{00b7} {ts} \u{00b7} {} dòng \u{00b7} chạm Quay lại để xem danh sách", fmt_mag(lines as u64)).into(),
         Msg::DiagDecoding => "Đang giải mã nhật ký\u{2026}".into(),
         Msg::DiagMeta { count, size } => format!("{} bản ghi \u{00b7} {size} \u{00b7} mới nhất ở dưới cùng \u{00b7} chạm một dòng để xem VSF của nó", fmt_mag(count as u64)).into(),

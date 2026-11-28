@@ -124,7 +124,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "Dein Handle wird bewiesen…".into(),
             1 => "Wir prüfen, ob dieses Gerät eines deiner Geräte ist…".into(),
-            2 => "Wir fragen fgtw.org nach deinem Handle…".into(),
+            2 => "Wir suchen deinen Handle…".into(),
             3 => "Der versiegelte Speicher dieses Geräts wird geöffnet…".into(),
             _ => "Deine Unterhaltungen werden geladen…".into(),
         },
@@ -511,6 +511,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "Noch kein Protokoll zum Senden".into(),
         Msg::SendingLog(size) => format!("Sende Protokoll ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Senden geht nicht: nicht angemeldet".into(),
+        Msg::JoinSendLog => "Protokoll dieses Geräts senden".into(),
         Msg::DiagRecordInspect { ts, lines } => format!("Eintrag VSF \u{00b7} {ts} \u{00b7} {} {} \u{00b7} tippe Zurück für die Liste", fmt_mag(lines as u64), if lines == 1 { "Zeile" } else { "Zeilen" }).into(),
         Msg::DiagDecoding => "Entschlüssele das Protokoll\u{2026}".into(),
         Msg::DiagMeta { count, size } => format!("{} {} \u{00b7} {size} \u{00b7} das Neueste unten \u{00b7} tippe eine Zeile für ihr VSF", fmt_mag(count as u64), if count == 1 { "Eintrag" } else { "Einträge" }).into(),

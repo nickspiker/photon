@@ -11,7 +11,7 @@ const ADD_REPORTS_SENT: bool = false;
 
 impl PhotonApp {
     /// The AddDevice screen opens: the Add machine (fgtw::flow::add) is told the page shows, and opens the flow and the radios where this device may add.
-    /// Local first (2026-11-10): nearby devices arrive over the LAN, BLE and NFC; fgtw.org's binding requests are read only on the person's edges ("Not nearby? Look through fgtw.org", or typed words that match no device).
+    /// Peers first: requests arrive over the LAN, BLE, NFC and handed over the internet by the joiner; fgtw.org's requests are read by the machine itself as the last rung (nothing offered the hearing window after the page opens, a beacon no held request explains, or typed words that match no device), never at a button.
     pub(super) fn open_add_device_flow(&mut self) {
         self.add_device_wordcheck_text.clear();
         self.state = AppState::AddDevice;
@@ -36,6 +36,8 @@ impl PhotonApp {
             return;
         }
         self.add_page_shown = shown;
+        // While the page shows, a device asking to join from another network may hand its request in (network status.rs, ADD_PAGE_OPEN); closed, it falls on deaf ears.
+        crate::network::status::set_add_page_open(shown);
         // The fleet key's presence first: the page opens the flow only where this device holds it.
         self.add_fleet_key_edge();
         self.add_step(fgtw::flow::Event::Page { shown });
@@ -455,6 +457,7 @@ impl PhotonApp {
         self.join_roots = None;
         self.join_nfc_secret = None;
         self.join_req = None;
+        self.join_far_frame = None;
         self.join_beacon = None;
         self.join_nfc = None;
         self.join_tx = None;
@@ -3440,8 +3443,14 @@ impl PhotonApp {
             self.log_submit_tx = Some(tx);
         }
         // hp comes from the SESSION itself, not HandleQuery's worker-populated cache: a sticky-broadcast resume can reach Ready with `last_handle_proof` still unset, which made this gate claim "not signed in" to a user who plainly was (seen live, twice). Signed in ⇒ session ⇒ handle_proof; the cache is only a fallback.
-        if let (Some(hp), Some(kp), Some(tx)) = (
-            self.our_handle_proof(),
+        // A device still joining (owner 2026-11-28: "if only you could send in a log before being connected") files under the identity it is joining, admitted by its own binding request once one is minted.
+        let filed = match (self.our_handle_proof(), self.join_roots, self.join_req.clone()) {
+            (Some(hp), _, _) => Some((hp, None)),
+            (None, Some(roots), Some(req)) => Some((roots.handle_proof, Some(req))),
+            _ => None,
+        };
+        if let (Some((hp, join)), Some(kp), Some(tx)) = (
+            filed,
             self.device_keypair.clone(),
             self.log_submit_tx.clone(),
         ) {
@@ -3458,7 +3467,7 @@ impl PhotonApp {
                     bytes.len()
                 );
                 let r =
-                    put_log_blocking(&bytes, &note, &kp, &hp).map_err(|e| format!("{e}"));
+                    put_log_blocking(&bytes, &note, &kp, &hp, join.as_ref()).map_err(|e| format!("{e}"));
                 crate::log_err!(tx.send(r), "the log submit result to the UI thread");
             });
             self.log_submit_inflight = true;

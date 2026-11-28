@@ -119,11 +119,11 @@ impl PhotonApp {
         // "Copy words" tappable on the JOIN words screen.
         reserve_hits(&mut self.hit_counter, 1);
         self.join_copywords_hit_id = self.hit_counter;
-        // The two fgtw.org opt-ins (local first): the JOIN screen's "ask through fgtw.org" and the Add-device screen's "look through fgtw.org".
+        // The JOIN screen's "Not in range? Show words to copy/paste or dictate".
         reserve_hits(&mut self.hit_counter, 1);
         self.join_mailbox_hit_id = self.hit_counter;
         reserve_hits(&mut self.hit_counter, 1);
-        self.add_mailbox_hit_id = self.hit_counter;
+        self.join_sendlog_hit_id = self.hit_counter;
         // Yes and No under a pick on the Add-device screen.
         reserve_hits(&mut self.hit_counter, 1);
         self.add_select_hit_id = self.hit_counter;
@@ -883,10 +883,12 @@ impl FluorApp<Px> for PhotonApp {
             return EventResponse::Handled;
         }
 
-        // The Add-device screen's opt-in: read fgtw.org's binding requests too (devices that aren't nearby), once per tap.
-        if hit_id == self.add_mailbox_hit_id && self.add_mailbox_hit_id != HIT_NONE && matches!(self.state, AppState::AddDevice) {
-            self.add_step(fgtw::flow::Event::User(fgtw::flow::UserOp::LookFarther));
-            ctx.window.request_redraw();
+        // The joiner's log, sent before it is in the fleet (admitted by its own binding request).
+        if hit_id == self.join_sendlog_hit_id && self.join_sendlog_hit_id != HIT_NONE {
+            if self.join_asking() && !self.log_submit_inflight {
+                self.spawn_log_submit(String::new());
+                ctx.window.request_redraw();
+            }
             return EventResponse::Handled;
         }
 

@@ -229,6 +229,17 @@ pub fn admit_lan_device(device: [u8; 32], max: u32) {
     }
 }
 
+/// The largest transfer a joining device may open on a sponsor: its binding request, every egg included (about 10 KB with SPHINCS+), with room to spare.
+pub const BIND_REQ_MAX: u32 = 1 << 15;
+
+/// The Fleet page is open on this device: a device that is not known yet may open one transfer of at most [`BIND_REQ_MAX`] (a join handed over the internet). Set by the UI on the page's edges.
+static ADD_PAGE_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The UI's Fleet page shown or gone.
+pub fn set_add_page_open(open: bool) {
+    ADD_PAGE_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The largest transfer `device` may open, when the UI vouched for it.
 fn lan_admitted_max(device: &[u8; 32]) -> Option<u32> {
     LAN_ADMITTED.lock().ok().and_then(|g| g.iter().find(|(d, _)| d == device).map(|(_, m)| *m))
@@ -1586,11 +1597,24 @@ async fn run_checker(
             // Enable broadcast receive (for subnet broadcast fallback)
             crate::log_err!(socket.set_broadcast(true), "LAN: enable broadcast receive");
 
-            // Join multicast group
-            if let Err(e) = socket.join_multicast_v4(&multicast_addr, &Ipv4Addr::UNSPECIFIED) {
-                crate::logf!("LAN: Failed to join multicast group: {}", e);
-                return;
+            // Join the group on the default interface AND on every IPv4 interface by its own address: the default alone is the route's choice, which on Windows is often a virtual adapter (Hyper-V, WSL, a VPN), so a beacon on the real network was never heard (2026-11-28).
+            // A join that fails is said and the listener stays: the socket still hears subnet broadcasts, and returning here left a phone on mobile data deaf to the LAN for the whole session (the same day: "No such device").
+            let mut joined = 0usize;
+            match socket.join_multicast_v4(&multicast_addr, &Ipv4Addr::UNSPECIFIED) {
+                Ok(()) => joined += 1,
+                Err(e) => crate::logf!("LAN: could not join the multicast group on the default interface: {}", e),
             }
+            for own in udp::own_interface_addrs() {
+                if let std::net::IpAddr::V4(ip) = own.ip {
+                    match socket.join_multicast_v4(&multicast_addr, &ip) {
+                        Ok(()) => joined += 1,
+                        // The default interface's address is already joined above: that one answers "in use", which is no failure.
+                        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+                        Err(e) => crate::logf!("LAN: could not join the multicast group on {}: {}", ip, e),
+                    }
+                }
+            }
+            crate::logf!("LAN: multicast group joined on {} interface(s); subnet broadcasts are heard either way", joined);
 
             // Set non-blocking for async
             if let Err(e) = socket.set_nonblocking(true) {
@@ -5529,19 +5553,23 @@ async fn run_checker(
                 crate::logf!("LAN: Multicast {} bytes to {}", packet.len(), mcast_v6);
             }
 
-            // Also send to subnet broadcast as fallback (many routers block multicast)
-            if let Some((broadcast, local_ip)) = udp::get_broadcast_addr() {
-                let bcast_addr =
-                    SocketAddr::new(std::net::IpAddr::V4(broadcast), crate::MULTICAST_PORT);
-                if let Ok(bcast_sock) = UdpSocket::bind("0.0.0.0:0") {
-                    crate::log_err!(bcast_sock.set_broadcast(true), "LAN: enable broadcast send");
+            // Also each IPv4 network's subnet broadcast (many routers block multicast): the default route's network with its real mask where the system says it, and every other interface's network as a /24, so a machine whose default is a virtual adapter or a VPN still reaches the network it shares with the device beside it (2026-11-28).
+            // A directed broadcast leaves by the interface on that subnet, whatever the default route is.
+            let mut targets: Vec<(Ipv4Addr, Ipv4Addr)> = udp::get_broadcast_addr().into_iter().collect();
+            for own in udp::own_interface_addrs() {
+                if let std::net::IpAddr::V4(ip) = own.ip {
+                    if !targets.iter().any(|(_, l)| *l == ip) {
+                        let o = ip.octets();
+                        targets.push((Ipv4Addr::new(o[0], o[1], o[2], 255), ip));
+                    }
+                }
+            }
+            if let Ok(bcast_sock) = UdpSocket::bind("0.0.0.0:0") {
+                crate::log_err!(bcast_sock.set_broadcast(true), "LAN: enable broadcast send");
+                for (broadcast, local_ip) in targets {
+                    let bcast_addr = SocketAddr::new(std::net::IpAddr::V4(broadcast), crate::MULTICAST_PORT);
                     crate::log_err!(udp::send_sync(&bcast_sock, &packet, bcast_addr), "LAN: subnet broadcast send");
-                    crate::logf!(
-                        "LAN: Broadcast {} bytes to {} (from {})",
-                        packet.len(),
-                        bcast_addr,
-                        local_ip
-                    );
+                    crate::logf!("LAN: Broadcast {} bytes to {} (from {})", packet.len(), bcast_addr, local_ip);
                 }
             }
         }
@@ -5876,6 +5904,16 @@ async fn handle_pt_vsf_packet(
                     if vouched {
                         crate::logf!("PT: SPEC from {} admitted: a device vouched for on this network ({} B)", src_addr, spec.total_size);
                     }
+                    // A device asking to join from another network (handed over the internet, the joiner's far rung): admitted only while the Fleet page is open here (deaf ears otherwise) and only up to a binding request's size; the stranger gate then lets nothing but the request through, and the request proves itself with the identity's co-signature.
+                    let vouched = vouched
+                        || (!is_known_contact
+                            && ADD_PAGE_OPEN.load(std::sync::atomic::Ordering::Relaxed)
+                            && spec.total_size <= BIND_REQ_MAX
+                            && sender_pubkey.filter(|_| signed).is_some_and(|k| {
+                                admit_lan_device(k, BIND_REQ_MAX);
+                                crate::logf!("PT: SPEC from {} admitted while the Fleet page is open: a device we do not know yet ({} B)", src_addr, spec.total_size);
+                                true
+                            }));
 
                     if !is_known_contact && !vouched {
                         crate::logf!(

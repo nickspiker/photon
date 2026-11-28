@@ -126,7 +126,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "Dowodzimy twojego handle…".into(),
             1 => "Sprawdzamy, czy to urządzenie jest twoje…".into(),
-            2 => "Pytamy fgtw.org o twój handle…".into(),
+            2 => "Szukamy twojego handle…".into(),
             3 => "Otwieramy zapieczętowany skarbiec tego urządzenia…".into(),
             _ => "Wczytujemy twoje rozmowy…".into(),
         },
@@ -516,6 +516,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "Nie ma jeszcze logu do wysłania".into(),
         Msg::SendingLog(size) => format!("Wysyłanie logu ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Nie można wysłać: tożsamość nieaktywna".into(),
+        Msg::JoinSendLog => "Wyślij log tego urządzenia".into(),
         Msg::DiagRecordInspect { ts, lines } => format!("Wpis VSF \u{00b7} {ts} \u{00b7} {} {} \u{00b7} dotknij Wstecz, by wrócić do listy", fmt_mag(lines as u64), if lines == 1 { "wiersz" } else if matches!(lines % 10, 2..=4) && !matches!(lines % 100, 12..=14) { "wiersze" } else { "wierszy" }).into(),
         Msg::DiagDecoding => "Dekodowanie logu\u{2026}".into(),
         Msg::DiagMeta { count, size } => format!("{} {} \u{00b7} {size} \u{00b7} najnowsze na dole \u{00b7} dotknij wiersza, by zobaczyć jego VSF", fmt_mag(count as u64), if count == 1 { "wpis" } else if matches!(count % 10, 2..=4) && !matches!(count % 100, 12..=14) { "wpisy" } else { "wpisów" }).into(),

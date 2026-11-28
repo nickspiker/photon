@@ -124,7 +124,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "Membuktikan handle-mu…".into(),
             1 => "Memastikan perangkat ini salah satu milikmu…".into(),
-            2 => "Menanyakan handle-mu ke fgtw.org…".into(),
+            2 => "Mencari handle-mu…".into(),
             3 => "Membuka simpanan tersegel perangkat ini…".into(),
             _ => "Memuat percakapanmu…".into(),
         },
@@ -509,6 +509,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "Belum ada log untuk dikirim".into(),
         Msg::SendingLog(size) => format!("Mengirim log ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Tidak bisa mengirim: belum masuk".into(),
+        Msg::JoinSendLog => "Kirim log perangkat ini".into(),
         Msg::DiagRecordInspect { ts, lines } => format!("Entri VSF \u{00b7} {ts} \u{00b7} {} baris \u{00b7} ketuk Kembali untuk daftarnya", fmt_mag(lines as u64)).into(),
         Msg::DiagDecoding => "Mendekode log\u{2026}".into(),
         Msg::DiagMeta { count, size } => format!("{} entri \u{00b7} {size} \u{00b7} yang terbaru di bawah \u{00b7} ketuk sebuah baris untuk VSF-nya", fmt_mag(count as u64)).into(),

@@ -126,7 +126,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::AttestStage(n) => match n {
             0 => "Handle’ın kanıtlanıyor…".into(),
             1 => "Bu cihazın senin olduğu kontrol ediliyor…".into(),
-            2 => "fgtw.org’a handle’ın soruluyor…".into(),
+            2 => "Handle’ın aranıyor…".into(),
             3 => "Bu cihazın mühürlü deposu açılıyor…".into(),
             _ => "Sohbetlerin yükleniyor…".into(),
         },
@@ -513,6 +513,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::NoLogToSend => "Henüz gönderilecek günlük yok".into(),
         Msg::SendingLog(size) => format!("Günlük gönderiliyor ({size})\u{2026}").into(),
         Msg::CantSendNotSignedIn => "Gönderilemiyor: oturum açık değil".into(),
+        Msg::JoinSendLog => "Bu cihazın günlüğünü gönder".into(),
         Msg::DiagRecordInspect { ts, lines } => format!("VSF girdisi \u{00b7} {ts} \u{00b7} {} satır \u{00b7} liste için Geri'ye dokun", fmt_mag(lines as u64)).into(),
         Msg::DiagDecoding => "Günlük çözülüyor\u{2026}".into(),
         Msg::DiagMeta { count, size } => format!("{} girdi \u{00b7} {size} \u{00b7} en yenisi en altta \u{00b7} VSF'sini görmek için bir satıra dokun", fmt_mag(count as u64)).into(),
