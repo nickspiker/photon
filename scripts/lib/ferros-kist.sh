@@ -58,7 +58,8 @@ ferros_kist_freeze() {
         ferros_kist_carry "$FERROS_DIR" "$root/ferros" || return 1
         ferros_kist_carry_siblings "$root" || return 1
         FERROS_KIST_PKG="$root/ferros/std/photon"
-        FERROS_KIST_STD_SRC="$root/ferros/forks/rust/library"
+        # Resolved: cargo compares the std source root against the fork's workspace by its real path, and the deploy names the snapshot `photon/../.build-snap` (v159's first deploy, 2026-11-28: "a member of the wrong workspace").
+        FERROS_KIST_STD_SRC="$(realpath -m "$root")/ferros/forks/rust/library"
     fi
     FERROS_KIST_FROM="ferros $(ferros_kist_rev "$FERROS_DIR" . ':(exclude)Claude memories' ':(exclude)CLAUDE MEMORY.md')${FERROS_KIST_CARRIED}"
     return 0
