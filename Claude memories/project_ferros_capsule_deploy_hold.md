@@ -1,6 +1,6 @@
 ---
 name: project_ferros_capsule_deploy_hold
-description: "HOLD (2026-11-26): no Photon deploy may publish the ferros capsule until both phones run a ferros image built from >= 374cb1ba; the capsule now wants the mic right, which an older kernel refuses, so Photon would not launch at all"
+description: "HOLD (2026-11-26) mostly lifted: the Pro runs ferros d93d7901 (>= 374cb1ba, clear); the 8a is still on 820e9a8c and cannot launch a capsule that wants the mic. Owner 2026-11-28 chose to ship v159 with the capsule anyway (8a to be reflashed)"
 metadata:
   node_type: memory
   type: project
@@ -14,3 +14,4 @@ Deploy order (ferros KISTS.md "Deploy order"): (a) the device's kernel, init, ma
 
 **Why:** scripts/release/deploy.sh builds and publishes the ferros kist from ../ferros every time; published before (a), it reaches the phones and Photon on ferros stops launching.
 **How to apply:** before any deploy.sh (or ferros kist publish), ask the ferros session whether (a) is on both phones (the 8a and the Pro). If not, tell Nick that the deploy would ship a capsule the phones cannot launch, and hold it or ship without the ferros capsule. Desktop and Android are unaffected. Delete this memory once ferros confirms (a). Related: [[project_ferros_media_latency]], [[feedback_deploy_detached]].
+**2026-11-28:** ferros: Pro clear (d93d7901), 8a not (820e9a8c, the owner testing the installer on it from Windows). The owner chose "ship it all" for the v159 deploy. Delete this memory once the 8a is reflashed from >= 374cb1ba.

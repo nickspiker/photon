@@ -4,7 +4,7 @@ Hooks are reminders; read the topic file before acting on one.
 ## Hard rules / feedback
 - [bootstrap is the last resort](feedback_bootstrap_last_resort.md) — HARD: everything from peers; fgtw.org only when no LAN broadcast AND no WAN peer answers, or a first attest
 - [no branches](feedback_no_branches.md) — HARD: every repo one straight line; land or bundle+delete, no lingering worktrees
-- [add/remove device flow](feedback_add_device_confirm_first.md) — HARD: add: handle once, "sure?" only if taken, broadcast heard only by an open Fleet page; remove: handle typed, unbind, fleet told at once, Photon nuked
+- [add/remove device flow](feedback_add_device_confirm_first.md) — HARD: add: handle once, "sure?" only if taken, broadcast heard only by an open Fleet page, never a UI line offering fgtw.org; remove: handle typed, unbind, fleet told at once, Photon nuked
 - [sweeps 5 stops under](feedback_sweeps_5_stops.md) — HARD: every wave sweep peaks 5 stops under full scale (overlay skips the output pad)
 - [answer, don't act](feedback_answer_dont_act.md) — a question gets an answer and a stop, never an action
 - [build via dev.sh](feedback_build_dev_script.md) — never bare cargo build; android = scripts/android/dev-adb.sh
@@ -91,7 +91,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [Pipe auth](project_pipe_auth.md) — 2026-11-18 relay pipes prove the device key; unsigned window OPEN; 4-step checklist before closing
 - [vault seed stretch](project_vault_seed_stretch.md) — CSTV-02 vault half NOT built: kete identity = key input AND address scope; plan recorded
 - [ferros media latency](project_ferros_media_latency.md) — OWNER DIRECTION 2026-11-24: waves+beams on ferros, near-zero latency, no fallbacks, design up front with ferros, benchmark + iterate
-- [ferros capsule deploy HOLD](project_ferros_capsule_deploy_hold.md) — HARD until ferros confirms: no deploy publishes the ferros capsule before both phones run >= 374cb1ba (mic want refused by old kernels)
+- [ferros capsule deploy HOLD](project_ferros_capsule_deploy_hold.md) — Pro clear, 8a not (pre-374cb1ba); owner shipped v159 with the capsule anyway 2026-11-28; delete once the 8a is reflashed
 - [vault salt](project_vault_salt.md) — OWNER-APPROVED 2026-11-24: chip-held salt in every identity key; shred/unbind = destroy the salt, no file deletes; NOT built, after v157
 - [Attach manifest stall](project_attach_manifest_stall.md) — 2026-11-03 FIXED: manifest-then-silence from a sibling still receiving the blob held a fetch forever; pongs now end a stalled stream and re-ask
 - [Group pigeon stuck fetch](project_group_pigeon_stuck_fetch.md) — FIXED · [Self atom on demand](project_self_atom_on_demand.md) — FIXED
