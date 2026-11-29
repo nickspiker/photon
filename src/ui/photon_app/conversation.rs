@@ -553,8 +553,8 @@ impl PhotonApp {
             self.contacts[ci].ping_backoff = 0;
             self.contacts[ci].last_pinged = None;
             self.ping_contact(ci);
-            // Their picture (once a session): cache-first, network on miss, off-thread.
-            self.spawn_avatar_download(ci);
+            // Their picture (once a session): the vault, their device, fgtw.org last.
+            self.want_avatar_peers_first(ci);
         }
         if let [ci] = people[..] {
             self.presence_probe = Some((self.contacts[ci].id, std::time::Instant::now()));
@@ -1399,6 +1399,25 @@ impl PhotonApp {
     }
 
     /// half of the avatar feature — the self avatar loads from the local vault; peers fetch by handle.
+
+    /// A friend's picture when we look at them (their conversation or panel opens): the copy this vault holds, else their device over the mesh, and fgtw.org only for a friend we cannot reach (owner 2026-11-29: peers first). The tick's sweep falls to fgtw.org once the device has not answered for AVATAR_P2P_FALLBACK_OSC.
+    pub(super) fn want_avatar_peers_first(&mut self, ci: usize) {
+        let Some(c) = self.contacts.get(ci) else { return };
+        if c.avatar_pixels.is_some() {
+            return;
+        }
+        let cached = self.storage.as_ref().is_some_and(|s| crate::ui::avatar::has_cached_avatar_from_seed(&c.handle_hash, s));
+        let direct = (!cached && c.is_mutual()).then(|| c.race_addrs().zip(c.device_key())).flatten();
+        if let Some(((addr, _alt), dev)) = direct {
+            if !self.alias_alone() {
+                if self.avatar_req_pending.get(&dev).is_none() {
+                    self.spawn_avatar_request_p2p(addr, dev, vsf::eagle_time_oscillations());
+                }
+                return;
+            }
+        }
+        self.spawn_avatar_download(ci);
+    }
     pub(super) fn spawn_avatar_download(&mut self, ci: usize) {
         self.spawn_avatar_download_with(ci, false);
     }

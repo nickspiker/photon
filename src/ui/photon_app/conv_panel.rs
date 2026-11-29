@@ -98,7 +98,7 @@ impl PhotonApp {
         self.contacts[ci].ping_backoff = 0;
         self.contacts[ci].last_pinged = None;
         self.ping_contact(ci);
-        self.spawn_avatar_download(ci);
+        self.want_avatar_peers_first(ci);
         let party = self.contacts[ci].handle_hash;
         self.goto_conversation_page(ConversationPage::Person(party));
         self.person_return = PersonReturn::Ready;

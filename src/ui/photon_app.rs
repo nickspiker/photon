@@ -2525,6 +2525,10 @@ pub struct PhotonApp {
     fleet_key_ram: std::sync::Arc<std::sync::Mutex<Option<[u8; 32]>>>,
     /// Set on each attest/resume: "do one roster pull as soon as the fleet key is available." The key is written by an ASYNC fan-out sync, so an immediate pull races it and loses — this flag makes tick fire the pull the moment `fleet_key_cached()` goes Some, which is the wake-up catch-up that brings a friend added on a sibling device onto this one.
     needs_initial_roster_pull: bool,
+    /// Our own avatar's fgtw.org sync is owed since the attest: run once nobody here can hand it to us (no live sibling), the seed being the last rung (owner 2026-11-29).
+    needs_avatar_sync: bool,
+    /// The network moved: our public address is owed from a peer's echo; fgtw.org is asked only once nobody here answers. Holds the reflexive address as it stood at the move, so a fresh echo is told from the old one.
+    reflexive_reseed_wanted: Option<Option<std::net::SocketAddr>>,
     /// Retry budget for the initial roster pull. A fresh device's pairing-recovered key is a PRE-rotation generation (adding a device rotates the fleet key via the fan-out re-key), so the first pull decrypts the current roster with a stale key and fails `aead::Error`. The in-flight `spawn_fleet_key_sync` writes the current key within ~150ms, so on a failed pull we re-arm `needs_initial_roster_pull` and retry — the pull's own ~150ms round-trip naturally spaces attempts, and this budget caps them so a genuinely-undecryptable roster gives up instead of spinning (next fleet event / relaunch re-tries).
     roster_pull_retries_left: u8,
     /// A failed roster pull parks HERE with the fleet key it failed under (None = no key was held); the tick re-fires the pull exactly when the cached key CHANGES — the key-adoption edge, never a timer (the old loop burned its whole budget before the key ever landed).
@@ -3717,6 +3721,8 @@ impl PhotonApp {
             fleet_settings: None,
             fleet_key_ram,
             needs_initial_roster_pull: false,
+            needs_avatar_sync: false,
+            reflexive_reseed_wanted: None,
             roster_pull_retries_left: 0,
             roster_pull_parked_under: None,
             roster_pull_exhausted: false,

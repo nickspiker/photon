@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **Photon works with fgtw.org down.** Your devices answer first for everything they hold: the fleet key, the fleet record and its changes, your settings, your picture and your friends' pictures, your public address after a network move. fgtw.org is read only while it answers, and only when no device of yours can answer instead, and a change made with it down reaches your other devices directly and is mirrored there when it is back. The orb turns green when any device answers, not only when fgtw.org does.
 - **Adding a device works without the internet.** A new device asks the devices on its own network whether your handle has a fleet before it asks fgtw.org, so two devices on the same Wi-Fi can be joined with the internet down.
 
 ## v160

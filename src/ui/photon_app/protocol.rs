@@ -885,14 +885,28 @@ impl PhotonApp {
             { needs_redraw = true; self.note_redraw(); }
         }
 
-        // Deferred initial roster pull: fire the moment the (async-synced) fleet key lands, so wake-up catch-up brings sibling-added friends onto this device. One-shot per attest/resume.
-        if self.needs_initial_roster_pull
-            && self.roster_pull_rx.is_none()
-            && self.fleet_key_cached().is_some()
-        {
+        // THE SEED IS THE LAST RUNG for what our own devices hold (owner 2026-11-29): a live sibling pushes its fleet state to a device that comes online (fstate_push) and hands our avatar over on its ask, so fgtw.org's copies are read only when no sibling can: none in the fleet, or none heard once every contact has had its verdict (mesh_silent).
+        let no_sibling_can = !self.contacts.iter().any(|c| c.is_sibling && !c.locked_out) || self.mesh_silent();
+        // Deferred initial roster pull: once the (async-synced) fleet key lands and no sibling can push the state. One-shot per attest/resume.
+        if self.needs_initial_roster_pull && self.roster_pull_rx.is_none() && self.fleet_key_cached().is_some() && no_sibling_can {
             self.needs_initial_roster_pull = false;
-            crate::log("FLEET: initial roster pull (wake-up catch-up)");
+            crate::log("FLEET: initial roster pull from fgtw.org (no sibling here to push the state)");
             self.spawn_roster_pull();
+        }
+        // Our own avatar's seed sync (newest wins between the slot and ours, and ours published): the same gate.
+        if self.needs_avatar_sync && no_sibling_can {
+            self.needs_avatar_sync = false;
+            self.spawn_avatar_sync();
+        }
+        // The network moved: a peer's echo names our public address first; fgtw.org only once nobody here answers.
+        if let Some(at_move) = self.reflexive_reseed_wanted {
+            if self.our_reflexive.is_some() && self.our_reflexive != at_move {
+                self.reflexive_reseed_wanted = None;
+            } else if self.mesh_silent() {
+                self.reflexive_reseed_wanted = None;
+                crate::log("TRAVERSE: nobody here echoed our address after the move — asking fgtw.org");
+                self.reseed_reflexive_from_fgtw();
+            }
         }
 
         // Removal-heal follow-up, winner only (braid.md §14.2): our heal thread won a rotation, so revoke the one fleet-held bearer credential OUTSIDE the fstate slot — the avatar pin. Losers adopted the winner's key off-thread and have nothing to do here.

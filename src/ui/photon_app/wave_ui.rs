@@ -843,7 +843,8 @@ impl PhotonApp {
         self.last_lan_beacon = None;
         self.lan_answered.clear();
         self.force_presence_sweep();
-        self.reseed_reflexive_from_fgtw();
+        // Our public address after the move comes from the sweep's pongs; fgtw.org is asked only once nobody answers (the tick, mesh_silent).
+        self.reflexive_reseed_wanted = Some(self.our_reflexive);
         self.start_portmap();
     }
 

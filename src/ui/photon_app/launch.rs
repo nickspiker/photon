@@ -132,8 +132,8 @@ impl PhotonApp {
                 if let Some(hq) = self.handle_query.as_ref() {
                     hq.set_handle_proof(data.handle_proof);
                 }
-                // Sync our own avatar with FGTW now that the handle_proof is set — newest-wins, so a copy this identity set on another device propagates here, and ours propagates out, without either clobbering a fresher one. (Was a blind one-way upload, which could overwrite a newer server copy with a stale local one.)
-                self.spawn_avatar_sync();
+                // Our own avatar's fgtw.org sync (newest wins, ours published) is owed, run by the tick once no sibling can hand it over (owner 2026-11-29: the seed is the last rung).
+                self.needs_avatar_sync = true;
                 // Live fleet propagation: subscribe to hub events for this identity (idempotent across resumes/re-attests in one run).
                 self.spawn_fleet_event_sub();
                 // Pubkey emitted as voca-encoded camelCase so a user reading the log can double-click + paste the value as a single word (matches `Development:` key lines from handle_query.rs). The handle is deliberately NOT logged — Photon never surfaces the plaintext handle.
