@@ -139,7 +139,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::LockedRetry => "Przywrócone z innego urządzenia? Dotknij, by spróbować ponownie".into(),
         // ---- ready screen ----
         // Peer po polsku odmienia się jak zwykły rzeczownik męski: 1 peer, 2-4 peery, 5+ peerów (i 12-14 zawsze peerów).
-        Msg::PeersOnline(n) => format!("{} {}", fmt_mag(n as u64), if n == 1 { "peer" } else if matches!(n % 10, 2..=4) && !matches!(n % 100, 12..=14) { "peery" } else { "peerów" }).into(),
+        Msg::NodesOnline(n) => format!("{} {}", fmt_mag(n as u64), if n == 1 { "węzeł" } else if matches!(n % 10, 2..=4) && !matches!(n % 100, 12..=14) { "węzły" } else { "węzłów" }).into(),
         Msg::NetworkBack => "\u{2039} Sieć".into(),
         Msg::AvatarDropHint => "przeciągnij i upuść, by zmienić awatar".into(),
         Msg::SearchPlaceholder => "szukaj | dodaj".into(),

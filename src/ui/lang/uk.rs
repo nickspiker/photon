@@ -150,7 +150,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PickAnotherName => "Це не я, вибрати інше".into(),
         Msg::LockedRetry => "Поновив його з іншого пристрою? Торкнись, щоб спробувати ще".into(),
         // ---- ready screen ----
-        Msg::PeersOnline(n) => format!("{} {}", fmt_mag(n as u64), plural(n as u64, "вузол", "вузли", "вузлів")).into(),
+        Msg::NodesOnline(n) => format!("{} {}", fmt_mag(n as u64), plural(n as u64, "вузол", "вузли", "вузлів")).into(),
         Msg::NetworkBack => "\u{2039} Мережа".into(),
         Msg::AvatarDropHint => "перетягни й кинь, щоб оновити аватар".into(),
         Msg::SearchPlaceholder => "пошук | додати".into(),

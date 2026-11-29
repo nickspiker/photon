@@ -298,6 +298,12 @@ impl PeerStore {
         count
     }
 
+    /// Fresh devices other than `own_device` (Nick 2026-11-29: "it need not say 7 peers, it need say 16 nodes, or however many devices answer"): every device the phonebook has heard from within its freshness window, our own siblings included, this device not.
+    pub fn device_count_excluding(&self, own_device: &[u8; 32]) -> usize {
+        let now = crate::network::time_base::now_osc();
+        self.peers.iter().filter(|p| p.device_pubkey.as_bytes() != own_device && is_fresh(now, p.local_seen)).count()
+    }
+
     /// Update last_seen for a specific device
     pub fn update_peer_seen(&mut self, handle_proof: &[u8; 32], device_pubkey: &DevicePubkey) {
         let pos = self.find_position(handle_proof);

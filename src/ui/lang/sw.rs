@@ -138,7 +138,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PickAnotherName => "Si mimi, chagua lingine".into(),
         Msg::LockedRetry => "Umekirejesha kutoka kifaa kingine? Gusa ili kujaribu tena".into(),
         // ---- ready screen ----
-        Msg::PeersOnline(n) => if n == 1 { format!("mshirika {}", fmt_mag(1)) } else { format!("washirika {}", fmt_mag(n as u64)) }.into(),
+        Msg::NodesOnline(n) => if n == 1 { format!("nodi {}", fmt_mag(1)) } else { format!("nodi {}", fmt_mag(n as u64)) }.into(),
         Msg::NetworkBack => "\u{2039} Mtandao".into(),
         Msg::AvatarDropHint => "buruta/dondosha ili kubadilisha avatar".into(),
         Msg::SearchPlaceholder => "tafuta | ongeza".into(),

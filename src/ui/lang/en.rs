@@ -121,7 +121,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PickAnotherName => "Not me, pick another".into(),
         Msg::LockedRetry => "Reinstated from another device? Tap to retry".into(),
         // ---- ready screen ----
-        Msg::PeersOnline(n) => format!("{} {}", fmt_mag(n as u64), if n == 1 { "peer" } else { "peers" }).into(),
+        Msg::NodesOnline(n) => format!("{} {}", fmt_mag(n as u64), if n == 1 { "node" } else { "nodes" }).into(),
         Msg::NetworkBack => "\u{2039} Network".into(),
         Msg::AvatarDropHint => "drag/drop to update avatar".into(),
         Msg::SearchPlaceholder => "search | add".into(),

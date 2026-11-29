@@ -138,7 +138,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::LockedRetry => "Naibalik mula sa ibang device? Pindutin para subukan ulit".into(),
         // ---- ready screen ----
         // Walang pagbabago ang pangngalan sa bilang: iisa ang anyo ng "kapantay" sa isa at sa marami, kaya isang sangay lang.
-        Msg::PeersOnline(n) => format!("{} kapantay", fmt_mag(n as u64)).into(),
+        Msg::NodesOnline(n) => format!("{} node", fmt_mag(n as u64)).into(),
         Msg::NetworkBack => "\u{2039} Network".into(),
         Msg::AvatarDropHint => "i-drag at i-drop para palitan ang avatar".into(),
         Msg::SearchPlaceholder => "hanapin | idagdag".into(),

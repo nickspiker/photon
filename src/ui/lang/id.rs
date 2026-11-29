@@ -137,7 +137,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::LockedRetry => "Sudah dipulihkan dari perangkat lain? Ketuk untuk mencoba lagi".into(),
         // ---- ready screen ----
         // Indonesian does not mark plural, so one form serves every count and the English one/many branch disappears.
-        Msg::PeersOnline(n) => format!("{} rekan", fmt_mag(n as u64)).into(),
+        Msg::NodesOnline(n) => format!("{} simpul", fmt_mag(n as u64)).into(),
         Msg::NetworkBack => "\u{2039} Jaringan".into(),
         Msg::AvatarDropHint => "seret & lepas untuk memperbarui avatar".into(),
         Msg::SearchPlaceholder => "cari | tambah".into(),

@@ -136,7 +136,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PickAnotherName => "No soy yo, elegir otro".into(),
         Msg::LockedRetry => "¿Lo restituiste desde otro dispositivo? Toca para reintentar".into(),
         // ---- ready screen ----
-        Msg::PeersOnline(n) => format!("{} {}", fmt_mag(n as u64), if n == 1 { "par" } else { "pares" }).into(),
+        Msg::NodesOnline(n) => format!("{} {}", fmt_mag(n as u64), if n == 1 { "nodo" } else { "nodos" }).into(),
         Msg::NetworkBack => "\u{2039} Red".into(),
         Msg::AvatarDropHint => "arrastra y suelta para actualizar el avatar".into(),
         Msg::SearchPlaceholder => "buscar | agregar".into(),

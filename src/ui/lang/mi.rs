@@ -136,7 +136,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PickAnotherName => "Ehara i a au, kōwhiria he ingoa kē".into(),
         Msg::LockedRetry => "Kua whakahokia mai i tētahi atu pūrere? Pāwhiritia kia ngana anō".into(),
         // ---- ready screen ----
-        Msg::PeersOnline(n) => if n == 1 { format!("{} hoa tūhono", fmt_mag(1)) } else { format!("{} ngā hoa tūhono", fmt_mag(n as u64)) }.into(),
+        Msg::NodesOnline(n) => if n == 1 { format!("{} pūtahi", fmt_mag(1)) } else { format!("{} ngā pūtahi", fmt_mag(n as u64)) }.into(),
         Msg::NetworkBack => "\u{2039} Whatunga".into(),
         Msg::AvatarDropHint => "tōia mai he whakaahua hei avatar hou".into(),
         Msg::SearchPlaceholder => "rapu | tāpiri".into(),

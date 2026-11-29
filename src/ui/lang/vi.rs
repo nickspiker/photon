@@ -137,7 +137,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PickAnotherName => "Không phải tôi, chọn tên khác".into(),
         Msg::LockedRetry => "Đã khôi phục từ thiết bị khác? Chạm để thử lại".into(),
         // ---- ready screen ----
-        Msg::PeersOnline(n) => format!("{} máy ngang hàng", fmt_mag(n as u64)).into(),
+        Msg::NodesOnline(n) => format!("{} nút", fmt_mag(n as u64)).into(),
         Msg::NetworkBack => "\u{2039} Mạng".into(),
         Msg::AvatarDropHint => "kéo/thả để đổi avatar".into(),
         Msg::SearchPlaceholder => "tìm | thêm".into(),

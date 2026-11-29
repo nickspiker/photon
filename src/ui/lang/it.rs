@@ -140,7 +140,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::LockedRetry => "L’hai ripristinato da un altro dispositivo? Tocca per riprovare".into(),
         // ---- ready screen ----
         // "pari" è invariabile in italiano (una rete tra pari), quindi qui non serve il ramo singolare/plurale che l’inglese richiede.
-        Msg::PeersOnline(n) => format!("{} pari", fmt_mag(n as u64)).into(),
+        Msg::NodesOnline(n) => format!("{} nodi", fmt_mag(n as u64)).into(),
         Msg::NetworkBack => "\u{2039} Rete".into(),
         Msg::AvatarDropHint => "trascina un’immagine per aggiornare l’avatar".into(),
         Msg::SearchPlaceholder => "cerca | aggiungi".into(),

@@ -141,8 +141,8 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PickAnotherName => "Это не я, выбрать другое".into(),
         Msg::LockedRetry => "Уже восстановлено с другого устройства? Коснись, чтобы повторить".into(),
         // ---- ready screen ----
-        Msg::PeersOnline(n) => {
-            let word = match (n % 10, n % 100) { (1, 11) => "пиров", (1, _) => "пир", (2..=4, 12..=14) => "пиров", (2..=4, _) => "пира", _ => "пиров" };
+        Msg::NodesOnline(n) => {
+            let word = match (n % 10, n % 100) { (1, 11) => "узлов", (1, _) => "узел", (2..=4, 12..=14) => "узлов", (2..=4, _) => "узла", _ => "узлов" };
             format!("{} {word}", fmt_mag(n as u64)).into()
         }
         Msg::NetworkBack => "\u{2039} Сеть".into(),

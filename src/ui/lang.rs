@@ -204,7 +204,7 @@ pub enum Msg<'a> {
     PickAnotherName,
     LockedRetry,
     // ---- ready screen ----
-    PeersOnline(usize),
+    NodesOnline(usize),
     NetworkBack,
     AvatarDropHint,
     SearchPlaceholder,

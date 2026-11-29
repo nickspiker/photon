@@ -97,33 +97,22 @@ fn clip_to_damage(clip: fluor::paint::Clip, hinted: bool, rects: &[fluor::canvas
 }
 
 impl PhotonApp {
-    /// The contacts screen's drawn title: how many people are online. Read by the render and by the tick, which sets it on the chrome BEFORE the frame's damage is decided, so a count that moves at rest repaints the title's band alone (a title set during the render landed after the damage and showed only when something else redrew there; ferros Pro 2026-11-17).
+    /// The contacts screen's drawn title: how many devices answer. Read by the render and by the tick, which sets it on the chrome BEFORE the frame's damage is decided, so a count that moves at rest repaints the title's band alone (a title set during the render landed after the damage and showed only when something else redrew there; ferros Pro 2026-11-17).
     pub(super) fn ready_title(&self) -> String {
         // A safe circle's orb (ferros) has no title beside it, exactly as the render's title says, so the tick and the render set the same string.
         // Until 2026-11-18 the tick set the count and the render set nothing, each frame undoing the other: the chrome re-rastered every frame at rest (14 % of the Pro's frame, about 60 a second) and every scroll's memmove was refused for a dirty chrome.
         if crate::ui::safe_circle().is_some() {
             return String::new();
         }
-        let own_hp = self.session.as_ref().map(|s| s.handle_proof);
+        // Nodes, not people (Nick 2026-11-29: "it need not say 7 peers, it need say 16 nodes, or however many devices answer"): every device the phonebook has heard from within its freshness window, our siblings included, this device not.
+        let own_device = self.device_keypair.as_ref().map(|kp| kp.public.to_bytes());
         let n = self
             .handle_query
             .as_ref()
             .and_then(|hq| hq.get_transport())
-            // handle_count_excluding, not peer_count: the title counts PEOPLE (unique identities), and the store carries one row per device — a 3-phone friend must read as one peer, and we must not read as one at all.
-            .map(|t| {
-                t.lock()
-                    .map(|s| match &own_hp {
-                        Some(hp) => s.handle_count_excluding(hp),
-                        None => s.handle_count(),
-                    })
-                    .unwrap_or(0)
-            })
+            .map(|t| t.lock().map(|s| own_device.map_or_else(|| s.peer_count(), |d| s.device_count_excluding(&d))).unwrap_or(0))
             .unwrap_or(0);
-        // The store only fills by gossip since the announce cutover, so on a fresh session it holds nothing but our own record and `n` is 0 even with the whole network up. The seed's identity count (off the signed ack, minus ourselves) is the floor: the store wins once gossip carries more than the seed remembers, and the max never shows a friend LESS than what either source can vouch for.
-        // WHY: the seed's identity count is 0 until the seed answers.
-        // PROOF: "everyone but us" of nobody is nobody — saturating keeps it 0 where a plain subtraction would wrap to 2^32 − 1 peers online.
-        let n = n.max(self.seed_identity_count.saturating_sub(1) as usize);
-        tr(Msg::PeersOnline(n)).into_owned()
+        tr(Msg::NodesOnline(n)).into_owned()
     }
 
     /// The full frame paint — the body of [`FluorApp::render`], verbatim; the trait method in `driver.rs` delegates here so the paint code can live in its own file.

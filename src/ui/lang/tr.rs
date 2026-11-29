@@ -139,7 +139,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::LockedRetry => "Başka bir cihazdan yasağı kaldırdın mı? Yeniden denemek için dokun".into(),
         // ---- ready screen ----
         // Türkçede sayıdan sonra ad tekil kalır, tekil/çoğul dalı yok.
-        Msg::PeersOnline(n) => format!("{} eş", fmt_mag(n as u64)).into(),
+        Msg::NodesOnline(n) => format!("{} düğüm", fmt_mag(n as u64)).into(),
         Msg::NetworkBack => "\u{2039} Ağ".into(),
         Msg::AvatarDropHint => "avatarı güncellemek için sürükle bırak".into(),
         Msg::SearchPlaceholder => "ara | ekle".into(),

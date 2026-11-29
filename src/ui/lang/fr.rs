@@ -149,7 +149,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::PickAnotherName => "Ce n\u{2019}est pas moi, en choisir un autre".into(),
         Msg::LockedRetry => "Réintégré depuis un autre appareil ? Touche pour réessayer".into(),
         // ---- ready screen ----
-        Msg::PeersOnline(n) => format!("{} {}", fmt_mag(n as u64), if n == 1 { "pair" } else { "pairs" }).into(),
+        Msg::NodesOnline(n) => format!("{} {}", fmt_mag(n as u64), if n == 1 { "nœud" } else { "nœuds" }).into(),
         Msg::NetworkBack => "\u{2039} Réseau".into(),
         Msg::AvatarDropHint => "glisse-dépose pour changer l\u{2019}avatar".into(),
         Msg::SearchPlaceholder => "chercher | ajouter".into(),

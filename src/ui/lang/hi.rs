@@ -139,7 +139,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::LockedRetry => "किसी और डिवाइस से बहाल किया? दोबारा कोशिश के लिए टैप करो".into(),
         // ---- ready screen ----
         // "साथी" सीधे बहुवचन में नहीं बदलता, इसलिए en.rs वाली एकवचन/बहुवचन शाखा यहाँ नहीं चाहिए।
-        Msg::PeersOnline(n) => format!("{} साथी", fmt_mag(n as u64)).into(),
+        Msg::NodesOnline(n) => format!("{} नोड", fmt_mag(n as u64)).into(),
         Msg::NetworkBack => "\u{2039} नेटवर्क".into(),
         Msg::AvatarDropHint => "अवतार बदलने के लिए खींचकर छोड़ो".into(),
         Msg::SearchPlaceholder => "खोजो | जोड़ो".into(),

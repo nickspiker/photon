@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **The contacts screen counts the devices that answer.** Its title says how many devices your phonebook has heard from lately, yours and everyone else's, as nodes, instead of how many people.
 - **Adding a device finishes even when the two are on different networks.** Your other device's pick, the fleet's record and its key now reach the new device over the internet, where before they could be sent to nowhere and the new device waited forever.
 - **A new device that has been added stops waiting.** If one of your devices talks to it before the fleet's record arrives, the new device asks that device for it, and turns green.
 - **Photon on ferros starts again.** The build that stopped at launch on ferros phones is fixed.
