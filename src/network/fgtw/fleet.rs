@@ -408,6 +408,115 @@ pub fn held_fanout(handle_proof: &[u8; 32]) -> Option<(u64, Vec<u8>)> {
     g.blob(handle_proof).map(|b| (g.revision(handle_proof), b.to_vec()))
 }
 
+// ── Peers first for the fleet key (owner 2026-11-29, "half the shit won't work if the bootstrap goes down"): the fan-out and the chain this device HOLDS (a sibling's push over the mesh, its own publish, the vault) answer first; fgtw.org is read only while it answers at all (SEED_UP, the connectivity worker's word), and then the newer of the two wins, so a sibling's mint that reached only the seed is still adopted. ──
+
+/// fgtw.org answered its last GET /status (the connectivity worker's edge): the fleet reads below consult it as the mirror; with it down they go to the held copies alone, with no 15 s wait per call.
+static SEED_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_seed_up(up: bool) {
+    SEED_UP.store(up, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn seed_up() -> bool {
+    SEED_UP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A transport for a seed known to be down: every post fails at once, so the held-first operations (fanout_grow_held, fanout_mint_held) take their held rung without the connect timeout.
+struct OfflineTransport;
+
+impl FgtwTransport for OfflineTransport {
+    fn post(&self, _body: Vec<u8>) -> Result<FgtwResponse, String> {
+        Err("fgtw.org is not reachable (peers only)".to_string())
+    }
+}
+
+/// The current member set of OUR fleet, peers first: the held chain's fold (genesis-checked) when the seed is down or has nothing; the seed's slot-checked read when it answers (its copy is at least as new, or `prefer` keeps ours at the next fold).
+pub fn current_members_verified_held(handle_proof: &[u8; 32]) -> Result<Vec<[u8; 32]>, String> {
+    let held = || match held_chain(handle_proof) {
+        Some(chain) if chain.genesis_handle_proof() == Some(*handle_proof) => chain.fold().map_err(|e| format!("held fleet invalid: {e:?}")),
+        Some(_) => Err("the held chain is not this handle's".to_string()),
+        None => Err("no chain held for this fleet and fgtw.org is not reachable".to_string()),
+    };
+    if !seed_up() {
+        return held();
+    }
+    current_members_verified(handle_proof).or_else(|e| held().map_err(|h| format!("{e}; {h}")))
+}
+
+/// The fan-out, newest of the held one and the seed's (the seed only while it answers): (revision, kfp, rotator, wraps). None when neither has one.
+pub fn fetch_fanout_held(handle_proof: &[u8; 32]) -> Result<Option<(u64, [u8; 32], [u8; 32], Vec<FanoutWrap>)>, String> {
+    let held = held_fanout(handle_proof).and_then(|(r, b)| fgtw::fanout::fanout_from_bytes(&b).ok().map(|f| (r, f)));
+    if !seed_up() {
+        return Ok(held.map(|(_, f)| f));
+    }
+    match fetch_fanout(handle_proof) {
+        Ok(Some(seed)) => Ok(Some(match held {
+            Some((r, f)) if r >= seed.0 => f,
+            _ => seed,
+        })),
+        Ok(None) => Ok(held.map(|(_, f)| f)),
+        Err(e) => match held {
+            Some((_, f)) => {
+                crate::logf!("FANOUT: seed unreachable ({}) — reading the held fan-out", e);
+                Ok(Some(f))
+            }
+            None => Err(e),
+        },
+    }
+}
+
+/// Recover the fleet key from the newest fan-out this device can see: the held one, or the seed's while it answers (a blob that opens is held). None when no wrap is ours.
+pub fn recover_fleet_key_held(handle_proof: &[u8; 32], device_key: &Keypair, identity_seed: &[u8; 32]) -> Result<Option<[u8; 32]>, String> {
+    let held = held_fanout(handle_proof);
+    let open = |blob: &[u8]| match fanout_open_blob(handle_proof, blob, device_key, identity_seed) {
+        Ok(Some((_, k))) => Ok(Some(k)),
+        Ok(None) => Ok(None),
+        // An unreadable (pre-v2) blob is "no key for us yet", as client::recover_fleet_key reads it.
+        Err(e) if e.starts_with("fanout:") => Ok(None),
+        Err(e) => Err(e),
+    };
+    if !seed_up() {
+        return held.map_or(Ok(None), |(_, b)| open(&b));
+    }
+    match fgtw::client::fetch_fanout_blob(&PhotonTransport, handle_proof) {
+        Ok(Some(seed_blob)) => {
+            let seed_rev = fgtw::fanout::fanout_blob_epoch(&seed_blob).unwrap_or(0);
+            match held {
+                Some((r, b)) if r >= seed_rev => open(&b),
+                _ => open(&seed_blob),
+            }
+        }
+        Ok(None) => held.map_or(Ok(None), |(_, b)| open(&b)),
+        Err(e) => match held {
+            Some((_, b)) => {
+                crate::logf!("FANOUT: seed unreachable ({}) — recovering from the held fan-out", e);
+                open(&b)
+            }
+            None => Err(e),
+        },
+    }
+}
+
+/// MINT held-first (fgtw::held::fanout_mint_held): (revision, key, blob); a lost race is an Err naming "stale", and the caller recovers the winner.
+pub fn mint_fleet_key_held(handle_proof: &[u8; 32], device_key: &Keypair, members: &[[u8; 32]], identity_seed: &[u8; 32]) -> Result<(u64, [u8; 32], Vec<u8>), String> {
+    let signer = signer_for(device_key);
+    if seed_up() {
+        fgtw::held::fanout_mint_held(&PhotonTransport, &HELD_FANOUT, handle_proof, &signer, members, identity_seed)
+    } else {
+        fgtw::held::fanout_mint_held(&OfflineTransport, &HELD_FANOUT, handle_proof, &signer, members, identity_seed)
+    }
+}
+
+/// GROW held-first (fgtw::held::fanout_grow_held): (revision, blob), the same key wrapped for `members`.
+pub fn grow_fleet_wraps_held(handle_proof: &[u8; 32], device_key: &Keypair, held_key: &[u8; 32], members: &[[u8; 32]], identity_seed: &[u8; 32]) -> Result<(u64, Vec<u8>), String> {
+    let signer = signer_for(device_key);
+    if seed_up() {
+        fgtw::held::fanout_grow_held(&PhotonTransport, &HELD_FANOUT, handle_proof, &signer, held_key, members, identity_seed)
+    } else {
+        fgtw::held::fanout_grow_held(&OfflineTransport, &HELD_FANOUT, handle_proof, &signer, held_key, members, identity_seed)
+    }
+}
+
 /// GROW the fan-out HELD-FIRST: seal the current key to `members` at the next revision (the seed's revision + 1 when it answers, else the held one + 1), hold the blob, mirror it to the seed as a best effort, and return (revision, blob) for the caller to hand to the newcomer and the siblings as a `fanout_resp`. Never a mint. A seed that holds a DIFFERENT key fingerprint is a rotation this device missed: the grow is refused, since sealing a stale key to the newcomer would hand it a dead key.
 pub fn fanout_grow_held(
     handle_proof: &[u8; 32],
@@ -853,14 +962,14 @@ pub fn recover_or_establish_carrying(
     ours: fgtw::fstate::FleetState,
     ours_meaningful: bool,
 ) -> Result<Option<[u8; 32]>, String> {
-    match fetch_fanout(handle_proof) {
+    match fetch_fanout_held(handle_proof) {
         Ok(Some((revision, kfp, _rotator, wraps))) => {
             let key = fgtw::fanout::fanout_open(handle_proof, &kfp, &wraps, device_key, identity_seed);
             if let Some(k) = key {
                 // SOLO RE-SEED: only when the slot is undecryptable under the key we legitimately hold AND the genesis-verified fold says this device is the fleet's only member — a solo fleet has no sibling roster to clobber, so overwriting the orphaned seal with our state (even near-empty) is exactly right: readable-empty beats a sealed tomb. Multi-device fleets never take this path (their keyholder/breaker machinery carries the state instead).
                 if matches!(pull_fstate(handle_proof, &k), Err(ref e) if e.contains("aead") || e.contains("decrypt")) {
                     let me = device_key.public.to_bytes();
-                    if matches!(current_members_verified(handle_proof), Ok(ref m) if m.len() == 1 && m[0] == me) {
+                    if matches!(current_members_verified_held(handle_proof), Ok(ref m) if m.len() == 1 && m[0] == me) {
                         match push_fstate(handle_proof, device_key, &k, &ours) {
                             Ok(()) => crate::log("FLEET: solo re-seed — orphaned slot re-sealed under the recovered key"),
                             Err(e) => crate::logf!("FLEET: solo re-seed push failed ({}); the next sync retries", e),
@@ -871,7 +980,7 @@ pub fn recover_or_establish_carrying(
             }
             // No wrap here opens: a member holding the key grows the fan-out to this device (the sibling heal), so wait for one. A fleet of ONE has no such member: its fan-out wraps only devices that left it (Jeff, 2026-11-24: revision 1, its one wrap to 7e43f101, his phone's key before its root conversion), nobody living can open it, and waiting was forever, with no add possible without the key. Its sole member mints the next key, as a fleet of one with no fan-out does.
             let me = device_key.public.to_bytes();
-            let members = current_members_verified(handle_proof)?;
+            let members = current_members_verified_held(handle_proof)?;
             if !(members.len() == 1 && members[0] == me) {
                 crate::logf!("FLEET: the fan-out (revision {}, {} wrap(s)) holds none for this device; waiting for a member that holds the key to grow it", revision, wraps.len());
                 return Ok(None);
@@ -881,8 +990,8 @@ pub fn recover_or_establish_carrying(
         // Ok(None) = no fan-out; Err = an unreadable (pre-v2) blob — both mean this device may have to establish, and both demand the carry rules below.
         Ok(None) | Err(_) => {}
     }
-    // Genesis-verified fold: a mint must never wrap toward a member set a relay could have swapped.
-    let members = current_members_verified(handle_proof)?;
+    // Genesis-verified fold, peers first: a mint must never wrap toward a member set a relay could have swapped.
+    let members = current_members_verified_held(handle_proof)?;
     if members.is_empty() {
         return Ok(None);
     }
@@ -902,7 +1011,7 @@ pub fn recover_or_establish_carrying(
             return Ok(None);
         }
     }
-    let (revision, key) = mint_fleet_key(handle_proof, device_key, &members, identity_seed)?;
+    let (revision, key, _) = mint_fleet_key_held(handle_proof, device_key, &members, identity_seed)?;
     crate::log_err!(storage.write_addr(cache_addr, &key), "FLEET: minted fleet key cache write");
     // A SOLO mint re-seeds even with nothing to carry: the mint just orphaned the old seal on purpose, no sibling roster exists to clobber, and a readable slot is what lets this device's own pulls/pushes work from here on (field 2026-08-21: the first spoke crossing minted "nothing to carry" and then sat wedged — pulls dead on the orphaned seal, pushes blocked by the clobber guard, breaker friendless).
     if preserved.is_some() || ours_meaningful || solo {

@@ -1648,12 +1648,9 @@ impl PhotonApp {
         sent > 0
     }
 
-    /// Ask the sibling `device`, whose state did not open under our key, for its fan-out if it is newer than ours (`fanout_req`, peers before fgtw.org). Returns whether the ask went out: not when we hold no revision to compare (fgtw.org's published fan-out decides then), and not when we hold no address for it.
+    /// Ask the sibling `device` for its fan-out if it is newer than ours (`fanout_req`, peers before fgtw.org): on the state-would-not-open edge, and before every key sync (owner 2026-11-29). With nothing held the ask carries revision 0 and any fan-out of theirs answers. Returns whether the ask went out (not when we hold no address for it).
     pub(super) fn ask_sibling_for_fanout(&self, hp: [u8; 32], device: [u8; 32]) -> bool {
         let held = crate::network::fgtw::fleet::held_fanout_revision(&hp);
-        if held == 0 {
-            return false;
-        }
         let Some(kp) = self.device_keypair.as_ref() else { return false };
         let Some((addr, alt)) = self.contacts.iter().find(|c| c.is_sibling && !c.locked_out && c.device_key() == Some(device)).and_then(|c| c.race_addrs()) else { return false };
         let Ok(frame) = crate::network::fgtw::protocol::build_fanout_req_vsf(&hp, held, kp.secret.as_bytes()) else { return false };
@@ -1706,6 +1703,29 @@ impl PhotonApp {
         }
     }
 
+
+    /// Every live sibling asked for its fan-out (ask_sibling_for_fanout): before a key sync, so a sibling's mint or grow that reached only the mesh is what the sync reads.
+    pub(super) fn ask_siblings_for_fanout(&self, hp: [u8; 32]) -> usize {
+        let devices: Vec<[u8; 32]> = self.contacts.iter().filter(|c| c.is_sibling && !c.locked_out).filter_map(|c| c.device_key()).collect();
+        devices.into_iter().filter(|d| self.ask_sibling_for_fanout(hp, *d)).count()
+    }
+
+    /// The fan-out this device holds to every live sibling (`fanout_resp`, the frame a `fanout_req` is answered with), on the rotation edge: a mint or a grow made here reaches the fleet whether or not fgtw.org took the mirror (owner 2026-11-29).
+    /// A sibling holding a newer revision keeps its own (on_fanout); one holding this revision already re-holds the same bytes.
+    pub(super) fn fanout_push_to_siblings(&self) {
+        let (Some(hp), Some(kp)) = (self.our_handle_proof(), self.device_keypair.as_ref()) else { return };
+        let Some((revision, blob)) = crate::network::fgtw::fleet::held_fanout(&hp) else { return };
+        let Ok(frame) = crate::network::fgtw::protocol::build_fanout_resp_vsf(&hp, &blob, &kp.public.to_bytes(), kp.secret.as_bytes()) else { return };
+        let mut sent = 0usize;
+        for c in self.contacts.iter().filter(|c| c.is_sibling && !c.locked_out) {
+            let Some(dev) = c.device_key() else { continue };
+            self.send_to_device(frame.clone(), dev);
+            sent += 1;
+        }
+        if sent > 0 {
+            crate::logf!("FANOUT: revision {} to {} sibling(s) over the mesh", revision, sent);
+        }
+    }
     /// A sibling's `fanout_req`: our state did not open under its key. It gets the fan-out we hold, only when that is newer than the revision it holds, so an answer never hands a sibling an older key.
     pub(super) fn answer_fanout_ask(&self, hp: [u8; 32], their_revision: u64, asker: [u8; 32], addr: std::net::SocketAddr) {
         let Some(kp) = self.device_keypair.as_ref() else { return };
@@ -2083,6 +2103,8 @@ impl PhotonApp {
         let held = self.fleet_key_ram.lock().ok().and_then(|g| *g);
         // Snapshot on the UI thread, filter in the closure — a locked device must NOT be wrapped (found 2026-08-15 wiring unlock).
         let locked = self.locked_devices();
+        let rotated_tx = self.fleet_rotated_tx.clone();
+        let wake = self.event_proxy.clone();
         std::thread::spawn(move || {
             // RAII latch: released on EVERY exit, panics included — a manual store(false) here once left a poisoned latch parking key sync for the whole session.
             let Some(_latch) = HealLatch::acquire(&busy) else {
@@ -2093,8 +2115,8 @@ impl PhotonApp {
                 crate::log("FANOUT: grow skipped — this device does not hold the current key");
                 return;
             };
-            // Genesis-verified fold: never wrap toward a member set a relay could have swapped.
-            let members = match fleet::current_members_verified(&hp) {
+            // Genesis-verified fold, peers first: never wrap toward a member set a relay could have swapped.
+            let members = match fleet::current_members_verified_held(&hp) {
                 Ok(m) if !m.is_empty() => m
                     .into_iter()
                     .filter(|m| !locked.contains(m))
@@ -2104,12 +2126,15 @@ impl PhotonApp {
             if members.is_empty() {
                 return;
             }
-            match fleet::grow_fleet_wraps(&hp, &device_key, &held, &members, &identity_seed) {
-                Ok(revision) => crate::logf!(
-                    "FANOUT: grew to revision {} — {} ira(s) wrapped, key unchanged",
-                    revision,
-                    members.len()
-                ),
+            match fleet::grow_fleet_wraps_held(&hp, &device_key, &held, &members, &identity_seed) {
+                Ok((revision, _)) => {
+                    crate::logf!("FANOUT: grew to revision {} — {} ira(s) wrapped, key unchanged", revision, members.len());
+                    // To the siblings over the mesh (the rotation edge pushes the held copy).
+                    crate::log_err!(rotated_tx.send(()), "the fan-out grow edge to the UI thread");
+                    if let Some(w) = wake.as_ref() {
+                        super::wake_ui(w);
+                    }
+                }
                 Err(e) => crate::logf!("FANOUT: grow failed: {}", e),
             }
         });
@@ -2132,6 +2157,8 @@ impl PhotonApp {
         ) else {
             return;
         };
+        // Peers first: every live sibling is asked for its fan-out now; what lands is adopted by on_fanout, and the sync below reads the held copy before fgtw.org's.
+        self.ask_siblings_for_fanout(hp);
         let identity_seed = session.identity_seed;
         let addr = crate::storage::vault_key("fleet_key", &session.vault_seed);
         let vault_seed = session.vault_seed;
@@ -2179,12 +2206,12 @@ impl PhotonApp {
             }
             // Fail toward no-mint: any fetch/verify miss here just falls thru to the plain recover path.
             let probe = (|| {
-                let members = fleet::current_members_verified(&hp).ok()?;
+                let members = fleet::current_members_verified_held(&hp).ok()?;
                 let desired: Vec<[u8; 32]> = members
                     .into_iter()
                     .filter(|m| !locked.contains(m))
                     .collect();
-                let (revision, kfp, _, wraps) = fleet::fetch_fanout(&hp).ok().flatten()?;
+                let (revision, kfp, _, wraps) = fleet::fetch_fanout_held(&hp).ok().flatten()?;
                 Some((super::era::rotation_due(wraps.len(), desired.len(), owed, kfp), revision, desired, kfp))
             })();
             // The live key is not the one this device held at the lock: someone minted since, and the debt is paid.
@@ -2212,8 +2239,8 @@ impl PhotonApp {
                 let preserved = old_key
                     .and_then(|k| fleet::pull_fstate(&hp, &k).ok().flatten())
                     .unwrap_or_default();
-                match fleet::mint_fleet_key(&hp, &device_key, &members, &identity_seed) {
-                    Ok((revision, new_key)) => {
+                match fleet::mint_fleet_key_held(&hp, &device_key, &members, &identity_seed) {
+                    Ok((revision, new_key, _)) => {
                         // A mint wraps the desired set alone: this revision reaches no locked device.
                         crate::log_err!(storage.delete_addr(&owed_addr), "the paid mint debt");
                         crate::log_err!(seen_tx.send(super::era::FanoutSeen { revision, reaches_locked: false, locked: locked.clone() }), "the minted fan-out to the UI thread");
@@ -2240,7 +2267,7 @@ impl PhotonApp {
                             e
                         );
                         if let Ok(Some(k)) =
-                            fleet::recover_fleet_key(&hp, &device_key, &identity_seed)
+                            fleet::recover_fleet_key_held(&hp, &device_key, &identity_seed)
                         {
                             crate::log_err!(crate::network::fgtw::alias::replace_fleet_key(&storage, &vault_seed, &k), "the recovered fleet key write");
                             if let Ok(mut g) = fkc.lock() {
@@ -2259,13 +2286,17 @@ impl PhotonApp {
                 .flatten()
                 .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
             if let Some(held) = held_here {
-                if matches!(fleet::recover_fleet_key(&hp, &device_key, &identity_seed), Ok(None)) {
-                    let desired: Vec<[u8; 32]> = fleet::current_members_verified(&hp)
+                if matches!(fleet::recover_fleet_key_held(&hp, &device_key, &identity_seed), Ok(None)) {
+                    let desired: Vec<[u8; 32]> = fleet::current_members_verified_held(&hp)
                         .map(|m| m.into_iter().filter(|m| !locked.contains(m)).collect())
                         .unwrap_or_default();
                     if !desired.is_empty() {
-                        match fleet::grow_fleet_wraps(&hp, &device_key, &held, &desired, &identity_seed) {
-                            Ok(revision) => crate::logf!("FANOUT: this device holds the key but the fan-out had no wrap for it — grown to revision {} ({} ira(s) wrapped)", revision, desired.len()),
+                        match fleet::grow_fleet_wraps_held(&hp, &device_key, &held, &desired, &identity_seed) {
+                            Ok((revision, _)) => {
+                                crate::logf!("FANOUT: this device holds the key but the fan-out had no wrap for it — grown to revision {} ({} ira(s) wrapped)", revision, desired.len());
+                                // The grown fan-out reaches the siblings over the mesh (the rotation edge pushes the held copy).
+                                crate::log_err!(rotated_tx.send(()), "the fan-out grow edge to the UI thread");
+                            }
                             Err(e) => crate::logf!("FANOUT: this device holds the key but the fan-out has no wrap for it, and the grow failed: {}", e),
                         }
                     }

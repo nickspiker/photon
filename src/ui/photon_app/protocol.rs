@@ -902,6 +902,8 @@ impl PhotonApp {
             self.adopt_fanout_seen(s);
         }
         if self.fleet_rotated_rx.try_iter().count() > 0 {
+            // A fan-out this device minted or grew goes to every sibling over the mesh now, fgtw.org's mirror or not.
+            self.fanout_push_to_siblings();
             self.rotate_avatar_pin();
             // A won rotation is the PCS boundary — fold the fresh fleet key into the epoch spine NOW, not up to a full row-cadence later.
             self.ckpt_mint_due = true;

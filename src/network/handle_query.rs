@@ -448,6 +448,7 @@ impl HandleQuery {
                         "Connectivity: FGTW {} (GET /status)",
                         if online { "ONLINE" } else { "offline" }
                     );
+                    crate::network::fgtw::fleet::set_seed_up(online);
                     crate::log_err!(online_tx.send(online), "Connectivity: online flag to the network client");
                     if let Some(ref proxy) = event_proxy {
                         crate::log_err!(proxy.send(PhotonEvent::ConnectivityChanged(online)), "Connectivity: wake the UI");
@@ -511,6 +512,7 @@ impl HandleQuery {
                 };
 
                 if first_check || online != prev_online {
+                    crate::network::fgtw::fleet::set_seed_up(online);
                     crate::log_err!(online_tx.send(online), "Connectivity: online flag to the network client");
                     prev_online = online;
                     first_check = false;
@@ -892,7 +894,7 @@ impl HandleQuery {
                             .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
                         // No local key = a wiped (or fresh-on-this-machine) vault. Recover from the FAN-OUT with the ira keypair + identity seed — no live sibling, no ceremony, no side channel (docs/fleet-key.md): the ira re-derives from the machine oracle, so a wiped device opens its own wrap by construction. This is what makes contacts/avatar restore work with every other device off.
                         if fleet_key.is_none() {
-                            if let Ok(Some(k)) = crate::network::fgtw::fleet::recover_fleet_key(
+                            if let Ok(Some(k)) = crate::network::fgtw::fleet::recover_fleet_key_held(
                                 &handle_proof,
                                 &keypair,
                                 &identity_seed,
