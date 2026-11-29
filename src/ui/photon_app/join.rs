@@ -115,10 +115,32 @@ impl PhotonApp {
                 StatusUpdate::FanoutReceived { handle_proof, blob, sender_pubkey, .. } if handle_proof == hp => {
                     changed |= self.on_fanout(hp, &blob, sender_pubkey.key);
                 }
+                // A frame from a device we do not know yet, while our request is out: a device of the fleet that already counts us a member (it bound us) talks to us before any chain it pushed has landed, so ask it for the chain; the join thread checks it, green iff it folds us in (2026-11-29: a Windows joiner hung after the bind while its sponsor's chain_sync frames were refused at the door).
+                StatusUpdate::StrangerFrame { sender_pubkey } if self.join_asking() => self.join_ask_chain(hp, sender_pubkey.key),
                 _ => {}
             }
         }
         changed
+    }
+
+    /// Ask `device` for the chain of the fleet we are joining (`fleet_req`), once per device per join: straight where it was heard on this network, and over the relay, which reaches it wherever it is.
+    /// A device that does not count us a member answers nothing, so a stranger costs one frame.
+    fn join_ask_chain(&mut self, hp: [u8; 32], device: [u8; 32]) {
+        if self.join_chain_asked.contains(&device) {
+            return;
+        }
+        let Some(kp) = self.device_keypair.clone() else { return };
+        let Ok(frame) = crate::network::fgtw::protocol::build_fleet_req_vsf(&hp, &kp.public.to_bytes(), kp.secret.as_bytes()) else { return };
+        self.join_chain_asked.push(device);
+        crate::logf!("JOIN: {} spoke to us before any chain of the fleet landed; asking it for the chain", crate::fp(&device));
+        if let Some(addr) = self.add_join_sponsors.iter().find(|(k, _)| *k == device).map(|(_, a)| *a) {
+            self.send_frame_direct(frame.clone(), device, addr, None);
+        }
+        crate::network::http::runtime().spawn(async move {
+            if let Err(e) = crate::network::fgtw::relay::send_via_relay_always(&kp, &device, &frame).await {
+                crate::logf!("JOIN: the chain ask to {} over the relay did not land: {}", crate::fp(&device), e);
+            }
+        });
     }
 
     /// A fleet device of the identity this device is joining was heard on this network: remember where, and tell the machine (it hands the request once per stamp).

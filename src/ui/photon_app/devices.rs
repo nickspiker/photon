@@ -458,6 +458,7 @@ impl PhotonApp {
         self.join_nfc_secret = None;
         self.join_req = None;
         self.join_far_frame = None;
+        self.join_chain_asked.clear();
         self.join_beacon = None;
         self.join_nfc = None;
         self.join_tx = None;
@@ -1557,8 +1558,18 @@ impl PhotonApp {
         self.contact_members_tx.as_ref().unwrap().clone()
     }
 
-    /// One signed frame to a device at an address, direct (no relay: the mesh path is the point here).
+    /// One signed frame to a device at an address, direct (no relay: the mesh path is the point here), except an address that is the relay's own (an answer to a relayed frame), which goes back over the relay.
     pub(super) fn send_frame_direct(&self, frame: Vec<u8>, device: [u8; 32], addr: std::net::SocketAddr, alt: Option<std::net::SocketAddr>) {
+        // An answer to a frame that came over the relay is addressed to RELAY_ADDR (0.0.0.0:0), which no socket reaches: it goes back the way the frame came, over the relay to the device (2026-11-29, Brittany's phone: the pick, the chain and the key for a Windows joiner all went to 0.0.0.0:0 and the joiner hung).
+        if addr.ip().is_unspecified() {
+            let Some(kp) = self.device_keypair.clone() else { return };
+            crate::network::http::runtime().spawn(async move {
+                if let Err(e) = crate::network::fgtw::relay::send_via_relay_always(&kp, &device, &frame).await {
+                    crate::logf!("RELAY: a frame to {} (its ask came over the relay) did not land: {}", crate::fp(&device), e);
+                }
+            });
+            return;
+        }
         let Some(checker) = self.status_checker.as_ref() else { return };
         crate::log_err!(checker.history_dispatch().send(crate::network::status::HistorySendRequest {
             peer_addr: addr,

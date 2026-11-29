@@ -2300,6 +2300,8 @@ pub struct PhotonApp {
     join_req: Option<crate::network::fgtw::fleet::BindRequest>,
     /// The request frame last handed over the internet (Do::HandFar), sent straight to each device the resolve names.
     join_far_frame: Option<Vec<u8>>,
+    /// Devices this join asked for the fleet's chain on a frame of theirs (join_ask_chain): once per device per join.
+    join_chain_asked: Vec<[u8; 32]>,
     /// The join's radios while the machine holds them on: the BLE beacon for the request stamp, the NFC tap secret.
     join_beacon: Option<crate::network::pairing_beacon::AnnounceGuard>,
     join_nfc: Option<crate::network::pairing_nfc::ServeGuard>,
@@ -3633,6 +3635,7 @@ impl PhotonApp {
             join_nfc_secret: None,
             join_req: None,
             join_far_frame: None,
+            join_chain_asked: Vec::new(),
             join_beacon: None,
             join_nfc: None,
             join_tx: None,
