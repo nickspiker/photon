@@ -3,6 +3,9 @@
 
 use super::{tr, Msg, PhotonApp};
 
+/// Space frames sealed off the UI thread (space_push), each with the siblings it goes to, sent by the tick (alias_mesh_tick).
+static SPACE_FRAMES: std::sync::Mutex<Vec<(Vec<u8>, Vec<[u8; 32]>)>> = std::sync::Mutex::new(Vec::new());
+
 impl PhotonApp {
     /// Settle the alias off the UI thread: on the desktop and Android once the session and the fleet key are in hand (after an attest or a resume), on ferros once PhotonKeys came in. A settle already running is left to finish.
     pub(super) fn spawn_alias_settle(&mut self, why: &str) {
@@ -57,6 +60,7 @@ impl PhotonApp {
 
     /// Take the settle's answer: the keys (the desktop and Android hold the alias from now on; nothing moves while the identity seed is held), the device list kept in the vault, and the siblings reconciled against it. True when it landed.
     pub(super) fn drain_alias(&mut self) -> bool {
+        self.alias_mesh_tick();
         let Some(rx) = self.alias_rx.as_ref() else {
             return false;
         };
@@ -109,6 +113,8 @@ impl PhotonApp {
             }
             None => self.alias_owe(),
         }
+        // The space as the settle left it, to the fleet siblings.
+        self.space_push(None, "the space settled");
         self.redrive_alias_locks();
         // Our profile moved while that settle ran: one more carries it.
         if self.self_owed {
@@ -306,6 +312,8 @@ impl PhotonApp {
         crate::logf!("ALIAS: device list revision {} holds {} device(s)", list.revision, list.devices.len());
         self.alias_list = Some((binding, list));
         self.alias_signouts = signouts;
+        // To the siblings over the mesh (fgtw.org's slot is the mirror): one that holds this revision keeps its own and sends nothing back.
+        self.alias_list_push(None, "the list moved here");
         // The fleet's members as the held chain folds them, never the sibling rows: a locked-out device keeps its row but answers for nothing, and reconciling against the rows dropped it as "left the fold" (1be949c1, 2026-11-14).
         let members = self.fleet_members_held();
         // A member Photon whose chain is not held yet reads no members, and a reconcile then would drop every member sibling: it waits for the fold's own reconcile. This device is always a member, so empty means not held.
@@ -315,6 +323,122 @@ impl PhotonApp {
         self.reconcile_fleet_siblings(&members);
     }
 
+
+    /// The alias's device list as kept here to each sibling, or `only` that one (owner 2026-11-29: fgtw.org's slot is the mirror): the slot document, which proves itself against the chain, so a device the list names but we never met takes it too.
+    pub(super) fn alias_list_push(&self, only: Option<[u8; 32]>, why: &str) {
+        let (Some(kp), Some((binding, list))) = (self.device_keypair.as_ref(), self.alias_list.as_ref()) else { return };
+        let Some(hp) = self.our_handle_proof().or_else(|| self.photon_keys.as_ref().map(|k| k.handle_proof)) else { return };
+        let doc = match fgtw::alias_devices::slot_doc_with(binding, list, &self.alias_signouts, crate::network::time_base::now_osc()) {
+            Ok(d) => d,
+            Err(e) => {
+                crate::logf!("ALIAS: the device list did not encode for the mesh ({})", e);
+                return;
+            }
+        };
+        let Ok(frame) = crate::network::fgtw::protocol::build_alias_list_vsf(&hp, &doc, kp.secret.as_bytes()) else { return };
+        let sibs: Vec<[u8; 32]> = self.contacts.iter().filter(|c| c.is_sibling && !c.locked_out).filter_map(|c| c.device_key()).filter(|d| only.is_none_or(|o| o == *d)).collect();
+        for d in &sibs {
+            self.dispatch_frame_to_sibling(frame.clone(), Some(*d));
+        }
+        if !sibs.is_empty() {
+            crate::logf!("ALIAS: device list revision {} to {} sibling(s) ({})", list.revision, sibs.len(), why);
+        }
+    }
+
+    /// A sibling's copy of the alias's device list: read, checked against the chain this device holds (the list under the alias the binding names, the binding under a member), refused when it leaves out a device the kept list names with nothing backing its leaving (the join's own rule), kept when newer.
+    pub(super) fn take_alias_list(&mut self, doc: &[u8], sender: [u8; 32]) {
+        let (binding, list) = match fgtw::alias_devices::from_slot_doc(doc) {
+            Ok(x) => x,
+            Err(e) => {
+                crate::logf!("ALIAS: a device list from {} does not read ({}); dropped", crate::fp(&sender), e);
+                return;
+            }
+        };
+        let Some(hp) = self.our_handle_proof().or_else(|| self.photon_keys.as_ref().map(|k| k.handle_proof)) else { return };
+        let Some(chain) = crate::network::fgtw::fleet::held_chain(&hp) else {
+            crate::log("ALIAS: a sibling's device list arrived before our chain is held; its next push lands");
+            return;
+        };
+        if let Err(e) = fgtw::alias_devices::check_signed(&binding, &list, &chain) {
+            crate::logf!("SECURITY: a device list from {} does not check against our chain ({}); dropped", crate::fp(&sender), e);
+            return;
+        }
+        let mut signouts = self.alias_signouts.clone();
+        for s in fgtw::alias_devices::signouts_from_slot_doc(doc).unwrap_or_default() {
+            if !signouts.contains(&s) {
+                signouts.push(s);
+            }
+        }
+        if let Some((_, kept)) = self.alias_list.as_ref() {
+            let unbacked = fgtw::alias_devices::unbacked_drops(kept, &list, &signouts, &chain);
+            if !unbacked.is_empty() {
+                crate::logf!("ALIAS: a device list from {} leaves out {} device(s) with nothing backing their leaving; ours is kept", crate::fp(&sender), unbacked.len());
+                return;
+            }
+        }
+        crate::logf!("ALIAS: device list revision {} from sibling {} over the mesh", list.revision, crate::fp(&sender));
+        self.keep_alias_list(binding, list, signouts);
+    }
+
+    /// The identity space as this device holds it, sealed under the fleet key, to each fleet sibling (a member, which holds that key), or `only` that one: fgtw.org's slot is the mirror (owner 2026-11-29). The vault read and the seal run off the UI thread; the frames come back thru SPACE_FRAMES for the tick to send.
+    pub(super) fn space_push(&self, only: Option<[u8; 32]>, why: &str) {
+        let (Some(kp), Some(session), Some(fleet_key)) = (self.device_keypair.clone(), self.session.clone(), self.fleet_key_cached()) else { return };
+        let fleet = self.fleet_members_held();
+        let sibs: Vec<[u8; 32]> = self.contacts.iter().filter(|c| c.is_sibling && !c.locked_out).filter_map(|c| c.device_key()).filter(|d| only.is_none_or(|o| o == *d) && fleet.contains(d)).collect();
+        if sibs.is_empty() {
+            return;
+        }
+        let why = why.to_string();
+        let wake = self.event_proxy.clone();
+        std::thread::spawn(move || {
+            let Some(doc) = crate::network::fgtw::alias::held_space_doc(&session.identity_seed) else { return };
+            let frame = fgtw::space::seal(&doc, &session.handle_proof, &fleet_key).and_then(|s| crate::network::fgtw::protocol::build_space_push_vsf(&session.handle_proof, &s, kp.secret.as_bytes()));
+            match frame {
+                Ok(f) => {
+                    crate::logf!("ALIAS: the identity space to {} fleet sibling(s) ({})", sibs.len(), why);
+                    if let Ok(mut g) = SPACE_FRAMES.lock() {
+                        g.push((f, sibs));
+                    }
+                    if let Some(w) = wake.as_ref() {
+                        super::wake_ui(w);
+                    }
+                }
+                Err(e) => crate::logf!("ALIAS: the space did not seal for the mesh ({})", e),
+            }
+        });
+    }
+
+    /// A fleet sibling's identity space: opened under the fleet key and merged into ours off the UI thread; a change runs a settle (SPACE_MOVED), which takes a person key this device lacked or a newer SELF.
+    pub(super) fn take_space_push(&mut self, sealed: fgtw::space::Sealed, sender: [u8; 32]) {
+        let (Some(session), Some(fleet_key)) = (self.session.clone(), self.fleet_key_cached()) else { return };
+        let wake = self.event_proxy.clone();
+        std::thread::spawn(move || {
+            match crate::network::fgtw::alias::merge_space(&session.identity_seed, &session.vault_seed, &session.handle_proof, &fleet_key, &sealed) {
+                Ok(true) => {
+                    crate::logf!("ALIAS: the identity space from sibling {} changed ours; settling on it", crate::fp(&sender));
+                    crate::network::fgtw::alias::SPACE_MOVED.store(true, std::sync::atomic::Ordering::Release);
+                    if let Some(w) = wake.as_ref() {
+                        super::wake_ui(w);
+                    }
+                }
+                Ok(false) => crate::logf!("ALIAS: the identity space from sibling {} holds nothing ours lacks", crate::fp(&sender)),
+                Err(e) => crate::logf!("ALIAS: the identity space from sibling {} was not taken ({})", crate::fp(&sender), e),
+            }
+        });
+    }
+
+    /// The tick's share of the mesh exchange: space frames built off the UI thread go to their siblings, and a space a sibling changed runs a settle.
+    pub(super) fn alias_mesh_tick(&mut self) {
+        let frames: Vec<(Vec<u8>, Vec<[u8; 32]>)> = SPACE_FRAMES.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
+        for (frame, sibs) in frames {
+            for d in sibs {
+                self.dispatch_frame_to_sibling(frame.clone(), Some(d));
+            }
+        }
+        if crate::network::fgtw::alias::SPACE_MOVED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            self.spawn_alias_settle("a sibling's space changed ours");
+        }
+    }
     /// The list as the vault last kept it, read at resume so the siblings it names are known before the network answers.
     pub(super) fn load_alias_list(&mut self) {
         let Some(addr) = self.alias_list_addr() else {

@@ -88,15 +88,16 @@ impl FleetSealer for PhotonSealer {
 /// `e` run with the live transport while the seed answers, else the offline one (fleet.rs "Peers first for the fleet key"), for an fgtw operation that reads the seed as a mirror.
 macro_rules! with_seed {
     (|$t:ident| $e:expr) => {
-        if seed_up() {
-            let $t = &PhotonTransport;
+        if crate::network::fgtw::fleet::seed_up() {
+            let $t = &crate::network::fgtw::fleet::PhotonTransport;
             $e
         } else {
-            let $t = &OfflineTransport;
+            let $t = &crate::network::fgtw::fleet::OfflineTransport;
             $e
         }
     };
 }
+pub(crate) use with_seed;
 
 static HELD_CHAINS: std::sync::Mutex<fgtw::held::HeldChains> = std::sync::Mutex::new(fgtw::held::HeldChains::new());
 
@@ -453,7 +454,7 @@ pub fn seed_up() -> bool {
 }
 
 /// A transport for a seed known to be down: every post fails at once, so the held-first operations (fanout_grow_held, fanout_mint_held) take their held rung without the connect timeout.
-struct OfflineTransport;
+pub(crate) struct OfflineTransport;
 
 impl FgtwTransport for OfflineTransport {
     fn post(&self, _body: Vec<u8>) -> Result<FgtwResponse, String> {

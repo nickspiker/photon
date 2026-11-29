@@ -2514,6 +2514,26 @@ pub fn parse_fstate_push_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], Vec<u8>, [u8
     fgtw::protocol::parse_fstate_push(vsf_bytes)
 }
 
+/// Build an `alias_list`: the alias's device list as its slot document, handed to a sibling (fgtw.org's slot is the mirror).
+pub fn build_alias_list_vsf(handle_proof: &[u8; 32], doc: &[u8], device_secret: &[u8; 32]) -> Result<Vec<u8>, String> {
+    fgtw::protocol::alias_list(handle_proof, doc, &envelope_signer(device_secret), vsf::eagle_time_oscillations())
+}
+
+/// Parse + verify an `alias_list`: (handle proof, the slot document, the sender). The document is checked against the chain by the receiver.
+pub fn parse_alias_list_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], Vec<u8>, [u8; 32]), String> {
+    fgtw::protocol::parse_alias_list(vsf_bytes)
+}
+
+/// Build a `space_push`: the identity space sealed under the fleet key, handed to a fleet sibling.
+pub fn build_space_push_vsf(handle_proof: &[u8; 32], sealed: &fgtw::space::Sealed, device_secret: &[u8; 32]) -> Result<Vec<u8>, String> {
+    fgtw::protocol::space_push(handle_proof, sealed, &envelope_signer(device_secret), vsf::eagle_time_oscillations())
+}
+
+/// Parse + verify a `space_push`: (handle proof, the sealed space, the sender).
+pub fn parse_space_push_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], fgtw::space::Sealed, [u8; 32]), String> {
+    fgtw::protocol::parse_space_push(vsf_bytes)
+}
+
 /// Build a `chain_pull_miss` — the negative answer to a `chain_pull`: this sibling holds NO chains for the token. The requester re-keys only when EVERY live sibling has answered miss; a sibling that has the chains never sends this (it re-pushes instead).
 pub fn build_chain_pull_miss_vsf(
     conversation_token: &[u8; 32],

@@ -367,6 +367,8 @@ impl PhotonApp {
                 StatusUpdate::BindReqFrame { .. } => "BindReqFrame",
                 StatusUpdate::FanoutReceived { .. } => "FanoutReceived",
                 StatusUpdate::FleetStatePushed { .. } => "FleetStatePushed",
+                StatusUpdate::AliasListPushed { .. } => "AliasListPushed",
+                StatusUpdate::SpacePushed { .. } => "SpacePushed",
                 StatusUpdate::AvatarWanted { .. } => "AvatarWanted",
                 StatusUpdate::AvatarGiven { .. } => "AvatarGiven",
                 StatusUpdate::AddrBookReceived { .. } => "AddrBookReceived",
@@ -520,6 +522,8 @@ impl PhotonApp {
         let mut addr_edge = false;
         // Siblings that just came online, owed our fleet state.
         let mut fstate_to_siblings_after: Vec<[u8; 32]> = Vec::new();
+        let mut alias_lists_after: Vec<(Vec<u8>, [u8; 32])> = Vec::new();
+        let mut spaces_after: Vec<(fgtw::space::Sealed, [u8; 32])> = Vec::new();
         // Siblings that answered a ping this drain: the Depart machine hands them a departure frame they have not taken (fgtw::flow Reachable).
         let mut reachable_after: Vec<[u8; 32]> = Vec::new();
         // Departure have-set frames (holdings.rs), handled after the drain: (kind, nonce, sealed, sender device, sender addr).
@@ -4583,6 +4587,18 @@ impl PhotonApp {
                         fstate_pushes_after.push((sealed, sender_pubkey.key));
                     }
                 }
+                // The alias's device list from any device of this person: the document proves itself against the chain (take_alias_list), so the sender need not be known yet.
+                StatusUpdate::AliasListPushed { handle_proof, doc, sender_pubkey } => {
+                    if self.our_handle_proof() == Some(handle_proof) || self.photon_keys.as_ref().is_some_and(|k| k.handle_proof == handle_proof) {
+                        alias_lists_after.push((doc, sender_pubkey.key));
+                    }
+                }
+                // The identity space from a live member of OUR fleet (it is sealed under the fleet key only a member holds).
+                StatusUpdate::SpacePushed { handle_proof, sealed, sender_pubkey } => {
+                    if self.our_handle_proof() == Some(handle_proof) && self.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)) {
+                        spaces_after.push((sealed, sender_pubkey.key));
+                    }
+                }
                 // A friend's avatar among our own devices: only a live sibling of ours asks or answers.
                 StatusUpdate::AvatarWanted { handle_proof, who, sender_pubkey } => {
                     if self.our_handle_proof() == Some(handle_proof) && self.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)) {
@@ -6014,6 +6030,9 @@ impl PhotonApp {
             self.owe_alias_chains(dev);
             // …and our address book, which it cannot ask fgtw.org for.
             self.addr_book_push(Some(dev), "it came online");
+            // …the alias's device list and the identity space as we hold them, fgtw.org's slots being the mirror (owner 2026-11-29).
+            self.alias_list_push(Some(dev), "it came online");
+            self.space_push(Some(dev), "it came online");
         }
         for dev in reachable_after {
             if self.depart_asking() || self.depart_asked().is_some() {
@@ -6046,6 +6065,12 @@ impl PhotonApp {
         }
         if addr_edge {
             self.attach_address_edge("a device came online or a direct path proved out");
+        }
+        for (doc, sender) in alias_lists_after {
+            self.take_alias_list(&doc, sender);
+        }
+        for (sealed, sender) in spaces_after {
+            self.take_space_push(sealed, sender);
         }
         for (sealed, sender) in fstate_pushes_after {
             // An alias sibling's state is sealed under the alias's state key (a ferros Photon holds no fleet key); a member sibling's under the fleet key.

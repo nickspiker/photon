@@ -253,7 +253,7 @@ fn is_sibling_device(pk: &[u8; 32]) -> bool {
 }
 
 /// The frames a signer we do not know may send (security audit NET-09): each is the opening move of a relationship the UI thread decides on, so the key cannot be known yet — the CLUTCH proof (the reconciled-sibling race documented at the ladder), a friend knock, the fleet chain ask and answer, the join's binding request and fan-out, and a contact's rotation (a Photon on the alias alone is no member of its person's chain, so its key is not one we know; the rotation proves itself against the chain we pinned).
-const STRANGER_SECTIONS: [&str; 8] = ["clutch_complete", "friend_knock", "fleet_req", "fleet_resp", "bind_req", "fanout_resp", "bind_select", "rotation_push"];
+const STRANGER_SECTIONS: [&str; 9] = ["clutch_complete", "friend_knock", "fleet_req", "fleet_resp", "bind_req", "fanout_resp", "bind_select", "rotation_push", "alias_list"];
 
 /// NET-09: `Some(section)` when `bytes` is a VSF frame signed by a key that is no contact, sibling, group member or ourselves AND whose primary section is not one a stranger may send; `None` admits it to the parse ladder.
 /// A frame with no readable signer is admitted as before: every parser refuses it itself, and nothing a stranger gains from an unsigned frame is worth a second grammar here.
@@ -621,6 +621,10 @@ pub enum StatusUpdate {
         sealed: Vec<u8>,
         sender_pubkey: DevicePubkey,
     },
+    /// A sibling handed us the alias's device list as its slot document (`alias_list`): the UI checks it against the chain it holds and keeps it when newer.
+    AliasListPushed { handle_proof: [u8; 32], doc: Vec<u8>, sender_pubkey: DevicePubkey },
+    /// A fleet sibling handed us the identity space sealed under the fleet key (`space_push`): the UI opens it and merges it into its own.
+    SpacePushed { handle_proof: [u8; 32], sealed: fgtw::space::Sealed, sender_pubkey: DevicePubkey },
     /// A sibling asks for our copy of friend `who`'s avatar (`avatar_want`).
     AvatarWanted {
         handle_proof: [u8; 32],
@@ -904,6 +908,7 @@ impl StatusUpdate {
             StatusUpdate::BindReqFrame { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::FanoutReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::FleetStatePushed { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
+            StatusUpdate::AliasListPushed { sender_pubkey, .. } | StatusUpdate::SpacePushed { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::FleetChainReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::RotationReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::ReleaseTold { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
@@ -2348,6 +2353,10 @@ async fn run_checker(
                                             StatusUpdate::FleetStatePushed { handle_proof, sealed, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) },
                                             &event_proxy_recv,
                                         );
+                                    } else if let Ok((handle_proof, doc, sender_pubkey)) = crate::network::fgtw::protocol::parse_alias_list_vsf(&data) {
+                                        send_status_update(&status_tx_recv, StatusUpdate::AliasListPushed { handle_proof, doc, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
+                                    } else if let Ok((handle_proof, sealed, sender_pubkey)) = crate::network::fgtw::protocol::parse_space_push_vsf(&data) {
+                                        send_status_update(&status_tx_recv, StatusUpdate::SpacePushed { handle_proof, sealed, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                     } else if let Ok((handle_proof, who, sender_pubkey)) = crate::network::fgtw::protocol::parse_avatar_want_vsf(&data) {
                                         send_status_update(&status_tx_recv, StatusUpdate::AvatarWanted { handle_proof, who, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                     } else if let Ok((handle_proof, who, sealed, sender_pubkey)) = crate::network::fgtw::protocol::parse_avatar_give_vsf(&data) {

@@ -8,6 +8,7 @@ use super::fleet::{held_chain, PhotonTransport, SigningBundle};
 use crate::crypto::photon_keys::PhotonKeys;
 use fgtw::alias_devices::{DeviceList, SignOut};
 use fgtw::pq::FleetSigner;
+use super::fleet::with_seed;
 
 /// What one settle of the alias came to.
 pub struct AliasReady {
@@ -83,6 +84,31 @@ pub fn prior_fleet_keys(storage: &crate::storage::FlatStorage, vault_seed: &[u8;
         .unwrap_or_default()
 }
 
+
+/// A sibling's space landed and changed ours (merge_space): the UI tick runs a settle, which takes what it holds (a person key it lacked, a newer SELF).
+pub static SPACE_MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The identity space as this device's vault holds it, for a push to a sibling; None with nothing held yet.
+pub fn held_space_doc(identity_seed: &[u8; 32]) -> Option<Vec<u8>> {
+    crate::storage::device_vault()?.read_addr(&space_addr(identity_seed)).ok().flatten()
+}
+
+/// A sibling's space, sealed under the fleet key, merged into the one held here (fgtw::space::Space::merge, the same law the settle merges fgtw.org's copy by): true when ours changed. Opens under the current fleet key or one a rotation left here.
+pub fn merge_space(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u8; 32], fleet_key: &[u8; 32], sealed: &fgtw::space::Sealed) -> Result<bool, String> {
+    let vault = crate::storage::device_vault().ok_or("no vault")?;
+    let priors = prior_fleet_keys(&vault, vault_seed);
+    let doc = std::iter::once(fleet_key).chain(priors.iter().rev()).find_map(|k| fgtw::space::open(sealed, handle_proof, k).ok()).ok_or("a sibling's space opens under no fleet key this device holds")?;
+    let remote = fgtw::space::Space::from_doc(&doc)?;
+    let mut space = match vault.read_addr(&space_addr(identity_seed)).map_err(|e| format!("space read: {e}"))? {
+        Some(d) => fgtw::space::Space::from_doc(&d)?,
+        None => fgtw::space::Space::new(),
+    };
+    let changed = space.merge(remote);
+    if changed {
+        vault.write_addr(&space_addr(identity_seed), &space.to_doc(crate::network::time_base::now_osc())?).map_err(|e| format!("space write: {e}"))?;
+    }
+    Ok(changed)
+}
 /// The independent sources a first person key is minted from (fgtw::person::mint takes at least two): the OS's generator, the timing of this thread's own work, and this device's secret with the clock.
 fn eggs(device_secret: &[u8; 32]) -> Vec<Vec<u8>> {
     use rand::RngCore;
@@ -121,7 +147,7 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
         fgtw::person::Found::Key { key, minted, .. } => Some((key, minted)),
         _ => None,
     });
-    let pulled = fgtw::client::pull_space(&PhotonTransport, handle_proof);
+    let pulled = with_seed!(|t| fgtw::client::pull_space(t, handle_proof));
     // Whether fgtw.org's own copy already holds the person key under the current fleet key: then the keys left behind have done their work.
     let mut remote_current = false;
     // fgtw.org's SELF as it answered (None while it did not answer), so a SELF it lacks is pushed even when the person key needs nothing.
@@ -140,8 +166,16 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
             true
         }
         Err(e) => {
-            crate::logf!("ALIAS: fgtw.org's space did not answer ({}); the held person key only, nothing minted", e);
-            false
+            // The seed down: a fleet of this one device mints its person key here with no fork to fear; any other waits for a sibling's space (space_push) or the seed, since two devices minting apart would fork the key (owner 2026-11-29).
+            let sole = held_chain(handle_proof).and_then(|c| c.fold().ok()).is_some_and(|m| m == [me]);
+            if sole && held.is_none() {
+                crate::logf!("ALIAS: fgtw.org's space did not answer ({}); this device is its fleet's only member, so the person key is settled here", e);
+                remote_self = Some([None, None]);
+                true
+            } else {
+                crate::logf!("ALIAS: fgtw.org's space did not answer ({}); the held person key only, nothing minted", e);
+                false
+            }
         }
     };
     self_into_space(&mut space, &me, own_local);
@@ -167,7 +201,7 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
         // Sent when the space changed, whenever fgtw.org's copy does not yet hold the person key under the current key (a push that failed after an earlier re-seal here is sent again), and whenever its SELF is not ours.
         if s.changed || !remote_current || self_behind {
             let sealed = fgtw::space::seal(&space.to_doc(now)?, handle_proof, fleet_key)?;
-            match fgtw::client::push_space(&PhotonTransport, handle_proof, signer, &sealed) {
+            match with_seed!(|t| fgtw::client::push_space(t, handle_proof, signer, &sealed)) {
                 Ok(()) => remote_current = true,
                 Err(e) => crate::logf!("ALIAS: the space's push to fgtw.org failed ({}); kept here, sent again at the next settle", e),
             }
@@ -204,7 +238,7 @@ fn our_chain(handle_proof: &[u8; 32]) -> Option<fgtw::fleet::MembershipBlob> {
     if let Some(c) = held_chain(handle_proof) {
         return Some(c);
     }
-    match fgtw::client::fetch(&PhotonTransport, handle_proof) {
+    match with_seed!(|t| fgtw::client::fetch(t, handle_proof)) {
         Ok(Some(c)) if c.fold().is_ok() && c.handle_proof() == Some(*handle_proof) => Some(c),
         Ok(Some(_)) => {
             crate::log("ALIAS: fgtw.org's chain for us does not fold, or names another identity");
@@ -244,7 +278,7 @@ pub struct Joined {
 
 /// fgtw.org's slot, its list checked against `chain` for its signature (not its locks: this is the holder that prunes them), with the sign-outs it carries: Ok(None) when fgtw.org holds none or one that is not the person's, Err when fgtw.org did not answer.
 fn fetch_signed_slot(keys: &PhotonKeys, chain: &fgtw::fleet::MembershipBlob) -> Result<Option<(DeviceList, Vec<SignOut>)>, String> {
-    match fgtw::client::fetch_alias_slot(&PhotonTransport, &keys.handle_proof) {
+    match with_seed!(|t| fgtw::client::fetch_alias_slot(t, &keys.handle_proof)) {
         Ok(Some((b, l, s))) => match fgtw::alias_devices::check_signed(&b, &l, chain) {
             Ok(_) => Ok(Some((l, s))),
             Err(e) => {
@@ -287,12 +321,13 @@ pub fn join_list(keys: &PhotonKeys, device: &[u8; 32], kept: &Kept) -> Joined {
     let mut alias_signer: Option<fgtw::pq::SigningBundle> = None;
     let now = crate::network::time_base::now_osc();
     for _ in 0..2 {
+        // fgtw.org's slot is the mirror (owner 2026-11-29): with it down the kept list is the base, and the list this device signs is kept here and carried to the siblings by the mesh (alias_list).
         let (fetched, fetched_signouts) = match fetch_signed_slot(keys, &chain) {
             Ok(Some((l, s))) => (Some(l), s),
             Ok(None) => (None, Vec::new()),
             Err(e) => {
-                crate::logf!("ALIAS: {}", e);
-                return failed(listed_locked);
+                crate::logf!("ALIAS: {}; joining the list kept here", e);
+                (None, Vec::new())
             }
         };
         let signouts = all_signouts(&fetched_signouts, &kept.signouts);
@@ -319,18 +354,13 @@ pub fn join_list(keys: &PhotonKeys, device: &[u8; 32], kept: &Kept) -> Joined {
             None => return Joined { list: fetched.map(|l| (keys.binding.clone(), l)), signouts, listed_locked, self_locked: false },
         };
         let carried = fgtw::alias_devices::carried(&signouts, &next);
-        match fgtw::client::publish_alias_slot(&PhotonTransport, &keys.binding, &next, &carried, now) {
-            Ok(()) => {
-                let left = base.as_ref().map_or(0, |l| l.devices.iter().filter(|d| drops.contains(d)).count());
-                crate::logf!("ALIAS: the device list published with this device in it ({} device(s), {} left out as locked or gone, {} put back with no sign out behind their leaving)", next.devices.len(), left, restore.len());
-                return Joined { list: Some((keys.binding.clone(), next)), signouts: carried, listed_locked, self_locked: false };
-            }
+        let left = base.as_ref().map_or(0, |l| l.devices.iter().filter(|d| drops.contains(d)).count());
+        match with_seed!(|t| fgtw::client::publish_alias_slot(t, &keys.binding, &next, &carried, now)) {
+            Ok(()) => crate::logf!("ALIAS: the device list published with this device in it ({} device(s), {} left out as locked or gone, {} put back with no sign out behind their leaving)", next.devices.len(), left, restore.len()),
             Err(e) if e == "alias_devices: stale" => continue,
-            Err(e) => {
-                crate::logf!("ALIAS: the device list publish failed ({})", e);
-                return failed(listed_locked);
-            }
+            Err(e) => crate::logf!("ALIAS: fgtw.org did not take the device list ({}); kept here with this device in it ({} device(s)) and carried to the siblings by the mesh", e, next.devices.len()),
         }
+        return Joined { list: Some((keys.binding.clone(), next)), signouts: carried, listed_locked, self_locked: false };
     }
     crate::log("ALIAS: the device list stayed stale after two publishes; joined at the next settle");
     failed(listed_locked)
@@ -357,7 +387,7 @@ pub fn leave_list(keys: &PhotonKeys, device_key: &impl fgtw::pq::FleetSigner, ke
         let mut signouts = all_signouts(&fetched_signouts, &kept.signouts);
         signouts.push(SignOut::sign(device_key, &keys.handle_proof, next.revision));
         let carried = fgtw::alias_devices::carried(&signouts, &next);
-        match fgtw::client::publish_alias_slot(&PhotonTransport, &keys.binding, &next, &carried, now) {
+        match with_seed!(|t| fgtw::client::publish_alias_slot(t, &keys.binding, &next, &carried, now)) {
             Ok(()) => {
                 crate::logf!("ALIAS: signed out: the device list published without this device, its own sign out beside it ({} device(s) left)", next.devices.len());
                 return Ok(());
