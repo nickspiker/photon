@@ -6,6 +6,10 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **Adding a device finishes even when the two are on different networks.** Your other device's pick, the fleet's record and its key now reach the new device over the internet, where before they could be sent to nowhere and the new device waited forever.
+- **A new device that has been added stops waiting.** If one of your devices talks to it before the fleet's record arrives, the new device asks that device for it, and turns green.
+- **Photon on ferros starts again.** The build that stopped at launch on ferros phones is fixed.
+- **ferros sees every part of Photon's screen.** The phone's display knows where each of Photon's buttons and fields is, not just one flat area.
 
 ## v159
 - **A new device reaches your other devices wherever they are.** After your yes, the new device hands its request to every device of yours over the internet as well as the network it is on, so a phone on mobile data beside it can still add it with a Bluetooth pick, a tap or its words.
