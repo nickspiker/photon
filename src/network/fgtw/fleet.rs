@@ -480,6 +480,19 @@ pub fn retired_devices(handle_proof: &[u8; 32]) -> Result<Vec<[u8; 32]>, String>
     let Some(blob) = fetch(handle_proof)? else {
         return Ok(Vec::new());
     };
+    retired_of(&blob)
+}
+
+/// The same list from the chain this device HOLDS, no network: what the Fleet page reads on the UI thread (2026-11-29: it fetched from fgtw.org there, up to 15 s with the seed down, and the UI thread makes no network call). None held = nothing retired yet; the own-chain refresh recomputes it when a fold lands.
+pub fn retired_devices_held(handle_proof: &[u8; 32]) -> Result<Vec<[u8; 32]>, String> {
+    match held_chain(handle_proof) {
+        Some(blob) => retired_of(&blob),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The devices a chain once added and no longer folds, less those whose hardware plate a current member carries.
+fn retired_of(blob: &MembershipBlob) -> Result<Vec<[u8; 32]>, String> {
     let current = blob.fold().map_err(|e| format!("fleet fold: {e:?}"))?;
     // A key that left while its hardware stayed, under a new key (a root conversion), is not a retired device: its plate is a current member's (Jeff, 2026-11-24: his phone's own key from before its conversion listed as an old device he never added).
     let plates = blob.plates().map_err(|e| format!("fleet fold: {e:?}"))?;

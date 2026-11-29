@@ -466,7 +466,7 @@ impl PhotonApp {
     /// A wave names its frames by true time (docs/lock.md): one starting on a consensus older than ten minutes asks for a fresh one, so the fit it slews toward is current. The wave's own start is the edge — no timer.
     pub(super) fn freshen_clock_for_wave(&mut self) {
         const FRESH: std::time::Duration = std::time::Duration::from_secs(600);
-        if !self.online || self.clock_last_check.is_some_and(|t| t.elapsed() < FRESH) {
+        if !self.network_reachable() || self.clock_last_check.is_some_and(|t| t.elapsed() < FRESH) {
             return;
         }
         self.clock_last_check = Some(std::time::Instant::now());

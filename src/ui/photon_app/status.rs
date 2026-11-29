@@ -102,7 +102,7 @@ impl PhotonApp {
         let due = self
             .clock_last_check
             .map_or(true, |t: std::time::Instant| t.elapsed() >= CLOCK_REFRESH);
-        if self.online && (self.clock_jump.check_and_reset() || due) {
+        if self.network_reachable() && (self.clock_jump.check_and_reset() || due) {
             self.clock_last_check = Some(std::time::Instant::now());
             crate::log("Clock: re-verifying via nunc consensus (jump edge or hourly refresh)");
             #[cfg(not(target_os = "android"))]

@@ -2050,6 +2050,8 @@ pub struct PhotonApp {
     inbox_check_rx: std::sync::mpsc::Receiver<Vec<crate::network::fgtw::FleetInboxEvent>>,
     /// FGTW connectivity state — flipped by `HandleQuery::try_recv_online`. Drives the top-left chrome orb's colour (red offline / green online). Starts false; the background worker reports the first real status within the first second of launch.
     online: bool,
+    /// What the orb's ring last showed for network_reachable (online or a peer heard): the tick moves the ring on its edge.
+    shown_reachable: bool,
     /// A clone of the Photon brand orb (chrome's default app_icon) kept so the orb can be RESTORED after a conversation swapped it for the peer's avatar. `None` if the orb asset failed to decode.
     photon_orb: Option<fluor::host::icon::Icon>,
     /// Which contact the top-left orb currently shows (its avatar + their presence-tier ring). `None` = the Photon orb + our own FGTW connectivity ring. Diffed each tick so the Icon rebuild happens only on a change, not every frame.
@@ -3510,6 +3512,7 @@ impl PhotonApp {
             },
             inbox_check_rx: std::sync::mpsc::channel().1,
             online: false,
+            shown_reachable: false,
             photon_orb: None,
             orb_contact: None,
             orb_key: None,

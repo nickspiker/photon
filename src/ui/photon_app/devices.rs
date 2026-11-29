@@ -2941,22 +2941,21 @@ impl PhotonApp {
         self.fleet_release_armed = None;
         self.fleet_lock_armed = None;
         self.fleet_unlock_armed = None;
+        self.recompute_fleet_retired();
+    }
+
+    /// The retired rows from the chain this device holds (no network, the UI thread's rule): on the page's edges, and again when a fold of our own chain lands (protocol.rs), so a seed copy that arrives later still shows.
+    pub(super) fn recompute_fleet_retired(&mut self) {
         self.fleet_retired.clear();
         let Some(hp) = self.our_handle_proof() else {
             return;
         };
-        match crate::network::fgtw::fleet::retired_devices(&hp) {
+        match crate::network::fgtw::fleet::retired_devices_held(&hp) {
             Ok(list) => {
                 let released = self.released_brands();
-                self.fleet_retired = list
-                    .into_iter()
-                    .filter(|pk| !released.contains(pk))
-                    .collect();
+                self.fleet_retired = list.into_iter().filter(|pk| !released.contains(pk)).collect();
             }
-            Err(e) => crate::logf!(
-                "FLEET: retired fetch failed ({}) — rows hidden this visit",
-                e
-            ),
+            Err(e) => crate::logf!("FLEET: the held chain did not fold for the retired rows ({}) — rows hidden this visit", e),
         }
     }
 

@@ -87,7 +87,7 @@ impl PhotonApp {
             self.orb_self = None;
             if let Some(chrome) = self.chrome.as_mut() {
                 chrome.app_icon = self.photon_orb.clone();
-                chrome.set_orb_tint(orb_tint_for(self.online));
+                chrome.set_orb_tint(orb_tint_for(self.shown_reachable));
                 chrome.invalidate_chrome();
             }
         }
@@ -164,7 +164,7 @@ impl PhotonApp {
                     }
                     None => self.photon_orb.clone(),
                 };
-                chrome.set_orb_tint(orb_tint_for(self.online));
+                chrome.set_orb_tint(orb_tint_for(self.shown_reachable));
             }
         }
         true

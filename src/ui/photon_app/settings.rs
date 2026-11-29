@@ -97,7 +97,7 @@ impl PhotonApp {
 
     /// The AUTOMATIC update path (docs/updates.md): a jittered ~6–8h RELEASE-channel poll, gated by the `updates.auto` fleet setting (default ON). Any build — release or dev — that finds a NEWER RELEASE installs it thru the stamp window (Android: thru the installer session, idle and unmetered only). The DEV channel is never polled automatically, so a newer dev build is never installed on its own (Nick 2026-10-14: "if a release comes out that's newer and they have auto-update checked, update it! If a newer dev comes out, don't auto.").
     pub(super) fn drive_auto_update(&mut self) {
-        if !self.online || self.update_busy || !self.auto_updates_enabled() {
+        if !self.network_reachable() || self.update_busy || !self.auto_updates_enabled() {
             return;
         }
         // Android: the FCM `updates` topic notice sets a one-shot flag from the messaging service; drain it only past the act-ability gates above so an offline/busy moment doesn't swallow it.

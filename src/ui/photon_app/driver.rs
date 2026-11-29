@@ -3513,6 +3513,18 @@ impl FluorApp<Px> for PhotonApp {
             self.last_screen = self.state.clone();
         }
 
+        // The orb's ring: green while fgtw.org answers OR any peer is heard, red with neither (network_reachable), moved on the edge of that value; a conversation or a wave owns the orb then and paints its own.
+        let reachable = self.network_reachable();
+        if reachable != self.shown_reachable {
+            self.shown_reachable = reachable;
+            if self.orb_contact.is_none() && self.orb_wave.is_none() {
+                if let Some(chrome) = self.chrome.as_mut() {
+                    chrome.set_orb_tint(orb_tint_for(reachable));
+                }
+            }
+            { needs_redraw = true; self.note_redraw(); }
+        }
+
         // Freeze / unfreeze the busy widgets (attest field+button while attesting, search box+plus while adding) before anything else this frame — disabled widgets drop out of dispatch via their fluor accessors.
         if self.sync_busy_freeze() {
             { needs_redraw = true; self.note_redraw(); }

@@ -254,6 +254,11 @@ impl PhotonApp {
         !self.lan_answered.is_empty() || self.contacts.iter().any(|c| c.is_online && self.has_remote(c))
     }
 
+    /// Reachable, for the orb's ring and the gates that used to read `online` alone (owner 2026-11-29, "half the shit won't work if the bootstrap goes down"): fgtw.org answered OR any peer is heard, since a network of peers with the seed down is a network.
+    pub(super) fn network_reachable(&self) -> bool {
+        self.online || self.mesh_heard()
+    }
+
     /// The edge that opens the last rung: nobody is heard (mesh_heard) and every contact we hold an address for has had its presence verdict, so the silence is a finding and not a start that has not asked yet.
     pub(super) fn mesh_silent(&self) -> bool {
         !self.mesh_heard() && self.contacts.iter().filter(|c| self.has_remote(c)).all(|c| c.presence_probed || c.race_addrs().is_none())

@@ -384,13 +384,8 @@ impl PhotonApp {
                 if online == self.online {
                     continue;
                 }
+                // The ring follows network_reachable (this flag OR a peer heard), compared in the tick, so a peer-only network reads as online too.
                 self.online = online;
-                // Only drive the SELF-connectivity ring when the orb isn't currently a peer's avatar (a conversation owns the orb via update_orb); otherwise this would strobe our green/red over their presence ring.
-                if self.orb_contact.is_none() && self.orb_wave.is_none() {
-                    if let Some(chrome) = self.chrome.as_mut() {
-                        chrome.set_orb_tint(orb_tint_for(online));
-                    }
-                }
                 online_moved = true;
             }
             while let Some(search) = hq.try_recv_search() {
@@ -1033,6 +1028,7 @@ impl PhotonApp {
                     // The held copy of our chain is current: keep it in the vault for the next launch (docs/peers-are-fgtw.md).
                     self.fleet_chain_store();
                     self.reconcile_fleet_siblings(&members);
+                    self.recompute_fleet_retired();
                     // Our records in our groups that a departed device of ours signed go out again under a current one (a friend refuses the old signer).
                     self.resign_departed_own_records();
                     // The chain moved: re-read what it says about schemes (a Declare, a Lock, a join) for the Fleet page.
