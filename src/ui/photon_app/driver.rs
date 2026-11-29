@@ -4304,6 +4304,11 @@ impl FluorApp<Px> for PhotonApp {
         Some(self.chrome.as_mut()?.hit_map_mut())
     }
 
+    /// The same map as fluor's HitMap, for a host that lends it somewhere else: on ferros the display's hit plane (fluor 28fc155, ferros docs/HITMAP.md), so the display sees every widget of Photon's and not one flat id.
+    fn hit_map(&mut self) -> Option<&mut fluor::paint::HitMap> {
+        Some(self.chrome.as_mut()?.hit_map())
+    }
+
     fn overlay_deltas(&mut self) -> Vec<u32> {
         // Walk the container once; every Hover-capable widget contributes its tint to the slot indexed by its HitId. Slot 0 is HIT_NONE (= 0 tint). Chrome's four buttons emit their per-action hover colours via the impl in chrome_widget; future Photon widgets get the same treatment for free as soon as they impl Hover::tint_delta.
         let count = self.hit_counter as usize + 1;
