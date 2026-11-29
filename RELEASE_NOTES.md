@@ -6,8 +6,12 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+
+## v161
 - **Photon works with fgtw.org down.** Your devices answer first for everything they hold: the fleet key, the fleet record and its changes, your settings, your picture and your friends' pictures, your public address after a network move. fgtw.org is read only while it answers, and only when no device of yours can answer instead, and a change made with it down reaches your other devices directly and is mirrored there when it is back. The orb turns green when any device answers, not only when fgtw.org does.
 - **Adding a device works without the internet.** A new device asks the devices on its own network whether your handle has a fleet before it asks fgtw.org, so two devices on the same Wi-Fi can be joined with the internet down.
+
+Built from photon ba4f2e18 · chirp fdc25a82 · fgtw a8b4ced2 · fluor 28fc1551 · ihi 92796ee6 · kete c712e071 · limbus 30ab5cc3 · manifestus b737024c · nunc b518ad11 · opsin 9ff95017 · rarangi 387b44ab · spirix 35d57456 · tapuwae 8ee062fa · tohu 90ffb986 · voca 04dcf2df · vsf ee3886c4
 
 ## v160
 - **The contacts screen counts the devices that answer.** Its title says how many devices your phonebook has heard from lately, yours and everyone else's, as nodes, instead of how many people.
