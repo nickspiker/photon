@@ -85,6 +85,19 @@ impl FleetSealer for PhotonSealer {
 //
 // The rule (which copy wins, what the seed calls do with a held copy) is fgtw's (`fgtw::held`, moved there 2026-11-08 so every client of a fleet holds chains alike); the held set itself is this process's. Our own chain is persisted to the vault by the app (devices.rs `fleet_chain_store`) and reloaded at attest, so a device that never reaches the seed still serves its fleet's chain to friends and joiners.
 
+/// `e` run with the live transport while the seed answers, else the offline one (fleet.rs "Peers first for the fleet key"), for an fgtw operation that reads the seed as a mirror.
+macro_rules! with_seed {
+    (|$t:ident| $e:expr) => {
+        if seed_up() {
+            let $t = &PhotonTransport;
+            $e
+        } else {
+            let $t = &OfflineTransport;
+            $e
+        }
+    };
+}
+
 static HELD_CHAINS: std::sync::Mutex<fgtw::held::HeldChains> = std::sync::Mutex::new(fgtw::held::HeldChains::new());
 
 /// Should `new` replace `old` as the held copy of one fleet's chain? Both must have folded already.
@@ -111,12 +124,12 @@ pub fn adopt_chain_bytes(handle_proof: &[u8; 32], bytes: &[u8]) -> Result<(Membe
 
 /// The identity's fleet chain: the seed's copy when it answers, else the copy we hold; `None` only when neither exists. A seed copy that folds is held; where the two differ, `prefer` picks (a local extension the seed never received outranks the seed's prefix). Parsed but not trusted until `fold()` — a caller that trusts the result folds it.
 pub fn fetch(handle_proof: &[u8; 32]) -> Result<Option<MembershipBlob>, String> {
-    fgtw::held::fetch(&PhotonTransport, &HELD_CHAINS, handle_proof)
+    with_seed!(|t| fgtw::held::fetch(t, &HELD_CHAINS, handle_proof))
 }
 
 /// Publish a new (or extended) chain to the seed (`stale` reason → `"fleet: stale"` for the retry loop). The blob is held locally first, whatever the seed says: the chain is the fleet's, the seed mirrors it.
 pub fn publish(blob: &MembershipBlob) -> Result<(), String> {
-    fgtw::held::publish(&PhotonTransport, &HELD_CHAINS, blob)
+    with_seed!(|t| fgtw::held::publish(t, &HELD_CHAINS, blob))
 }
 
 /// Fetch a contact's published succession record, or `None` if none exists (docs/identity-succession.md). Structural only — the caller runs `SuccessorRecord::verify_for_pin` against its own pin.
@@ -198,7 +211,7 @@ pub fn held_lists(handle_proof: &[u8; 32], device: &[u8; 32]) -> bool {
 /// The current device-pubkey member set (empty if no fleet yet).
 /// The scheme set the chain knows `device` can sign with — Ed25519 alone before its Declare, its declared bundle after. What a device passes as the mask when it signs anything a verifier will hold to its declared bundle (phonebook records); an egg for an undeclared scheme fails closed there. Ed25519 alone when the chain cannot be fetched.
 pub fn declared_mask(handle_proof: &[u8; 32], device: &[u8; 32]) -> scheme::Mask {
-    match fgtw::client::fetch(&PhotonTransport, handle_proof) {
+    match fetch(handle_proof) {
         Ok(Some(chain)) => chain.declared_mask(device),
         _ => scheme::MASK_BASE,
     }
@@ -230,6 +243,17 @@ pub fn current_members_with_ts(handle_proof: &[u8; 32]) -> Result<(Vec<[u8; 32]>
 /// A read that lands is held, so the next read is judged against it.
 pub fn current_fleet_adopting(handle_proof: &[u8; 32]) -> Result<Option<(fgtw::client::FleetRead, bool)>, String> {
     let held = held_chain(handle_proof);
+    // The seed down: the chain this device holds is the read, landed as it stands (the siblings' pushes keep it current over the mesh).
+    if !seed_up() {
+        let Some(chain) = held else { return Ok(None) };
+        if chain.genesis_handle_proof() != Some(*handle_proof) {
+            return Err("the held chain is not this handle's".into());
+        }
+        let (members, tip) = chain.fold_with_ts().map_err(|e| format!("held fleet invalid: {e:?}"))?;
+        let verdict = chain.adoption(Some(&chain));
+        let genesis = chain.genesis_hash().unwrap_or([0u8; 32]);
+        return Ok(Some((fgtw::client::FleetRead { verdict, chain, members, tip, genesis }, true)));
+    }
     let Some(read) = fgtw::client::current_fleet_adopting(&PhotonTransport, handle_proof, held.as_ref())? else {
         return Ok(None);
     };
@@ -243,7 +267,14 @@ pub fn current_fleet_adopting(handle_proof: &[u8; 32]) -> Result<Option<(fgtw::c
 /// Publish this device's key bundle to the chain — the op that lifts the fleet's scheme floor once every member has done it. Idempotent when the chain already holds at least this bundle.
 pub fn declare_device(signer: &impl FleetSigner, handle_proof: &[u8; 32]) -> Result<(), String> {
     let (plate, kind) = our_plate();
-    fgtw::client::declare_device_plated(&PhotonTransport, signer, handle_proof, plate, kind)
+    with_seed!(|t| fgtw::held::declare_device_held(t, &HELD_CHAINS, signer, handle_proof, plate, kind))?;
+    chain_moved_here();
+    Ok(())
+}
+
+/// A chain op made on this device (a declare, a lock, a consented remove, a checkpoint): the new head is owed to the siblings and every contact's devices over the mesh, taken by the UI tick (root_conversion.rs), fgtw.org's mirror or not.
+fn chain_moved_here() {
+    CHAIN_PUSH_OWED.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// Whatever this device can sign with: the full three-scheme bundle when the fingerprint was in Rust's hands to derive it from, else the bare Ed25519 keypair. One type for every fleet-write site, so a site never has to know which it holds — the fold decides what a bare keypair can and cannot do.
@@ -563,7 +594,13 @@ pub fn depart_device(device_key: &Keypair, handle_proof: &[u8; 32]) -> Result<()
 
 /// APPROVER: countersign a sibling's departure, publish the consented Remove, and for a new-owner departure release its brand (fgtw::sponsor::approve_departure).
 pub fn approve_departure(signer: &impl FleetSigner, handle_proof: &[u8; 32], leaving: &[u8; 32], consent_t: i64, consent_sig: &[u8], intent: u8) -> Result<fgtw::sponsor::Approved, String> {
-    fgtw::sponsor::approve_departure(&PhotonTransport, signer, handle_proof, leaving, consent_t, consent_sig, intent)
+    depart_device_consented(signer, handle_proof, leaving, consent_t, consent_sig)?;
+    // The brand release is the worker's own record (what refuses a re-enrol elsewhere), fgtw.org by nature; its failure is reported in the answer, never a failed approval.
+    if intent == fgtw::protocol::DEPART_NEW_OWNER {
+        Ok(fgtw::sponsor::Approved::Released(fgtw::client::device_release(&PhotonTransport, signer, handle_proof, leaving)))
+    } else {
+        Ok(fgtw::sponsor::Approved::BrandKept)
+    }
 }
 
 /// APPROVER half of the bilateral removal: countersign a sibling's departure request and publish the consented Remove. The mirror of the add ceremony's sponsor step.
@@ -574,14 +611,9 @@ pub fn depart_device_consented(
     consent_t: i64,
     consent_sig: &[u8],
 ) -> Result<(), String> {
-    fgtw::client::depart_device_consented(
-        &PhotonTransport,
-        approver_key,
-        handle_proof,
-        leaving,
-        consent_t,
-        consent_sig,
-    )
+    with_seed!(|t| fgtw::held::depart_device_consented_held(t, &HELD_CHAINS, approver_key, handle_proof, leaving, consent_t, consent_sig))?;
+    chain_moved_here();
+    Ok(())
 }
 
 /// Devices the chain shows were once ours but are no longer current members — signed out, hardware brand still held (brands survive departure; identity never dies). The chain is the only truth source the client has: a brand the owner already released still lists here, and re-releasing it is an idempotent ack — so these rows are "retired" whether or not the registry claim is technically gone.
@@ -640,7 +672,9 @@ pub fn lock_device(
 
 /// Lock a device out ON THE CHAIN — the companion of [`lock_device`] (the worker's refusal, which survives a wipe). This is the half that lifts the floor: a locked device stops holding the fleet at its capability and signs nothing that folds, so a lost phone can be written off without anyone needing its key. Idempotent.
 pub fn lock_device_chain(signer: &impl FleetSigner, handle_proof: &[u8; 32], locked: &[u8; 32]) -> Result<(), String> {
-    fgtw::client::lock_device_chain(&PhotonTransport, signer, handle_proof, locked)
+    with_seed!(|t| fgtw::held::lock_device_chain_held(t, &HELD_CHAINS, signer, handle_proof, locked, true))?;
+    chain_moved_here();
+    Ok(())
 }
 
 /// Lock out a device OUTSIDE the membership on the chain (fgtw OpKind::LockListed): a Photon on the alias alone, which the alias's device list names and the chain never holds (the owner 2026-11-18).
@@ -681,7 +715,9 @@ pub fn lock_listed_device_chain(signer: &impl FleetSigner, handle_proof: &[u8; 3
 
 /// Reverse [`lock_device_chain`]. Idempotent.
 pub fn unlock_device_chain(signer: &impl FleetSigner, handle_proof: &[u8; 32], locked: &[u8; 32]) -> Result<(), String> {
-    fgtw::client::unlock_device_chain(&PhotonTransport, signer, handle_proof, locked)
+    with_seed!(|t| fgtw::held::lock_device_chain_held(t, &HELD_CHAINS, signer, handle_proof, locked, false))?;
+    chain_moved_here();
+    Ok(())
 }
 
 /// Unlock a device the fleet previously locked (the owner's deliberate reversal) — the worker deletes the lock so the device announces normally again. Same member-gated auth.
@@ -863,14 +899,11 @@ pub fn push_checkpoint(
     commit: [u8; 32],
     fanout_epoch: u64,
 ) -> Result<Option<(u64, [u8; 32], u64)>, String> {
-    fgtw::client::push_checkpoint(
-        &PhotonTransport,
-        handle_proof,
-        &signer_for(device_key),
-        k,
-        commit,
-        fanout_epoch,
-    )
+    let r = with_seed!(|t| fgtw::held::push_checkpoint_held(t, &HELD_CHAINS, handle_proof, &signer_for(device_key), k, commit, fanout_epoch))?;
+    if r.is_none() {
+        chain_moved_here();
+    }
+    Ok(r)
 }
 
 /// Recover the current fleet key WITH its fan-out epoch — derivation callers need the pair (the epoch spine folds the key and names the epoch).
