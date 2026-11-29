@@ -130,11 +130,12 @@ ferros_kist_build() {
 }
 
 # Sign the image into the capsule with the release key, its directory entry beside it, then check the capsule with Photon's own trust root: every release egg verifies, the content hash holds, the kist section's option is Photon's. A capsule that fails is never in the manifest. Its declaration carries the version this deploy ships (FULL_VERSION, the one injected into the snapshot), so a ferros device lists it and offers the update (ferros KISTS.md "The version").
-# Arg: the photon-manifest tool (it carries AUTHOR_PUBKEY).
+# Args: the photon-manifest tool (it carries AUTHOR_PUBKEY); `development` to mark the build a development one in its signed declaration (the kists dev channel, ferros 2026-11-28), which only a device following development builds is offered.
 ferros_kist_sign() {
-    local tool="$1"
+    local tool="$1" channel=()
+    [ "$2" = "development" ] && channel=(--development)
     rm -f "$FERROS_KIST_CAPSULE" "$FERROS_KIST_ENTRY"
-    FERROS_DEV_KEY="$PHOTON_KIST_KEY" PHOTON_VERSION="$FULL_VERSION" "$FERROS_DIR/tools/photon-capsule.sh" "$FERROS_KIST_IMAGE" "$FERROS_KIST_CAPSULE" --entry "$FERROS_KIST_ENTRY" || { echo "ERROR: signing the ferros capsule or writing its entry failed" >&2; return 1; }
+    FERROS_DEV_KEY="$PHOTON_KIST_KEY" PHOTON_VERSION="$FULL_VERSION" "$FERROS_DIR/tools/photon-capsule.sh" "$FERROS_KIST_IMAGE" "$FERROS_KIST_CAPSULE" --entry "$FERROS_KIST_ENTRY" "${channel[@]}" || { echo "ERROR: signing the ferros capsule or writing its entry failed" >&2; return 1; }
     [ -s "$FERROS_KIST_ENTRY" ] || { echo "ERROR: no entry at $FERROS_KIST_ENTRY after signing the capsule" >&2; return 1; }
     "$tool" --check-capsule "$FERROS_KIST_CAPSULE" "$FERROS_KIST_OPTION" || { echo "ERROR: the ferros capsule is not Photon's (key or option); refusing to ship it" >&2; return 1; }
 }
