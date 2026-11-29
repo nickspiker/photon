@@ -102,6 +102,9 @@ pub enum QueryRequest {
     Probe(String),
 }
 
+/// How long a new device's look-up listens for a device of the handle on this link: a Photon device answers a `fleet_req` in a LAN round trip and ferros's identity service at once, so two seconds hears every one of them with room for a busy phone.
+const LAN_LOOK: Duration = Duration::from_secs(1 << 1);
+
 /// How a typed handle classifies against the network, for the attest three-way branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeOutcome {
@@ -583,8 +586,22 @@ impl HandleQuery {
                             continue;
                         }
                     }
+                    // THE LINK FIRST (owner 2026-11-29: "Joins should work without the internet and on LAN as well"): every device on this link is asked for this handle's fleet while fgtw.org is, and a device of it that answers is the look-up's answer when fgtw.org has no chain to give (offline, or a fleet it never heard of).
+                    // A question that rings nobody: a device of the fleet answers with its beacon and shows nothing (LanFleetAsked); the person's yes still gates everything the join sends.
+                    let lan_since = std::time::Instant::now();
+                    if let Ok(frame) = crate::network::fgtw::protocol::build_fleet_req_vsf(&handle_proof, &me, keypair.secret.as_bytes()) {
+                        crate::network::status::lan_fleet_ask(&frame);
+                    }
                     set_attest_stage(attest_stage::ASKING_SEED);
                     let fetched = crate::network::fgtw::fleet::fetch(&handle_proof);
+                    // No chain from fgtw.org: the link decides, its window run out even when fgtw.org said "no fleet", so a fleet that lives only on this link is joined, never shadowed by a second genesis.
+                    if !matches!(fetched, Ok(Some(_))) {
+                        if let Some(dev) = crate::network::status::lan_fleet_heard(&handle_proof, &me, lan_since, lan_since + LAN_LOOK) {
+                            crate::logf!("Network: probe \u{2192} JoinOurs (device {} of this handle answered on this link; fgtw.org {})", crate::fp(&dev), if fetched.is_err() { "unreachable" } else { "has no chain" });
+                            crate::log_err!(tx.send(QueryResult::Probe { outcome: ProbeOutcome::JoinOurs, session }), "attest: probe result to the UI");
+                            continue;
+                        }
+                    }
                     let seed = match &fetched {
                         Ok(None) => fgtw::attest::SeedAnswer::NotFound,
                         Ok(Some(blob)) => fgtw::attest::SeedAnswer::Chain(blob),

@@ -5956,6 +5956,68 @@ async fn handle_pt_vsf_packet(
     Some(false)
 }
 
+/// Beacons heard under a handle by device, newest last, for a thread that asks the LAN a question and waits for its answer (the new device's look-up, `lan_fleet_heard`); the UI keeps its own record.
+/// Bounded: a handle proof is public, so a stranger can beacon under it with a fresh key each time.
+static LAN_HANDLES: std::sync::Mutex<Vec<([u8; 32], [u8; 32], std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+static LAN_HANDLES_HEARD: std::sync::Condvar = std::sync::Condvar::new();
+const LAN_HANDLES_KEPT: usize = 1 << 4;
+
+fn note_lan_handle(handle_proof: [u8; 32], device: [u8; 32]) {
+    if let Ok(mut g) = LAN_HANDLES.lock() {
+        g.retain(|(h, d, _)| !(*h == handle_proof && *d == device));
+        g.push((handle_proof, device, std::time::Instant::now()));
+        if g.len() > LAN_HANDLES_KEPT {
+            g.remove(0);
+        }
+    }
+    LAN_HANDLES_HEARD.notify_all();
+}
+
+/// A device other than `me` that beaconed under `handle_proof` at or after `since`, waiting until `until` for one: the LAN's answer to "does this handle have devices here?".
+pub fn lan_fleet_heard(handle_proof: &[u8; 32], me: &[u8; 32], since: std::time::Instant, until: std::time::Instant) -> Option<[u8; 32]> {
+    let mut g = LAN_HANDLES.lock().ok()?;
+    loop {
+        if let Some((_, d, _)) = g.iter().rev().find(|(h, d, at)| h == handle_proof && d != me && *at >= since) {
+            return Some(*d);
+        }
+        let now = std::time::Instant::now();
+        if now >= until {
+            return None;
+        }
+        g = LAN_HANDLES_HEARD.wait_timeout(g, until - now).ok()?.0;
+    }
+}
+
+/// Ask every device on this link for `handle_proof`'s fleet: the `fleet_req` frame to the beacon port by IPv4 multicast, IPv6 multicast, the all-ones broadcast and each IPv4 interface's subnet broadcast. A device of that fleet answers with its beacon (LanFleetAsked), heard on our beacon port.
+pub fn lan_fleet_ask(frame: &[u8]) {
+    let port = crate::MULTICAST_PORT;
+    let mut targets: Vec<SocketAddr> = vec![
+        SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::new(239, 104, 199, 144)), port),
+        SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::BROADCAST), port),
+    ];
+    for own in udp::own_interface_addrs() {
+        if let std::net::IpAddr::V4(ip) = own.ip {
+            let o = ip.octets();
+            targets.push(SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::new(o[0], o[1], o[2], 255)), port));
+        }
+    }
+    if let Some((b, _)) = udp::get_broadcast_addr() {
+        targets.push(SocketAddr::new(std::net::IpAddr::V4(b), port));
+    }
+    if let Ok(s) = UdpSocket::bind("0.0.0.0:0") {
+        crate::log_err!(s.set_broadcast(true), "LAN: broadcast for the fleet ask");
+        crate::log_err!(s.set_multicast_ttl_v4(1), "LAN: multicast TTL for the fleet ask");
+        for t in &targets {
+            crate::log_err!(udp::send_sync(&s, frame, *t), "LAN: the fleet ask");
+        }
+    }
+    if let Ok(s) = UdpSocket::bind("[::]:0") {
+        let v6 = SocketAddr::new(std::net::IpAddr::V6(std::net::Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0x68c7, 0x9014)), port);
+        crate::log_err!(udp::send_sync(&s, frame, v6), "LAN: the fleet ask over IPv6");
+    }
+    crate::logf!("LAN: asked this link for a fleet ({} IPv4 target(s) and IPv6 multicast)", targets.len());
+}
+
 /// Parse LAN discovery packet from main UDP socket Returns StatusUpdate::LanPeerDiscovered if valid, None otherwise
 fn parse_lan_discovery(
     packet: &[u8],
@@ -5984,6 +6046,9 @@ fn parse_lan_discovery(
         hex::encode(&handle_proof[..4]),
         port
     );
+    if let Some(d) = beacon_device {
+        note_lan_handle(handle_proof, d);
+    }
     Some(StatusUpdate::LanPeerDiscovered {
         device_pubkey: beacon_device,
         handle_proof,
@@ -6097,5 +6162,26 @@ fn parse_pt_vsf_fields(bytes: &[u8]) -> Option<(String, Vec<(String, vsf::VsfTyp
     match parse_pt_packet(bytes)? {
         ParsedPtPacket::Section { name, fields, .. } => Some((name, fields)),
         ParsedPtPacket::HeaderOnly { .. } => None, // Can't convert header-only to named fields
+    }
+}
+
+#[cfg(test)]
+mod lan_look_tests {
+    use super::{lan_fleet_heard, note_lan_handle};
+    use std::time::{Duration, Instant};
+
+    /// The new device's look-up hears a device of its handle that beaconed since it asked, never itself, never another handle's, and waits no longer than its window.
+    #[test]
+    fn the_link_answers_for_a_handle_and_only_that_handle() {
+        let (hp, other_hp, me, dev) = ([0x51; 32], [0x52; 32], [0x53; 32], [0x54; 32]);
+        let since = Instant::now();
+        note_lan_handle(other_hp, dev);
+        note_lan_handle(hp, me);
+        let until = Instant::now() + Duration::from_millis(1 << 6);
+        assert_eq!(lan_fleet_heard(&hp, &me, since, until), None, "our own beacon and another handle's are no answer");
+        assert!(Instant::now() >= until, "silence waits the window out");
+        note_lan_handle(hp, dev);
+        assert_eq!(lan_fleet_heard(&hp, &me, since, Instant::now() + Duration::from_secs(1)), Some(dev));
+        assert_eq!(lan_fleet_heard(&hp, &me, Instant::now() + Duration::from_millis(1), Instant::now() + Duration::from_millis(1 << 2)), None, "a beacon before the ask began is not its answer");
     }
 }

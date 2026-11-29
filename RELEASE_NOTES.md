@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **Adding a device works without the internet.** A new device asks the devices on its own network whether your handle has a fleet before it asks fgtw.org, so two devices on the same Wi-Fi can be joined with the internet down.
 
 ## v160
 - **The contacts screen counts the devices that answer.** Its title says how many devices your phonebook has heard from lately, yours and everyone else's, as nodes, instead of how many people.
