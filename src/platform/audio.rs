@@ -1394,6 +1394,11 @@ mod desktop {
         dev.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "?".into())
     }
 
+    /// ALSA's null plugin, listed as "Discard all samples (playback) or generate zero samples (capture)": it opens and carries nothing, so the list walk never settles on it.
+    fn is_null_device(dev: &cpal::Device) -> bool {
+        name_of(dev).starts_with("Discard all samples")
+    }
+
     pub fn input_names() -> Vec<String> {
         cpal::default_host().input_devices().map(|ds| ds.map(|d| name_of(&d)).collect()).unwrap_or_default()
     }
@@ -1669,7 +1674,13 @@ mod desktop {
             let name = name_of(&dev);
             *MIC_OPEN.lock().unwrap() = Some(name.clone());
             super::set_mic_identity(format!("mic:{name}"));
-            let sc = dev.default_input_config().ok()?;
+            let sc = match dev.default_input_config() {
+                Ok(c) => c,
+                Err(e) => {
+                    crate::logf!("AUDIO: '{}' offers no capture configuration: {}", name, e);
+                    return None;
+                }
+            };
             let src_rate = sc.sample_rate();
             CAPTURE_RATE.store(src_rate, Ordering::Relaxed);
             let channels = sc.channels() as usize;
@@ -1699,6 +1710,17 @@ mod desktop {
             crate::log("AUDIO: the picked microphone would not open — Auto for this wave");
             in_stream = host.default_input_device().and_then(open_capture);
         }
+        // AUTO THAT WILL NOT OPEN WALKS THE LIST (Emma's desktop 2026-11-30: the default device gave no capture and no render configuration, both streams stayed closed, and a 47 s beam carried her nothing and sent nothing while every other device on the list was there to try).
+        if in_stream.is_none() {
+            let listed: Vec<cpal::Device> = host.input_devices().map(|ds| ds.collect()).unwrap_or_default();
+            for dev in listed.into_iter().filter(|d| !is_null_device(d)) {
+                crate::logf!("AUDIO: trying '{}' for capture", name_of(&dev));
+                in_stream = open_capture(dev);
+                if in_stream.is_some() {
+                    break;
+                }
+            }
+        }
         if in_stream.is_none() {
             *MIC_OPEN.lock().unwrap() = None;
             crate::log("AUDIO: no capture device — the wave is listen-only on this end");
@@ -1715,7 +1737,13 @@ mod desktop {
                 AudioRoute::Headset => format!("headset:{name}"),
                 _ => format!("out:{name}"),
             });
-            let sc = dev.default_output_config().ok()?;
+            let sc = match dev.default_output_config() {
+                Ok(c) => c,
+                Err(e) => {
+                    crate::logf!("AUDIO: '{}' offers no render configuration: {}", name, e);
+                    return None;
+                }
+            };
             let dst_rate = sc.sample_rate();
             let channels = sc.channels() as usize;
             let fmt = sc.sample_format();
@@ -1743,6 +1771,17 @@ mod desktop {
         if out_stream.is_none() && speaker_picked {
             crate::log("AUDIO: the picked speaker would not open — Auto for this wave");
             out_stream = host.default_output_device().and_then(open_render);
+        }
+        // The same walk for the speaker (the capture walk above says why).
+        if out_stream.is_none() {
+            let listed: Vec<cpal::Device> = host.output_devices().map(|ds| ds.collect()).unwrap_or_default();
+            for dev in listed.into_iter().filter(|d| !is_null_device(d)) {
+                crate::logf!("AUDIO: trying '{}' for render", name_of(&dev));
+                out_stream = open_render(dev);
+                if out_stream.is_some() {
+                    break;
+                }
+            }
         }
         if out_stream.is_none() {
             *SPEAKER_OPEN.lock().unwrap() = None;

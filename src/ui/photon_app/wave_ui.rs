@@ -1020,6 +1020,11 @@ impl PhotonApp {
                     };
                     // The freshly PUSHED address joins the walk (the peer told us where it went; a candidate list rebuilt from the phonebook may not carry it yet).
                     let mut cands = cands;
+                    // The proven path leads the walk: where the peer's own signal came from (field 2026-11-30, the walk aimed at a hairpin first for two seconds of every cycle).
+                    if let Some(proven) = self.active_wave.as_ref().and_then(|c| c.express_addr) {
+                        cands.retain(|a| *a != proven);
+                        cands.insert(0, proven);
+                    }
                     if let Some(live) = crate::wave::wave_tx_addr().filter(|a| *a != crate::network::status::RELAY_ADDR) {
                         if !cands.contains(&live) {
                             cands.push(live);
@@ -2387,7 +2392,9 @@ impl PhotonApp {
         // No validated direct address is NOT no engine (field 2026-08-20, the "stuck wave": Emma's validated path to Nick expired mid-session, this bail left her engine down, and the wave sat Active-and-silent BOTH ways even tho Nick held a valid path and its media was arriving — with no engine there was no sink to decode it and no TX to answer with). Start on the RELAY_ADDR sentinel instead: RX needs no address at all (the engine installs the sink), sends to the sentinel are swallowed harmlessly, and the peer's FIRST authenticated packet re-points TX at its real source (address-follows-auth). Media stays dead only when NEITHER side holds an address.
         // THE DEVICE IN THE WAVE, NOT THE CONTACT (field 2026-09-11, the green-circle wave: Emma's validated path to Nick pointed at his MACBOOK on her own LAN, because a validated path belongs to the CONTACT — so the engine aimed a wave with his PHONE at a laptop three feet away, and both sides logged zero packets in while the ring sat honestly green). A wave is with one device: take that device's own best address, and only fall back to the contact-level race when we do not know which device answered.
         let peer_dev = self.active_wave.as_ref().and_then(|c| c.peer_device);
-        let addr = self
+        // THE PROVEN PATH FIRST (field 2026-11-30, Emma and the MacBook on one LAN behind a carrier NAT whose public address differs per flow): the signal that opened this wave arrived straight from the peer, so that address is the one known to reach it; the candidate walk below aimed the MacBook at Emma's public address (a hairpin that never carried a packet) and Emma at the sentinel.
+        let proven = self.active_wave.as_ref().and_then(|c| c.express_addr);
+        let addr = proven.or_else(|| self
             .contacts
             .get(ci)
             .and_then(|c| match peer_dev {
@@ -2398,7 +2405,7 @@ impl PhotonApp {
                     .map(|x| x.addr)
                     .next(),
                 None => c.race_addrs().map(|(a, _)| a),
-            })
+            }))
             .unwrap_or_else(|| {
                 crate::log("WAVE: no direct address — engine up on the sentinel; TX will follow the peer's first authenticated packet");
                 crate::network::status::RELAY_ADDR
@@ -2413,7 +2420,7 @@ impl PhotonApp {
                 // WAVE-TIME ADDRESS EXCHANGE (field 2026-09-11 20:47: the wave carried media both ways 18 s after answer, because our new public address was learned from a pong on the presence cadence mid-wave, and they hung up the second it connected). Push whatever we hold to the answering device now — its answer is their record — and sweep presence at once so the pong that teaches our reflexive lands this tick; that edge pushes again with the public address.
                 self.wave_needs_addresses.set(Some(dev)); // drained by wave_drought_tick (this fn holds only &self)
             } else {
-                crate::logf!("WAVE: media aimed at {} — the answering device {}", addr, crate::fp(&dev));
+                crate::logf!("WAVE: media aimed at {} — the answering device {}{}", addr, crate::fp(&dev), if proven.is_some() { ", where its signal came from" } else { "" });
             }
         }
         let wave_id8: [u8; 8] = wave_id[..8].try_into().unwrap();

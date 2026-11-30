@@ -120,6 +120,8 @@ const CLIMB_CLEAN_WINDOWS: u32 = 25;
 /// LADDER HYSTERESIS (field 2026-09-09, the Emma+Nick LAN wave: 27 ups / 13 downs in 53s — a burst of paired losses dropped two rungs per lost window and 25 clean windows climbed back in a quarter second at the top rungs, so the rate flapped 16↔64 kbps every 300ms for five seconds). Three edges-not-timers rules on top of AIMD: a climb needs CLIMB_HOLD since the last change as well as the clean streak (so the streak means the same at every rung); a drop needs LOSSES_TO_DROP lost windows inside LOSS_WINDOW (one lost pair on an otherwise clean channel is not a congestion signal); and no climb for DROP_HOLD after a drop.
 const CLIMB_HOLD: std::time::Duration = std::time::Duration::from_millis(1000);
 const LOSS_WINDOW: std::time::Duration = std::time::Duration::from_millis(2000);
+/// How long the path TX is aimed at must go without a packet before TX follows the peer's packets to another address (the follow rule in the RX loop).
+const FOLLOW_AFTER_QUIET: std::time::Duration = std::time::Duration::from_millis(1 << 10);
 const LOSSES_TO_DROP: usize = 2;
 const DROP_HOLD: std::time::Duration = std::time::Duration::from_millis(2000);
 /// Rungs dropped on a lost window.
@@ -556,6 +558,8 @@ fn run(
         Default::default();
     // Highest authenticated seq seen — the media re-point's forward-progress gate (see the RX loop).
     let mut rx_max_seq: Option<u32> = None;
+    // When a packet last arrived from the address TX is aimed at (the follow rule below holds the path while this is fresh).
+    let mut peer_heard_at = std::time::Instant::now();
     // Windows decoded and not yet walked by the in-order loss bookkeeping (their frames went to named playout the moment they decoded).
     let mut rx_done: std::collections::BTreeMap<u32, ()> = Default::default();
     let mut next_play: Option<u32> = None;
@@ -1187,10 +1191,17 @@ fn run(
             // FORWARD-PROGRESS GATE (2026-09-07, the address-trust doctrine): the step ratchet already kills cross-step replays, but a CURRENT-step packet replayed from an attacker's address would open fine and re-point our TX — so only a strictly-newer seq may steer. An off-path attacker never has a newer authentic packet; an on-path one could already drop the stream, gaining nothing.
             let newer = rx_max_seq.map_or(true, |m| header.seq > m);
             if newer {
+                let first = rx_max_seq.is_none();
                 rx_max_seq = Some(header.seq);
-                if src != peer && src != crate::network::status::RELAY_ADDR {
-                    crate::logf!("WAVE: peer media now from {} (was {})", src, peer);
+                if src == peer {
+                    peer_heard_at = std::time::Instant::now();
+                }
+                // A WORKING PATH IS KEPT (field 2026-11-30, Emma and the MacBook: the MacBook's packets arrived from its LAN v4 and its v6 by turns, and every turn re-pointed Emma's TX): the first packet aims TX, and after that TX follows a new source only once the path it is on has gone quiet for FOLLOW_AFTER_QUIET; packets from the other source are opened all the while.
+                let quiet = peer_heard_at.elapsed() >= FOLLOW_AFTER_QUIET;
+                if src != peer && src != crate::network::status::RELAY_ADDR && (first || quiet) {
+                    crate::logf!("WAVE: peer media now from {} (was {}{})", src, peer, if first { "" } else { ", quiet" });
                     peer = src;
+                    peer_heard_at = std::time::Instant::now();
                     if solo { super::set_wave_tx_addr(Some(peer)); }
                     super::set_slot_tx_addr(far, Some(peer));
                     super::set_media_sink_peer(sink_gen, peer);
@@ -1426,7 +1437,9 @@ fn run(
                     let next = pending_tier + 1;
                     let need = if next == RAW_TIER { PLAID_CLIMB_CLEAN_WINDOWS } else { CLIMB_CLEAN_WINDOWS };
                     // The raw rung is a LAN rung: nothing beyond 128 kbps off a LAN-class direct path, whatever the headroom says.
-                    let allowed = next < TIER_RATES.len() && (next != RAW_TIER || plaid_allowed);
+                    // NO PLAID UNDER LOSS (owner 2026-11-30: Emma's receive showed 53 lost windows of 256 and climbed to plaid 2.7 s later on one clean second): the raw rung also wants the whole loss ring clean.
+                    let ring_clean = loss_bits.iter().all(|w| *w == 0);
+                    let allowed = next < TIER_RATES.len() && (next != RAW_TIER || (plaid_allowed && ring_clean));
                     let peer_ok = if next == RAW_TIER { peer_quiet(std::time::Duration::from_secs(10)) } else { peer_quiet(CLIMB_HOLD) };
                     // Delay-gradient climb gate: a building queue (slope past calm) bars every climb — the earliest congestion signal there is.
                     let slope_calm = slope_buckets.len() < 5 || {
