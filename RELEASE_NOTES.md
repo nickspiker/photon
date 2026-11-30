@@ -7,6 +7,11 @@ One sentence per line, however long; plain language for the person who installs 
 
 ## Upcoming
 - **An automatic update waits until you are done.** The restart into a new version holds off while you are using Photon (two minutes past your last press or key) or a photon you sent is still unconfirmed, as it already did for a wave or a key ceremony, and a toast says it is coming.
+- **The Ideas page is now Improvements.** Same page, same ideas and fixes, a plainer name in the menu.
+- **Android: a corrected word applies.** Picking the keyboard's suggestion for a word now replaces the word in the box, where before the box kept what you had typed.
+- **Windows: the orb beside the clock has soft edges.** It is drawn with its real transparency now instead of a hard cut-out.
+- **Windows: no more garbled background after the screen changes size.** A change of resolution or scaling used to leave old pixels in the wrong places until the whole window was repainted; the window now repaints whole at once.
+- **An idea says where it came from.** Each idea or fix you send carries the platform and the Photon version it was sent from, so a fix is never ambiguous about the device it was seen on.
 
 ## v161
 - **Photon works with fgtw.org down.** Your devices answer first for everything they hold: the fleet key, the fleet record and its changes, your settings, your picture and your friends' pictures, your public address after a network move. fgtw.org is read only while it answers, and only when no device of yours can answer instead, and a change made with it down reaches your other devices directly and is mirrored there when it is back. The orb turns green when any device answers, not only when fgtw.org does.

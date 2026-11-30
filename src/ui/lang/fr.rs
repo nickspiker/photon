@@ -61,7 +61,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
             SettingsPage::Notifications => "Notifications",
             SettingsPage::Updates => "Mises à jour",
             SettingsPage::Diagnostics => "Diagnostic",
-            SettingsPage::Ideas => "Idées",
+            SettingsPage::Ideas => "Améliorations",
             SettingsPage::Conversations => "Conversations",
             SettingsPage::Vault => "Coffre",
             SettingsPage::Wave => "Onde",

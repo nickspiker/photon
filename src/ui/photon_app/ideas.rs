@@ -321,7 +321,7 @@ mod tests {
     use super::*;
 
     fn gripe(n: u8, text: &str, osc: i64) -> crate::network::fgtw::PublicGripe {
-        crate::network::fgtw::PublicGripe { id: [n; 32], kind: "idea".into(), state: "received".into(), received_osc: osc, text: text.into(), note: String::new(), version: String::new() }
+        crate::network::fgtw::PublicGripe { id: [n; 32], kind: "idea".into(), state: "received".into(), received_osc: osc, text: text.into(), note: String::new(), version: String::new(), os: String::new(), build: String::new() }
     }
 
     #[test]

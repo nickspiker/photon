@@ -4,7 +4,7 @@
 //! Nothing moves on disk here: PhotonKeys carries the identity seed as `legacy_seed`, so every vault address stays where it was until this device speaks the alias.
 //! Blocking: run off the UI thread.
 
-use super::fleet::{held_chain, PhotonTransport, SigningBundle};
+use super::fleet::{held_chain, SigningBundle};
 use crate::crypto::photon_keys::PhotonKeys;
 use fgtw::alias_devices::{DeviceList, SignOut};
 use fgtw::pq::FleetSigner;

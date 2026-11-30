@@ -922,6 +922,11 @@ pub fn gripe_put_blocking(id: &[u8; 32], nonce: &[u8; 32], kind: &str, text: &st
     sec.add_field_multi("nonce", vec![VsfType::v(b'n', nonce.to_vec())]);
     sec.add_field_multi("kind", vec![VsfType::a(vsf::Ascii::new(kind).map_err(|e| BlobError::Network(format!("gripe kind: {e}")))?)]);
     sec.add_field_multi("text", vec![VsfType::v(b't', text.as_bytes().to_vec())]);
+    // Which build sent it, so a fix idea is not ambiguous about the device it was seen on (owner 2026-11-30): the platform and this Photon version, both ASCII.
+    let os = vsf::Ascii::new(&format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)).map_err(|e| BlobError::Network(format!("gripe os: {e}")))?;
+    let build = vsf::Ascii::new(&format!("{}.{}.{}", env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR"), env!("PHOTON_VERSION_PATCH"))).map_err(|e| BlobError::Network(format!("gripe build: {e}")))?;
+    sec.add_field_multi("os", vec![VsfType::a(os)]);
+    sec.add_field_multi("build", vec![VsfType::a(build)]);
     let bytes = gripe_post(sec, "gripe_put", None)?;
     let schema = vsf::schema::SectionSchema::new("gripe_put_ack").field("id", vsf::schema::TypeConstraint::Wrapped(b'g'));
     let ack = gripe_ack(&bytes, schema)?;
@@ -954,6 +959,9 @@ pub struct PublicGripe {
     pub text: String,
     pub note: String,
     pub version: String,
+    /// The platform and Photon version that sent it (empty for a gripe from before they were sent).
+    pub os: String,
+    pub build: String,
 }
 
 /// Every gripe, public (docs/ideas.md): one typed `idea` section per gripe behind a `gripe_list_ack` head, read thru the verified-document gate.
@@ -982,6 +990,8 @@ pub fn gripe_list_blocking() -> Result<Vec<PublicGripe>, BlobError> {
                 text: words(&r, "text"),
                 note: words(&r, "note"),
                 version: ascii(&r, "version"),
+                os: ascii(&r, "os"),
+                build: ascii(&r, "build"),
             })
         })
         .collect();

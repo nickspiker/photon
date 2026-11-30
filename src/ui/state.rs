@@ -163,7 +163,7 @@ impl SettingsPage {
             SettingsPage::Notifications => "Notifications",
             SettingsPage::Updates => "Updates",
             SettingsPage::Diagnostics => "Diagnostics",
-            SettingsPage::Ideas => "Ideas",
+            SettingsPage::Ideas => "Improvements",
             SettingsPage::Vault => "Vault",
             SettingsPage::Wave => "Wave",
             SettingsPage::Beam => "Beam",

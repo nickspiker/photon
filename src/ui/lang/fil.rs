@@ -49,7 +49,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
             SettingsPage::Notifications => "Mga Abiso",
             SettingsPage::Updates => "Mga Update",
             SettingsPage::Diagnostics => "Diyagnostiko",
-            SettingsPage::Ideas => "Ideya",
+            SettingsPage::Ideas => "Mga pagpapabuti",
             SettingsPage::Conversations => "Mga usapan",
             SettingsPage::Vault => "Kaban",
             SettingsPage::Wave => "Alon",

@@ -50,7 +50,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
             SettingsPage::Notifications => "Thông báo",
             SettingsPage::Updates => "Cập nhật",
             SettingsPage::Diagnostics => "Chẩn đoán",
-            SettingsPage::Ideas => "Ý tưởng",
+            SettingsPage::Ideas => "Cải tiến",
             SettingsPage::Conversations => "Trò chuyện",
             SettingsPage::Vault => "Két",
             SettingsPage::Wave => "Sóng",

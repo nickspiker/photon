@@ -165,7 +165,7 @@ mod windows_tray {
     use fluor::host::WakeSender;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-    use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+    use windows::Win32::Graphics::Gdi::{CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Shell::{
         Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_MODIFY, NOTIFYICONDATAW,
@@ -221,12 +221,33 @@ mod windows_tray {
     unsafe fn orb_icon() -> Option<HICON> {
         let (rgba, w, h) = super::orb_rgba(super::TRAY_ORB, super::UNREAD.load(super::Ordering::Relaxed))?;
         let (w, h) = (w as i32, h as i32);
-        let mut bgra = Vec::with_capacity(rgba.len());
-        for px in rgba.chunks_exact(4) {
-            bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        // Soft edges need the shell to read the orb's α, which it does only from a 32-bit DIB section (the DDB CreateBitmap made kept no α it would use, and the icon fell back to its 1-bit mask: hard edged, Nick's Windows device 2026-11-30), premultiplied as the shell blends it.
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let colour = CreateDIBSection(HDC::default(), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        if bits.is_null() {
+            crate::log_err!(DeleteObject(colour).ok(), "TRAY: colour bitmap release");
+            return None;
         }
-        let colour = CreateBitmap(w, h, 1, 32, Some(bgra.as_ptr() as *const _));
-        let mask = CreateBitmap(w, h, 1, 1, None);
+        let out = std::slice::from_raw_parts_mut(bits as *mut u8, rgba.len());
+        for (dst, px) in out.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+            let a = px[3] as u32;
+            // Straight RGBA from the orb render to premultiplied BGRA: each channel scaled by α over 255, exact at the opaque pixels and 0 at the empty ones.
+            let pm = |c: u8| (c as u32 * a / 255) as u8;
+            dst.copy_from_slice(&[pm(px[2]), pm(px[1]), pm(px[0]), a as u8]);
+        }
+        // The 1-bit mask is required and, with α in the colour bitmap, unread; it is given zeroed rows (word aligned) rather than the uninitialised ones CreateBitmap leaves without bits.
+        let zero = vec![0u8; (((w + 15) / 16) * 2 * h) as usize];
+        let mask = CreateBitmap(w, h, 1, 1, Some(zero.as_ptr() as *const _));
         let info = ICONINFO {
             fIcon: true.into(),
             xHotspot: 0,

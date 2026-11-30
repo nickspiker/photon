@@ -125,6 +125,15 @@ class PhotonSurfaceView(
                 return true
             }
 
+            // An Android 14+ keyboard applies a picked suggestion thru replaceText (finish composing, then replace the range in one call), and BaseInputConnection's default edits only its own private Editable, so the corrected word never reached the textbox (fix idea 2026-11-29, Pixel).
+            override fun replaceText(start: Int, end: Int, text: CharSequence, newCursorPosition: Int, textAttribute: android.view.inputmethod.TextAttribute?): Boolean {
+                composingStart = -1
+                composingEnd = -1
+                replaceRange(minOf(start, end), maxOf(start, end), text.toString())
+                reportSelection()
+                return true
+            }
+
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
                 val s = (editorCursor - beforeLength).coerceAtLeast(0)
                 val e = (editorCursor + afterLength).coerceAtMost(editorText.length)

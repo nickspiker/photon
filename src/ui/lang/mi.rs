@@ -52,7 +52,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
             SettingsPage::Wave => "Ngaru",
             SettingsPage::Beam => "Hihi",
             SettingsPage::Diagnostics => "Tātari",
-            SettingsPage::Ideas => "Whakaaro",
+            SettingsPage::Ideas => "Whakapai",
             SettingsPage::Language => "Reo",
             SettingsPage::Dozenal => "Pūtake",
             SettingsPage::About => "Mō",

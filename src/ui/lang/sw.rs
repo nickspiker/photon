@@ -50,7 +50,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
             SettingsPage::Notifications => "Arifa",
             SettingsPage::Updates => "Masasisho",
             SettingsPage::Diagnostics => "Uchunguzi",
-            SettingsPage::Ideas => "Mawazo",
+            SettingsPage::Ideas => "Maboresho",
             SettingsPage::Conversations => "Mazungumzo",
             SettingsPage::Vault => "Hazina",
             SettingsPage::Wave => "Wimbi",

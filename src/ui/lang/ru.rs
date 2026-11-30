@@ -50,7 +50,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
             SettingsPage::Notifications => "Уведомления",
             SettingsPage::Updates => "Обновления",
             SettingsPage::Diagnostics => "Диагностика",
-            SettingsPage::Ideas => "Идеи",
+            SettingsPage::Ideas => "Улучшения",
             SettingsPage::Conversations => "Беседы",
             SettingsPage::Vault => "Сейф",
             SettingsPage::Wave => "Волна",

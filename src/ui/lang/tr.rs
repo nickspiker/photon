@@ -49,7 +49,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
             SettingsPage::Notifications => "Bildirimler",
             SettingsPage::Updates => "Güncellemeler",
             SettingsPage::Diagnostics => "Tanılama",
-            SettingsPage::Ideas => "Fikirler",
+            SettingsPage::Ideas => "İyileştirmeler",
             SettingsPage::Conversations => "Sohbetler",
             SettingsPage::Vault => "Kasa",
             SettingsPage::Wave => "Dalga",

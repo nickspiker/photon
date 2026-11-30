@@ -373,7 +373,8 @@ fn main() {
                 Ok(mut rows) => {
                     rows.sort_by_key(|g| g.received_osc);
                     for g in &rows {
-                        println!("{}  {:<4} {:<9} {}  {}", hex::encode(g.id), g.kind, g.state, eagle_display(g.received_osc), g.text.replace('\n', " / "));
+                        let from = if g.os.is_empty() && g.build.is_empty() { String::new() } else { format!("  [{} {}]", g.build, g.os) };
+                        println!("{}  {:<4} {:<9} {}  {}{}", hex::encode(g.id), g.kind, g.state, eagle_display(g.received_osc), g.text.replace('\n', " / "), from);
                         if !g.note.is_empty() || !g.version.is_empty() {
                             println!("    note: {}{}", g.note, if g.version.is_empty() { String::new() } else { format!(" [{}]", g.version) });
                         }
