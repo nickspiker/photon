@@ -3,7 +3,7 @@
 use super::*;
 
 /// The recency window behind the walk-away-gap fix (2026-08-18, Nick-approved): silent alert-duty discharge requires a POKE on this device (a press, a key press or a text commit — `last_poke`; never a hover, a scroll or a focus gain, Nick 2026-10-10) within this span, checked ONLY at the message-arrival edge (an Instant comparison — never a scheduled timer). The cost side, accepted: passively watching a conversation past this span without touching anything means an arriving message dings the fleet (the watcher's own banner stays suppressed by the attended+attention gate).
-const ATTENTION_RECENCY: std::time::Duration = std::time::Duration::from_secs(120);
+pub(super) const ATTENTION_RECENCY: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl PhotonApp {
     /// Apply a focus change: update `self.focused`, then walk the widget tree via `apply_focus_change` so the old + new widgets fire `set_focused(false/true)` and mark their caches dirty. Returns `true` if anything changed (caller decides whether to request a redraw — most callers do). Also drops a one-shot Android keyboard-show/hide request when focus enters or leaves a textbox; the Activity reads it via `FluorApp::wants_keyboard` after each touch and raises / dismisses the soft IME accordingly. Dismiss the standing hints (the desktop avatar prompt) and clear the transient search status. Called on any click or keystroke: hints are event-shown and interaction-cleared — never hover- or time-driven. The avatar prompt's dismissal is reset on each `Ready` entry.

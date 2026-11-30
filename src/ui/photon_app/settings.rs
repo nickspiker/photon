@@ -268,6 +268,15 @@ impl PhotonApp {
         if self.clutch_jobs_in_flight.get() > 0 {
             return Some(format!("{} key ceremony job(s) still computing", self.clutch_jobs_in_flight.get()));
         }
+        // The person is here (a press, a key or a commit within ATTENTION_RECENCY): a swap under a hand reads as a crash (2026-11-30, Brittany's Windows device, seven seconds after her photon), so it waits for the lull the poke clock already measures.
+        if self.last_poke.is_some_and(|t| t.elapsed() <= super::conversation::ATTENTION_RECENCY) {
+            return Some("the person using it".into());
+        }
+        // A photon of ours sent within that same span and not yet acked: its retransmits ride this process; a restart re-serves it from the persisted tip, but later, and the person is watching for the tick.
+        let since = vsf::eagle_time_oscillations() - super::conversation::ATTENTION_RECENCY.as_secs() as i64 * crate::OSC_PER_SEC;
+        if self.friendship_chains.iter().any(|(_, c)| c.has_pending_since(since)) {
+            return Some("a photon still unacked".into());
+        }
         None
     }
 
@@ -429,6 +438,10 @@ impl PhotonApp {
                     self.update_busy = false;
                     self.update_progress = None;
                     self.update_status = Some(tr(Msg::UpdatedRestarting).into_owned());
+                    // An automatic apply says so where the person is looking, since the restart that follows (held for a lull, update_swap_blocker) is otherwise a window vanishing.
+                    if !self.update_pressed {
+                        self.ready_toast = Some(tr(Msg::UpdatedRestarting).into_owned());
+                    }
                     self.update_available = None;
                     self.update_reexec = Some(exe);
                 }

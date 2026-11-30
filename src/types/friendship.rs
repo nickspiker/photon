@@ -1684,6 +1684,11 @@ impl FriendshipChains {
     }
 
     /// GROUP: the parties a pending still owes — `None` when it is not pending (or not a group blob).
+    /// A pending (unacked) message of ours stamped at or after `since`: what an update swap waits out, bounded by the stamp so a friend offline for days never holds a device (2026-11-30: a Windows device restarted into v161 seven seconds after its person sent a photon, which read as a crash).
+    pub fn has_pending_since(&self, since: i64) -> bool {
+        self.pending_messages.iter().any(|m| m.eagle_time >= since)
+    }
+
     pub fn pending_unacked(&self, eagle_time: i64) -> Option<Vec<crate::types::PartyId>> {
         // An untargeted pending (written before every conversation named its targets) owes whoever its route is: None.
         self.pending_messages.iter().find(|m| m.eagle_time == eagle_time && !m.targets.is_empty()).map(|m| m.targets.iter().filter(|p| !m.acked_by.contains(p)).copied().collect())
