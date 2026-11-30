@@ -3096,7 +3096,11 @@ impl FluorApp<Px> for PhotonApp {
                 .map_or(false, |c| c.phase == crate::wave::WavePhase::Ringing)
             // The wave field ripples with every audio frame while an Active wave owns the screen: the audio is the edge, the display rate is how often it is shown.
             || (!self.wave_minimized && self.wave_field_watched() && self.active_wave.as_ref().map_or(false, |c| matches!(c.phase, crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)));
-        let anim = animating.then(Instant::now);
+        // While the proof runs the attest band moves at PROVING_FRAME_EVERY (tick), not at every display frame.
+        let proving_anim = matches!(self.state, AppState::Launch(LaunchState::Attesting)) && proving;
+        let anim = animating
+            .then(Instant::now)
+            .or_else(|| proving_anim.then(|| self.attest_band_drawn_at.map_or(Instant::now(), |t| t + PROVING_FRAME_EVERY)));
         let now = Instant::now();
         // The protocol cadences, each from the SAME gate advance_protocol services (protocol.rs): a wake arm never fires for work the pump will not do, so none of them can sit in the past.
         // Presence refresh on a watched presence surface, and the LAN beacon everywhere else while online.
@@ -3610,12 +3614,24 @@ impl FluorApp<Px> for PhotonApp {
         if !proving && (matches!(self.state, AppState::Launch(LaunchState::Attesting))
             || matches!(self.state, AppState::Searching))
         {
+            self.attest_band_drawn_at = None;
             self.attest_anim_phase += delta_time * std::f32::consts::TAU;
             self.attest_anim_phase %= std::f32::consts::TAU;
             if let Some(chrome) = self.chrome.as_mut() {
                 chrome.invalidate_bg();
             }
             { needs_redraw = true; self.note_redraw(); }
+        } else if proving {
+            // THE PROOF KEEPS THE CORES AND THE WAVE STILL MOVES (owner 2026-11-30, "the logo animation freezes completely upon attesting"): sixteen frames a second of the attest band alone (the spectrum and the wordmark over it, render.rs), instead of the whole screen at every display frame that made a Pixel's proof five times slower (2026-11-17 above).
+            let due = self.attest_band_drawn_at.map_or(true, |t| now.duration_since(t) >= PROVING_FRAME_EVERY);
+            if due {
+                let since = self.attest_band_drawn_at.map_or(delta_time, |t| now.duration_since(t).as_secs_f32());
+                self.attest_band_drawn_at = Some(now);
+                self.attest_anim_phase += since * std::f32::consts::TAU;
+                self.attest_anim_phase %= std::f32::consts::TAU;
+                self.attest_band_only = true;
+                { needs_redraw = true; self.note_redraw(); }
+            }
         }
 
         // Add-friend hourglass: stochastic wobble (≈ −12..+13°/tick) while a search is in flight, so the icon "shakes" like sand. xorshift keeps it dependency-free; the icon lives in the foreground (not the bg layer), so a plain redraw repaints it.
@@ -5499,6 +5515,8 @@ impl PhotonApp {
 /// A hardware rate, not a knob; the display's own count of frames started (its op 24) is the truer clock, and fluor does not yet hand it to an app.
 #[cfg(target_os = "ferros")]
 const FERROS_PANEL_HZ: f32 = 120.;
+/// How often the attest band repaints while the handle proof runs (tick + wake_at): sixteen a second moves the wave and leaves the proof its cores.
+const PROVING_FRAME_EVERY: std::time::Duration = std::time::Duration::from_millis(1 << 6);
 
 /// THE FRAME CLOCK (owner 2026-11-18: "we essentially always track actual frames passed and decrease the scroll one px per frame, same with snaps"): the display frames that passed since the last tick, from the real time between ticks at the panel's rate, the fraction of a frame carried to the next tick so no time is lost or counted twice.
 /// A tick inside one frame passes none; a slow tick passes as many as went by, and every per-frame step (the fling's pixel, the spring's half) runs once for each.

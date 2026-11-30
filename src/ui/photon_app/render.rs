@@ -952,6 +952,7 @@ impl PhotonApp {
         };
         // The bg layer holds only the attest screen's logo, wave and version, the About slab and the zoom hint. On a screen with none of them it is neither kept nor flattened (a full-frame clear and blit of an empty layer, and a memmove of it on every scroll): settled, and marked stale so the first screen that uses it again paints it whole.
         let bg_layer_used = on_launch || about_slab_bands.is_some() || show_zoom;
+        let band_only = std::mem::take(&mut self.attest_band_only);
         if !bg_layer_used {
             chrome.settle_bg();
             self.bg_layer_stale = true;
@@ -959,6 +960,17 @@ impl PhotonApp {
             chrome.invalidate_bg();
             chrome.rasterize_bg(ctx.damage, |canvas| paint_bg(canvas, None));
             self.bg_layer_stale = false;
+        } else if band_only && on_launch {
+            // THE ATTEST BAND ALONE while the handle proof runs (driver tick, PROVING_FRAME_EVERY): the spectrum and the wordmark over it, cleared and repainted in place thru the scroll path with no shift, so the proof keeps the rest of the screen's cores.
+            let band = fluor::canvas::PixelRect::new(
+                spectrum_rect.x0.min(logo_rect.x0),
+                spectrum_rect.y0.min(logo_rect.y0),
+                spectrum_rect.x1.max(logo_rect.x1).min(buf_w),
+                spectrum_rect.y1.max(logo_rect.y1).min(buf_h),
+            );
+            chrome.scroll_bg(band, 0, band, ctx.damage, |canvas| paint_bg(canvas, Some(fluor::paint::Clip::new(band.x0, band.y0, band.x1, band.y1))));
+            // A layer something else dirtied this frame is repainted whole as usual (the band path leaves a dirty layer alone).
+            chrome.rasterize_bg(ctx.damage, |canvas| paint_bg(canvas, None));
         } else {
             match scroll_hint {
                 Some((rect, dy, band)) => chrome.scroll_bg(rect, dy, band, ctx.damage, |canvas| paint_bg(canvas, Some(fluor::paint::Clip::new(band.x0, band.y0, band.x1, band.y1)))),

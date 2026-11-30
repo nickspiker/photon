@@ -1789,6 +1789,10 @@ pub struct PhotonApp {
     last_ru: f32,
     /// Wave-phase animation accumulator for the "query in flight" cue. Advances at `2π rad/s` (1 full cycle/sec) in `tick()` while `state == LaunchState::Attesting` (or future `AppState::Searching`); held constant otherwise so the wave stays idle when the app is. Summed into the scroll-driven base phase in `render()`. Wraps mod TAU each frame so it stays in `[0, 2π)` and float precision doesn't drift over a long-running query.
     attest_anim_phase: f32,
+    /// When the attest band last repainted while the handle proof ran: the proof keeps the cores, the band repaints at `PROVING_FRAME_EVERY`.
+    attest_band_drawn_at: Option<std::time::Instant>,
+    /// Set by the tick for one frame: repaint only the attest band of the bg layer (spectrum and wordmark), never the whole layer.
+    attest_band_only: bool,
     /// The attest stage the screen last drew (handle_query::ATTEST_STAGE): while the proof holds the animation still, a change of stage is the edge that draws a frame.
     attest_stage_drawn: u8,
     /// Last `tick()` timestamp; used to compute the per-frame `delta_time` that `attest_anim_phase` advances by. `None` until the first tick fires.
@@ -3313,6 +3317,8 @@ impl PhotonApp {
             zoom_hint: false,
             last_ru: 1.0,
             attest_anim_phase: 0.,
+            attest_band_drawn_at: None,
+            attest_band_only: false,
             attest_stage_drawn: u8::MAX,
             last_tick: None,
             frame_clock: driver::FrameClock::default(),
