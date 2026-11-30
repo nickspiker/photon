@@ -831,6 +831,8 @@ pub struct Contact {
     pub last_chain_reset_sent: Option<std::time::Instant>,
     /// Runtime-only rate limiter for anti-entropy full-resync kicks (eagle time of the last digest-mismatch kick) — a peer that persistently can't serve re-fires at a polite cadence instead of every pong.
     pub digest_kick_osc: i64,
+    /// Runtime-only: the peer testimony (conversation token, their row count, their digest) each full-resync kick answered, so an unchanged testimony never re-kicks a walk that already found nothing new (2026-11-30: five conversations re-walked every two minutes for hours against the same digests).
+    pub digest_kick_testimony: Vec<([u8; 32], u32, [u8; 32])>,
     /// Runtime-only stall counter: consecutive ping cycles spent in `Pending` with our offer sent, a validated direct path up, and still no offer from the peer. The ping cycle re-fires our offer each time this crosses its threshold (then zeroes it) — the pong-driven offer re-send never triggers for a peer whose pongs don't flow, and a one-shot offer whose PT transfer died leaves the ceremony parked forever. Reset whenever the stall condition doesn't hold.
     pub clutch_offer_stall_cycles: u8,
     /// Runtime-only: when the CLUTCH ceremony last reached Complete (proof verified). Guards a post-completion RE-KEY COOLDOWN: completion zeroizes our ephemeral keypairs, so a peer's offer that was in flight just before they saw our completion arrives with `clutch_our_keypairs == None` and would trip the "peer lost chains, accept re-key" path — a spurious re-key that, when both sides do it near-simultaneously, storms into divergent ceremonies (observed: two devices wedged at 5/8 and 7/8 forever, tho they'd already computed matching eggs). The window opens at completion (before the ~1s-later weave), so it's armed HERE, not at weave. Within it we ignore such offers; a GENUINE reset peer keeps sending and re-keys once it passes. `Instant` — never persisted.
@@ -1000,6 +1002,7 @@ impl Contact {
             last_chain_reset_nonce: None,
             last_chain_reset_sent: None,
             digest_kick_osc: 0,
+            digest_kick_testimony: Vec::new(),
             clutch_completed_at: None,    // Ceremony not yet complete
             is_sibling: false,            // A friend, unless made via new_sibling
             deposited_blinds: Vec::new(), // No blinds deposited with us yet

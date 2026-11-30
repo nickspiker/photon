@@ -232,6 +232,10 @@ pub struct FriendshipChains {
 
     /// Pending sent messages awaiting ACK (for our chain only). When we send, we store plaintext here. On ACK, we advance and clear. Vec because we can send multiple messages before receiving ACKs.
     pub pending_messages: Vec<PendingMessage>,
+    /// Runtime-only: a lane rotation happened and nothing has been heard from the friend since (no row, no ACK on any lane), so another rotation cannot help: the fault is on their side, not in our lane state.
+    pub rotation_unheard: bool,
+    /// Runtime-only: the hold above was logged once (cleared with it).
+    pub rotation_hold_logged: bool,
 
     /// Last received message time per participant (for duplicate detection). Index matches chain index. None = no message received yet from that sender. If incoming message has eagle_time <= this value, it's a duplicate (skip).
     last_received_times: Vec<Option<i64>>,
@@ -566,6 +570,8 @@ impl FriendshipChains {
             our_label: None,
             last_plaintexts: Vec::new(),
             pending_messages: Vec::new(),
+            rotation_unheard: false,
+            rotation_hold_logged: false,
             last_received_times: Vec::new(),
             first_message_anchors: Vec::new(),
             last_received_hashes: Vec::new(),
@@ -608,6 +614,8 @@ impl FriendshipChains {
             our_label: None,
             last_plaintexts: Vec::new(),
             pending_messages: Vec::new(),
+            rotation_unheard: false,
+            rotation_hold_logged: false,
             last_received_times: Vec::new(),
             first_message_anchors: Vec::new(),
             last_received_hashes: Vec::new(),
@@ -703,6 +711,8 @@ impl FriendshipChains {
             participants,
             last_plaintexts,
             pending_messages,
+            rotation_unheard: false,
+            rotation_hold_logged: false,
             last_received_times,
             first_message_anchors,
             last_received_hashes,
@@ -788,6 +798,8 @@ impl FriendshipChains {
             participants,
             last_plaintexts: Vec::new(),
             pending_messages,
+            rotation_unheard: false,
+            rotation_hold_logged: false,
             last_received_times: Vec::new(),
             first_message_anchors: Vec::new(),
             last_received_hashes: Vec::new(),
@@ -1032,6 +1044,7 @@ impl FriendshipChains {
             }
             self.last_received_times[idx] = Some(eagle_time);
         }
+        self.heard_from_friend();
     }
 
     /// Index of a lane by its wire label (arrival order, linear scan — fleets are single-digit).
@@ -1567,6 +1580,8 @@ impl FriendshipChains {
             // Device-local — never replicated, never adopted by a sibling.
             our_label: None,
             pending_messages: Vec::new(),
+            rotation_unheard: false,
+            rotation_hold_logged: false,
             gap_buffer: Vec::new(),
             last_sent_hash: None,
             last_received_weave: None,
@@ -1647,6 +1662,7 @@ impl FriendshipChains {
         if let Some(idx) = self.lane_index(lane_label) {
             self.last_received_hashes[idx] = Some(msg_hp);
         }
+        self.heard_from_friend();
     }
 
     /// Reliability sweep: collect every unacked pending message whose backoff deadline has passed, bump its attempt count + next deadline, and return the data needed to resend it. Drives the tick-based retransmit so a dropped message OR a dropped ACK self-heals (we keep resending until the ACK lands; the receiver dedupes by eagle_time). Messages that have exhausted `MAX_SEND_ATTEMPTS` are NOT returned here (the caller treats them as undelivered) but are left in pending so a late ACK can still clear them.
@@ -1738,10 +1754,32 @@ impl FriendshipChains {
         if self.our_label.is_none() {
             return false;
         }
+        // A rotation already happened and the friend has sent nothing since (no row, no ACK on any lane): their device cannot read us, which a fresh lane does not change (2026-11-30: 107 rotations in four hours toward a friend whose re-keyed phone never answered one row).
+        if self.rotation_unheard {
+            return false;
+        }
         let Some(oldest) = self.pending_messages.first() else {
             return false;
         };
         oldest.attempts >= MAX_SEND_ATTEMPTS
+    }
+
+    /// Something arrived from the friend (a row on any lane, an ACK): their device holds this friendship's keys, so the wedge heal may rotate again if it must.
+    fn heard_from_friend(&mut self) {
+        self.rotation_unheard = false;
+        self.rotation_hold_logged = false;
+    }
+
+    /// The wedge shows (peer at the anchor, the oldest pending exhausted) but a rotation already went unheard: true once per hold, for the log line.
+    pub fn rotation_hold_edge(&mut self, tip_osc: i64) -> bool {
+        if tip_osc != 0 || !self.rotation_unheard || self.rotation_hold_logged {
+            return false;
+        }
+        let exhausted = self.pending_messages.first().is_some_and(|m| m.attempts >= MAX_SEND_ATTEMPTS);
+        if exhausted {
+            self.rotation_hold_logged = true;
+        }
+        exhausted
     }
 
     /// LANE ROTATION — the wedge heal: retire the dead lane, mint a fresh one. The "era-supersede should retire the orphan lane" repair, minus the era: same root, no ceremony, no key material touched. The receiver materializes the new lane from its wire label on first frame (`ensure_lane`) and expects its anchor — a slate it can actually link.
@@ -1752,6 +1790,8 @@ impl FriendshipChains {
         let dead = self.our_label?;
         let retired = self.pending_messages.len();
         self.pending_messages.clear();
+        self.rotation_unheard = true;
+        self.rotation_hold_logged = false;
         self.our_label = None;
         let fresh = self.mint_our_lane()?;
         // Every rotation sweeps its own graveyard — the Phase C GC, arrived (see prune_retired_lanes): without it a rotation loop minted 490 lanes × 16KB into one blob.
@@ -2011,6 +2051,7 @@ impl FriendshipChains {
         let Some(idx) = self.pending_messages.iter().position(|m| m.eagle_time == acked_eagle_time) else {
             return Vec::new();
         };
+        self.heard_from_friend();
         // WHAT THE ACK PROVES. Its hash is the hash of the frame the receiver PLACED for that row: this very frame when the hashes match (the pad makes every encryption's hash its own), a different frame or a content stand-in when they differ.
         // A mismatch is a receiver that holds the row but answered from storage without placing this frame (a re-serve that arrived out of order, Brittany 2026-11-12): the row is delivered, but nothing about the lane positions before it follows.
         let placed = acked_plaintext_hash.map_or(true, |h| self.pending_messages[idx].plaintext_hash == *h);

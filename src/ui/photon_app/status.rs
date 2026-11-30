@@ -632,6 +632,8 @@ impl PhotonApp {
                                     crate::logf!("LANE: peer at the ANCHOR of {}... with {} unlinkable exhausted pending(s) — rotated to {}..., re-serving undelivered rows on the fresh lane", hex::encode(&dead[..4]), retired, hex::encode(&fresh[..4]));
                                     rotated_fids.push(*fid);
                                 }
+                            } else if lane_testimony && chains.rotation_hold_edge(tip) {
+                                crate::log("LANE: peer still at the ANCHOR after a rotation and nothing heard from them since — holding the lane (their device may not hold this friendship's keys; a photon or an ACK from them lifts the hold)");
                             }
                             // Tip testimony clears BEFORE stall recovery re-arms: pendings at/below the peer's contiguous lane head are received-in-order facts, not in-flight sends — un-re-ACKable pre-fix rows sat there wedging the window shut against the very send whose ACK could have implied them away.
                             // ERA (stage 2): the peer's advertised era makes a stale era visible on the presence edge, before any frame fails. Change-edge per (friendship, peer device): a new observation is logged and handed to the repair decision; a repeat is silent.
@@ -742,11 +744,17 @@ impl PhotonApp {
                                             .history_recovery
                                             .as_ref()
                                             .map_or(true, |r| r.complete);
+                                        // ONLY A CHANGED TESTIMONY RE-KICKS: a walk that completed against this exact (count, digest) and left the mismatch standing will find the same nothing again (the re-serve rule below, applied to the pull).
+                                        let testimony = (record.conversation_token, record.row_count, record.row_digest);
+                                        let same_testimony = self.contacts[ci].digest_kick_testimony.contains(&testimony);
                                         if mismatch
                                             && idle
+                                            && !same_testimony
                                             && now_osc - self.contacts[ci].digest_kick_osc > DIGEST_KICK_COOLDOWN_OSC
                                         {
                                             self.contacts[ci].digest_kick_osc = now_osc;
+                                            self.contacts[ci].digest_kick_testimony.retain(|t| t.0 != record.conversation_token);
+                                            self.contacts[ci].digest_kick_testimony.push(testimony);
                                             crate::logf!("HISTORY: digest mismatch with {} (ours {} rows, theirs {}) — full resync walk", crate::fp(&self.contacts[ci].handle_proof), n_rows, record.row_count);
                                             conv.history_recovery =
                                                 Some(crate::types::HistoryRecovery {

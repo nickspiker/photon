@@ -71,6 +71,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [Old-self import removal](project_old_self_import_removal.md) — DELETE not before 2027-02-01
 - [Group waves](project_group_waves.md) — BUILT; field test pending · [Group media at any size](project_group_media_scale.md) — 1a+1b+roll BUILT; 2a next
 - [Group beam 2026-11-11](project_group_beam_2026_11_11.md) — late joiner no keyframe, ~7.5 fps sender cap, WAN seen as LAN, no Jeff-Joshua link; Jeff black screen open
+- [Jeff undelivered, relay only](project_jeff_undelivered_relay_only.md) — 2026-11-30 Jeff re-keyed (ghost 7e43f101, e365c7e0 answers via relay), never ACKs our rows; rotation + history loops FIXED our side; Jeff log needed
 - [Emma beam silent audio](project_emma_beam_silent_audio.md) — 2026-11-30 Emma opened no mic/speaker (cpal default config failed), MacBook 0 in; audio list walk + proven-path aim + held path + plaid ring gate LANDED, field test pending
 - [Brittany late delivery](project_brittany_late_delivery.md) — 2026-11-13 relay+address+ACK fixes LANDED e0953fce (unverified); era split open, needs her log
 - [Group chains empty hR](project_group_chains_empty_hr.md) — 2026-11-13 group chains unreadable ("length overflows") from empty hR; writer fixed; on-disk repair + vsf hardening = owner call

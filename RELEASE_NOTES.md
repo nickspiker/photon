@@ -16,6 +16,8 @@ One sentence per line, however long; plain language for the person who installs 
 - **A wave keeps the path that is working.** When the other side's packets arrive from two of its addresses by turns, yours no longer re-aim with every turn; they move only once the path they are on has gone quiet for a second.
 - **The raw audio rung waits for a clean link.** Plaid, the uncompressed top rung, is no longer entered while any loss shows in the last few seconds.
 - **Linux: a wave finds a working microphone and speaker.** When the default audio device gives no configuration (Emma's desktop 2026-11-30: a 47 s beam sent and played nothing), Photon now tries each listed device in turn and says in the log why the default failed.
+- **A friend whose device cannot read you no longer costs a lane every few minutes.** When a fresh lane goes unanswered and nothing at all arrives from the friend, Photon holds the lane and says so in the log instead of rotating it again and again; the first photon or confirmation from them lifts the hold.
+- **History is re-walked only when the other side's digest changes.** A full resync that found nothing new against the same testimony used to repeat every two minutes for hours.
 
 ## v161
 - **Photon works with fgtw.org down.** Your devices answer first for everything they hold: the fleet key, the fleet record and its changes, your settings, your picture and your friends' pictures, your public address after a network move. fgtw.org is read only while it answers, and only when no device of yours can answer instead, and a change made with it down reaches your other devices directly and is mirrored there when it is back. The orb turns green when any device answers, not only when fgtw.org does.
