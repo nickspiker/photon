@@ -36,7 +36,7 @@ pub(super) struct Reader {
 /// Largest text file the reader will open (a bigger one saves instead).
 const READER_MAX_BYTES: usize = 4 * 1024 * 1024;
 
-/// Hit ids reserved for the view's widgets (a slider and twelve pills today; room for the opsin features photon never builds).
+/// Hit ids reserved for the view's widgets (two sliders and twelve pills today; room for the opsin features photon never builds).
 pub(super) const VIEW_HIT_IDS: HitId = 16;
 
 /// The decoded-picture cache type (hash → (w, h, packed pixels); None = decode failed).
@@ -212,6 +212,8 @@ impl PhotonApp {
                     view.set_export_label(&tr(Msg::SavePill));
                     // Photon's speckle shows thru the viewer: the view paints no backdrop or panel surface of its own (Nick 2026-10-28, "the massive black rectangle that gets painted in front of the background").
                     view.set_host_backdrop(true);
+                    // With the controls up the wheel and the pinch scale Photon's interface and the picture holds still; with them hidden the picture moves (Nick 2026-10-28).
+                    view.set_controls_hold_picture(true);
                     v.view = Some(view);
                 }
                 Err(_) => v.failed = true,
