@@ -5,6 +5,8 @@
 use photon_messenger::types::Handle;
 
 fn main() {
+    // A tool has no peers to ask first: fgtw.org is its only source, so the seed counts as up from the start.
+    photon_messenger::network::fgtw::fleet::set_seed_up(true);
     let Some(handle) = std::env::args().nth(1) else {
         eprintln!("usage: pid-probe <handle>  |  pid-probe --hp <64-hex>  (chain-only: fold an arbitrary handle_proof's fleet)");
         std::process::exit(2);
@@ -83,6 +85,8 @@ fn main() {
         "handle_proof         = {}…  (what ceremony/punch logs print for SIBLING contacts)",
         hex::encode(&hp[..8])
     );
+    // The whole proof, for the --hp mode below (public: it is what every frame and log names this identity by).
+    println!("handle_proof (full)  = {}", hex::encode(hp));
     let idp = photon_messenger::crypto::clutch::identity_party_id(&seed);
     println!(
         "identity_party_id    = {}…  (self-contact pid)",
