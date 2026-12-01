@@ -2,7 +2,7 @@
 
 One vault per identity per device, shared by every TOKEN app, with entries addressed by domain-scoped keys — replacing the per-app vault files.
 
-Status: DESIGN. Joins `docs/updates.md` and `docs/disclosures.md` in the design set; nothing here is built yet.
+Status (2026-12-01): partly built under other names, partly overtaken; see "Where it stands" at the end. The cross-app half (shared attest and session) moved to `docs/one-identity.md`; what stays here is the container, its addressing, per-domain separation and the settings model.
 
 ## Why
 
@@ -83,10 +83,11 @@ The sync payload is the global map plus the N device maps in photon's fstate slo
 
 ### Fleet page orbs (per-device avatars)
 
-Each device row on the Fleet page gets an orb/avatar the user can set per device, drawn with the online/offline ring the contact rows already use (`is_online` on the sibling contact; the self row is always online).
-Placement in the schema: device orbs live in the **global layer** keyed by device (`device.orb.<pubkey>`), NOT in the device's own map — deliberately, because you set a device's orb from whatever device you're holding, and the per-device maps are single-writer.
-Any device writes any orb key; LWW merges concurrent edits like every other global key.
-Value budget: the orb rides the fstate blob, so keep it small (a compressed thumbnail or a colour/emblem); if orbs outgrow the blob, the value becomes a hash reference into blob storage — the schema doesn't change.
+Each device row on the Fleet page gets an orb the user can set per device, drawn with the online/offline ring the contact rows already use (`is_online` on the sibling contact; the self row is always online).
+**One image object (owner 2026-12-01): an avatar, a device orb and an app icon are ALL the same thing**, the 256×256 AV1 image in VSF (`g2t`, rgba, usually 8 bits per channel, 16 allowed), black past the circle plus 3 px, resampled from the 256 square at the destination and never rendered at another size (the avatar rule of 2026-11-17).
+It lives in the vault like every avatar; what rides fleet state is its reference (the image's hash), never pixels, so the orb keys stay small and the picture itself replicates as a blob like a friend's picture does.
+Placement in the schema: device orb references live in the **global layer** keyed by device (`device.orb.<pubkey>`), NOT in the device's own map, because you set a device's orb from whatever device you are holding and the per-device maps are single-writer; any device writes any orb key and LWW merges concurrent edits like every other global key.
+Photon's own icon (the tray orb, the window orb, the About page) is the same object too: the one AV1 VSF icon, decoded once at launch, with the unread dot composed over it at draw time.
 
 ## What stays outside the vault
 
@@ -97,11 +98,20 @@ Almost nothing — a deliberately thin plain layer for knobs needed before any h
 
 The old framing ("identity-scoped → vault, device-scoped-pre-identity → plain file") survives, but the fast path shrinks the plain file to a stub: hand-editable dev knobs, nothing a user touches thru UI.
 
-## Per-domain sealing inside the container
+## Per-domain separation inside the container (owner 2026-12-01)
 
-One file does not mean one key.
-kete already derives a per-entry ChaCha20-Poly1305 key, so domain scoping is nearly free: a calendar app's domain keys cannot open photon's message domain, and one deliberately-shared `user` domain (settings, theme, prefs) is readable by every stack app.
-This matters the day TOKEN apps aren't all written by one person — "same user installed it" must not mean "it can read your messages."
+One file does not mean one key, and one identity does not mean one consent.
+**The rule: an app opens its own domains and nothing else without the owner's consent.** Opsin on ferros gets Opsin's settings and Opsin's data; it does not see Photon's messages, keys or contacts, and it does not see the shared `user` domain (theme, language, base, name) until the owner grants it, once, on the device.
+Today kete derives the per-entry key from the entry address, the vault seed and the device secret (`derive_addr_key`), which is the same material for every domain: any process holding the session can open every entry, so the separation is by address only, not by key.
+What has to happen:
+
+- A **domain key** per domain, derived from the vault root and the domain tag, with the chip-held salt of the 2026-11-24 decision folded in, so a domain's entries are unreadable without that domain's key even to a process that holds the session.
+- The holder of the identity (the OS on ferros; the shared tohu session on desktop) **mints domain keys on request**: an app's own domains unconditionally, any other domain only against a recorded grant. The grant is a signed record in the identity's space, revocable, and shown on the About page's "attached" list (`docs/one-identity.md`).
+- The shared `user` domain (settings every app may read: theme, language, base, display name) is a domain like the others, granted by default to every app the owner has attached and revocable per app.
+- Photon's own entries are re-keyed per domain in one dated conversion of the existing vaults, together with the key root (CSTV-02) and the salt, since all three change the entry key once.
+
+Domain tags are VSF `a` (ASCII) values, so the address and the key derivation are both spec-typed rather than bare string concatenation.
+This is what makes "same user installed it" never mean "it can read your messages", the day TOKEN apps are not all written by one person, and on ferros it is the day Opsin ships.
 
 ## Platform reality: the API is global, the file is not
 
@@ -124,10 +134,21 @@ A general VSF editor is wanted eventually (hand-editing spec'd files without hex
 It slots into toka (the wasm VSF inspector already deployed on fgtw.org) as view→edit, not a new tool.
 Parked; noted here so it stops being re-derived.
 
-## To build (rough order)
+## Where it stands (2026-12-01), and what is left
 
-1. Concurrency prototype: two processes, one vault, flock + retry vs. ring-arbitrated writes — pick one with evidence.
-2. kete: the global-container API (open by identity, read/write by `(domain-tag, scope)` address, per-domain key derivation).
-3. The settings domain + attest-press fast path in photon (theme applies before the proof).
-4. Migrate photon's existing per-app vault entries into the container (cheap now — handful of users, re-attest recovers).
-5. Android replica convergence via fstate (later — desktop-first proves the API).
+Built, under other names:
+
+- Addressing: `blake3(app ‖ domain ‖ scope)` thru kete `derive_scoped_addr` and photon's `vault_key` (about ninety call sites).
+- The container: one device vault per device (kete, `device_vault_path_name`), identities inside it by scope, with the census; this replaced the per-identity vault files. It is still Photon's (app id `photon`), not stack-wide.
+- Settings: the global layer plus single-writer per-device maps with the link bit, in `fgtw::fstate`, resolved by Photon's `linked` check, riding the fstate push and pull between every device.
+- Android replicas converge thru fstate for settings.
+
+Not built:
+
+1. Per-domain keys and grants (the section above). Lands with the key root (CSTV-02) and the chip-held salt as one dated conversion.
+2. The concurrency story: two processes on one vault. kete has no lock-and-retry or ring-arbitrated writer; only Photon opens the vault today. Prototype before any second app does.
+3. The attest-press fast path: theme and preferences applied from the `user` domain before the handle proof spins up.
+4. Device orbs on the Fleet page as the one 256 image object, referenced from the global layer.
+5. Photon's icon assets as that same object (the tray and window orbs still decode bundled PNGs).
+6. Android replicas for domains other than settings.
+7. The VSF editor in toka (parked).
