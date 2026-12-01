@@ -87,7 +87,7 @@ Each device row on the Fleet page gets an orb the user can set per device, drawn
 **One image object (owner 2026-12-01): an avatar, a device orb and an app icon are ALL the same thing**, the 256×256 AV1 image in VSF (`g2t`, rgba, usually 8 bits per channel, 16 allowed), black past the circle plus 3 px, resampled from the 256 square at the destination and never rendered at another size (the avatar rule of 2026-11-17).
 It lives in the vault like every avatar; what rides fleet state is its reference (the image's hash), never pixels, so the orb keys stay small and the picture itself replicates as a blob like a friend's picture does.
 Placement in the schema: device orb references live in the **global layer** keyed by device (`device.orb.<pubkey>`), NOT in the device's own map, because you set a device's orb from whatever device you are holding and the per-device maps are single-writer; any device writes any orb key and LWW merges concurrent edits like every other global key.
-Photon's own icon (the tray orb, the window orb, the About page) is the same object too: the one AV1 VSF icon, decoded once at launch, with the unread dot composed over it at draw time.
+Photon's own icon is the same object (`assets/icon.vsf`, the kist icon): the files the operating systems want for launchers, taskbars and the download page (PNG, ICO, ICNS, sRGB 8-bit, no HDR) are exports of that master made at release time, never encoded by the app; whether the in-app tray and window orbs read the master with one conversion to the OS's SDR at the boundary (`to_sdr_visible`, as the unread orb already does) or keep reading the exported PNG is a wash, since both are the same pixels.
 
 ## What stays outside the vault
 
@@ -149,6 +149,6 @@ Not built:
 2. The concurrency story: two processes on one vault. kete has no lock-and-retry or ring-arbitrated writer; only Photon opens the vault today. Prototype before any second app does.
 3. The attest-press fast path: theme and preferences applied from the `user` domain before the handle proof spins up.
 4. Device orbs on the Fleet page as the one 256 image object, referenced from the global layer.
-5. Photon's icon assets as that same object (the tray and window orbs still decode bundled PNGs).
+5. The OS-facing icon files regenerated from `assets/icon.vsf` by the release scripts, so the master is the one source (today the PNGs were made separately).
 6. Android replicas for domains other than settings.
 7. The VSF editor in toka (parked).
