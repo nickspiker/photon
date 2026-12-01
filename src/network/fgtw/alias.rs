@@ -20,10 +20,10 @@ pub struct AliasReady {
 }
 
 /// SELF: each of this Photon's own fields goes into `space` when it is newer than the space's, at the stamp it was set at, so every device signs the same revision for the same value; an older one is left for the app to replace with the space's. `me` is this device's key, the writer. True when the space changed.
-fn self_into_space(space: &mut fgtw::space::Space, me: &[u8; 32], own_local: &[(fgtw::profile::Field, Vec<u8>, i64)]) -> bool {
+fn self_into_space(space: &mut fgtw::space::Space, kk: &fgtw::space::KindKey, me: &[u8; 32], own_local: &[(fgtw::profile::Field, Vec<u8>, i64)]) -> bool {
     let mut changed = false;
     for (field, value, at) in own_local {
-        if fgtw::profile::own(space, *field).map_or(true, |(_, held_at)| *at > held_at) && fgtw::profile::set_own(space, me, *field, value, *at) {
+        if fgtw::profile::own(space, kk, *field).map_or(true, |(_, held_at)| *at > held_at) && fgtw::profile::set_own(space, kk, me, *field, value, *at) {
             crate::logf!("ALIAS: our {} into SELF at {}", field.label(), at);
             changed = true;
         }
@@ -32,8 +32,15 @@ fn self_into_space(space: &mut fgtw::space::Space, me: &[u8; 32], own_local: &[(
 }
 
 /// SELF's two fields as `space` holds them, in one order, to tell whether two copies agree.
-fn self_of(space: &fgtw::space::Space) -> [Option<(Vec<u8>, i64)>; 2] {
-    [fgtw::profile::own(space, fgtw::profile::Field::Name), fgtw::profile::own(space, fgtw::profile::Field::AvatarPin)]
+fn self_of(space: &fgtw::space::Space, kk: &fgtw::space::KindKey) -> [Option<(Vec<u8>, i64)>; 2] {
+    [fgtw::profile::own(space, kk, fgtw::profile::Field::Name), fgtw::profile::own(space, kk, fgtw::profile::Field::AvatarPin)]
+}
+
+/// A space document as this device wrote or received it, under the current fleet key's kind key: every kind id derives from the fleet key (fgtw::space::kinds), so a copy from before a rotation is re-hashed from the words each entry carries.
+fn space_under(doc: &[u8], kk: &fgtw::space::KindKey) -> Result<fgtw::space::Space, String> {
+    let mut space = fgtw::space::Space::from_doc(doc)?;
+    space.rekey(kk);
+    Ok(space)
 }
 
 /// The vault entry holding the fleet's space document as this device last merged it, so the person key (with its mint stamp) is at hand offline and `held` is never a guess.
@@ -98,12 +105,21 @@ pub fn merge_space(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof
     let vault = crate::storage::device_vault().ok_or("no vault")?;
     let priors = prior_fleet_keys(&vault, vault_seed);
     let doc = std::iter::once(fleet_key).chain(priors.iter().rev()).find_map(|k| fgtw::space::open(sealed, handle_proof, k).ok()).ok_or("a sibling's space opens under no fleet key this device holds")?;
-    let remote = fgtw::space::Space::from_doc(&doc)?;
-    let mut space = match vault.read_addr(&space_addr(identity_seed)).map_err(|e| format!("space read: {e}"))? {
-        Some(d) => fgtw::space::Space::from_doc(&d)?,
-        None => fgtw::space::Space::new(),
+    let kk = fgtw::space::kind_key(fleet_key);
+    let remote = space_under(&doc, &kk)?;
+    // The held copy re-keyed under the current fleet key counts as a change: it is written back so the kinds on disk match the key.
+    let (mut space, rekeyed) = match vault.read_addr(&space_addr(identity_seed)).map_err(|e| format!("space read: {e}"))? {
+        Some(d) => match fgtw::space::Space::from_doc(&d) {
+            Ok(mut s) => {
+                let moved = s.rekey(&kk);
+                (s, moved)
+            }
+            // A held copy from before version 1 is replaced by what the sibling sent.
+            Err(_) => (fgtw::space::Space::new(), true),
+        },
+        None => (fgtw::space::Space::new(), false),
     };
-    let changed = space.merge(remote);
+    let changed = space.merge(remote) || rekeyed;
     if changed {
         vault.write_addr(&space_addr(identity_seed), &space.to_doc(crate::network::time_base::now_osc())?).map_err(|e| format!("space write: {e}"))?;
     }
@@ -138,8 +154,16 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
     let priors = prior_fleet_keys(&vault, vault_seed);
     // The current key first, then every key a rotation left here, newest first.
     let keys: Vec<&[u8; 32]> = std::iter::once(fleet_key).chain(priors.iter().rev()).collect();
+    let kk = fgtw::space::kind_key(fleet_key);
+    // A held copy from before version 1 (kinds as numbers) does not read and is not carried: the space starts afresh here, and the person key it held comes back from a sibling's push or fgtw.org's copy, or is minted anew (fgtw ef55ea0, owner 2026-12-01: no compatibility).
     let mut space = match vault.read_addr(&space_addr(identity_seed)).map_err(|e| format!("space read: {e}"))? {
-        Some(doc) => fgtw::space::Space::from_doc(&doc)?,
+        Some(doc) => match space_under(&doc, &kk) {
+            Ok(s) => s,
+            Err(e) => {
+                crate::logf!("ALIAS: the held space (version {}) does not read under version 1 — starting it afresh ({})", fgtw::space::version_of(&doc).unwrap_or(0), e);
+                fgtw::space::Space::new()
+            }
+        },
         None => fgtw::space::Space::new(),
     };
     // What this device held before the fleet spoke: its key and mint stamp, under the current fleet key or one a rotation left here, so a fleet-key change re-seals rather than waits, and a space without the fact gets it back.
@@ -155,10 +179,18 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
     let heard = match &pulled {
         Ok(Some(sealed)) => {
             let doc = keys.iter().find_map(|k| fgtw::space::open(sealed, handle_proof, k).ok()).ok_or("fgtw.org's space opens under no fleet key this device holds")?;
-            let remote = fgtw::space::Space::from_doc(&doc)?;
-            remote_current = matches!(fgtw::person::find(&remote, handle_proof, fleet_key), fgtw::person::Found::Key { .. });
-            remote_self = Some(self_of(&remote));
-            space.merge(remote);
+            match space_under(&doc, &kk) {
+                Ok(remote) => {
+                    remote_current = matches!(fgtw::person::find(&remote, handle_proof, fleet_key), fgtw::person::Found::Key { .. });
+                    remote_self = Some(self_of(&remote, &kk));
+                    space.merge(remote);
+                }
+                // fgtw.org still holds a copy from before version 1: read as none, so the settle goes on and replaces it with a version 1 document.
+                Err(e) => {
+                    crate::logf!("ALIAS: fgtw.org's space (version {}) does not read under version 1 — as if it held none ({})", fgtw::space::version_of(&doc).unwrap_or(0), e);
+                    remote_self = Some([None, None]);
+                }
+            }
             true
         }
         Ok(None) => {
@@ -178,8 +210,8 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
             }
         }
     };
-    self_into_space(&mut space, &me, own_local);
-    let self_behind = remote_self.as_ref().is_some_and(|r| *r != self_of(&space));
+    self_into_space(&mut space, &kk, &me, own_local);
+    let self_behind = remote_self.as_ref().is_some_and(|r| *r != self_of(&space, &kk));
     let person_key = if heard {
         let s = fgtw::person::settle(&mut space, handle_proof, fleet_key, held.as_ref().map(|(k, m)| (k, *m)), || eggs(device_secret), now, &me)?;
         let key = match s.what {
@@ -228,7 +260,7 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
     let identity_pub = crate::crypto::clutch::identity_party_id(identity_seed);
     let keys = PhotonKeys::new(alias, *handle_proof, identity_pub, binding, Some(*identity_seed));
     let joined = join_list(&keys, &me, kept);
-    let [name, pin] = self_of(&space);
+    let [name, pin] = self_of(&space, &kk);
     let own = [(fgtw::profile::Field::Name, name), (fgtw::profile::Field::AvatarPin, pin)].into_iter().filter_map(|(f, v)| v.map(|(v, at)| (f, v, at))).collect();
     Ok(AliasReady { keys, joined, own })
 }
@@ -406,31 +438,33 @@ mod tests {
     use fgtw::space::Space;
 
     const DESK: [u8; 32] = [1; 32];
+    /// The kind key of a test fleet: every kind id in a space derives from it.
+    static KK: std::sync::LazyLock<fgtw::space::KindKey> = std::sync::LazyLock::new(|| fgtw::space::kind_key(&[9; 32]));
 
     /// The first settle after this build lands carries Photon's own name and pin into SELF at the stamps they were set at, so the records every device signs keep their revisions.
     #[test]
     fn our_profile_moves_into_self_at_its_own_stamps() {
         let mut space = Space::new();
-        assert!(self_into_space(&mut space, &DESK, &[(Field::Name, b"Bloom".to_vec(), 100), (Field::AvatarPin, vec![7; 64], 90)]));
-        assert_eq!(self_of(&space), [Some((b"Bloom".to_vec(), 100)), Some((vec![7; 64], 90))]);
-        assert!(!self_into_space(&mut space, &DESK, &[(Field::Name, b"Bloom".to_vec(), 100)]), "the same again changes nothing");
+        assert!(self_into_space(&mut space, &KK, &DESK, &[(Field::Name, b"Bloom".to_vec(), 100), (Field::AvatarPin, vec![7; 64], 90)]));
+        assert_eq!(self_of(&space, &KK), [Some((b"Bloom".to_vec(), 100)), Some((vec![7; 64], 90))]);
+        assert!(!self_into_space(&mut space, &KK, &DESK, &[(Field::Name, b"Bloom".to_vec(), 100)]), "the same again changes nothing");
     }
 
     /// The newer of the two wins: an edit here goes in, while one older than SELF (another keeper of the identity changed it since) is left for the app to replace.
     #[test]
     fn the_newer_of_ours_and_self_wins() {
         let mut space = Space::new();
-        self_into_space(&mut space, &DESK, &[(Field::Name, b"Bloom".to_vec(), 100)]);
-        assert!(!self_into_space(&mut space, &DESK, &[(Field::Name, b"Bud".to_vec(), 50)]));
-        assert_eq!(self_of(&space)[0], Some((b"Bloom".to_vec(), 100)));
-        assert!(self_into_space(&mut space, &DESK, &[(Field::Name, b"Blossom".to_vec(), 200)]));
-        assert_eq!(self_of(&space)[0], Some((b"Blossom".to_vec(), 200)));
+        self_into_space(&mut space, &KK, &DESK, &[(Field::Name, b"Bloom".to_vec(), 100)]);
+        assert!(!self_into_space(&mut space, &KK, &DESK, &[(Field::Name, b"Bud".to_vec(), 50)]));
+        assert_eq!(self_of(&space, &KK)[0], Some((b"Bloom".to_vec(), 100)));
+        assert!(self_into_space(&mut space, &KK, &DESK, &[(Field::Name, b"Blossom".to_vec(), 200)]));
+        assert_eq!(self_of(&space, &KK)[0], Some((b"Blossom".to_vec(), 200)));
         // A cleared name is carried too, so friends learn it.
-        assert!(self_into_space(&mut space, &DESK, &[(Field::Name, Vec::new(), 300)]));
-        assert_eq!(self_of(&space)[0], Some((Vec::new(), 300)));
+        assert!(self_into_space(&mut space, &KK, &DESK, &[(Field::Name, Vec::new(), 300)]));
+        assert_eq!(self_of(&space, &KK)[0], Some((Vec::new(), 300)));
         // An empty name SELF never held writes nothing.
         let mut fresh = Space::new();
-        assert!(!self_into_space(&mut fresh, &DESK, &[(Field::Name, Vec::new(), 10)]));
+        assert!(!self_into_space(&mut fresh, &KK, &DESK, &[(Field::Name, Vec::new(), 10)]));
         assert!(fresh.entries().is_empty());
     }
 }
