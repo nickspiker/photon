@@ -480,6 +480,7 @@ impl FgtwTransport for OfflineTransport {
                 if let Ok(mut g) = SEED_RECHECK_FAILED_AT.lock() {
                     *g = None;
                 }
+                crate::wave::express_unpark_all();
                 crate::log("Connectivity: fgtw.org answered a seed op the flag said it would not — the seed is up, the connectivity check is woken");
                 crate::network::wfd::wake_connectivity_check();
                 Ok(r)

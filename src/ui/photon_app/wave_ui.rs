@@ -1591,12 +1591,19 @@ impl PhotonApp {
         }
         if let Some(kp) = self.device_keypair.clone().filter(|_| !relay_devs.is_empty()) {
             let kind = sig.kind();
-            for dev in relay_devs.iter().copied() {
+            // A device the relay called offline is parked until it is heard again (crate::wave::express_park): the ring's beat does not post to it, the relay does not refuse it, twice a second.
+            for dev in relay_devs.iter().copied().filter(|d| !crate::wave::express_parked(d)) {
                 for frame in frames.iter().cloned() {
                     let kp = kp.clone();
                     crate::network::http::runtime().spawn(async move {
                         if let Err(e) = crate::network::fgtw::relay::send_via_relay_always(&kp, &dev, &frame).await {
-                            crate::logf!("WAVE: express {} via relay to {} failed: {}", kind, crate::fp(&dev), e);
+                            if e.contains("recipient offline") {
+                                if crate::wave::express_park(dev) {
+                                    crate::logf!("WAVE: express {} via relay to {} refused (offline) — parked until it is heard again", kind, crate::fp(&dev));
+                                }
+                            } else {
+                                crate::logf!("WAVE: express {} via relay to {} failed: {}", kind, crate::fp(&dev), e);
+                            }
                         }
                     });
                 }

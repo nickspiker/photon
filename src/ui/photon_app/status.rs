@@ -1120,6 +1120,10 @@ impl PhotonApp {
                             if came_online && !contact.is_sibling {
                                 reoffer_after.push(contact.id);
                             }
+                            // Heard again: its express relay leg is tried again (crate::wave::express_park).
+                            if came_online {
+                                crate::wave::express_unpark(&peer_pubkey.key);
+                            }
                             if is_online && !contact.fleet_folded_once && !contact.is_sibling && !fold_unanswered.contains(&contact.handle_proof) {
                                 fold_unanswered.push(contact.handle_proof);
                             }

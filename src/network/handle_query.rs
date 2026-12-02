@@ -449,6 +449,10 @@ impl HandleQuery {
                         if online { "ONLINE" } else { "offline" }
                     );
                     crate::network::fgtw::fleet::set_seed_up(online);
+                    // Our own connectivity edge: every express relay park taken while we were the one offline is lifted.
+                    if online {
+                        crate::wave::express_unpark_all();
+                    }
                     crate::log_err!(online_tx.send(online), "Connectivity: online flag to the network client");
                     if let Some(ref proxy) = event_proxy {
                         crate::log_err!(proxy.send(PhotonEvent::ConnectivityChanged(online)), "Connectivity: wake the UI");
@@ -513,6 +517,10 @@ impl HandleQuery {
 
                 if first_check || online != prev_online {
                     crate::network::fgtw::fleet::set_seed_up(online);
+                    // Our own connectivity edge: every express relay park taken while we were the one offline is lifted.
+                    if online {
+                        crate::wave::express_unpark_all();
+                    }
                     crate::log_err!(online_tx.send(online), "Connectivity: online flag to the network client");
                     prev_online = online;
                     first_check = false;

@@ -416,6 +416,33 @@ pub fn slot_tx_addr(slot: usize) -> Option<SocketAddr> {
 /// A device that just pushed us its new address mid-wave, so the UI pushes ours back to it on the next tick (the network thread cannot: our freshest reflexive lives in the app).
 static ADDRESS_PUSH_WANTED: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 
+/// Devices the relay answered "recipient offline" for an express frame: the relay fan-out skips them until the device is heard again (PT parks its ladder on the same verdict). Without it a ring posted its offer to every offline device of a friend twice a second for thirty seconds and the relay refused each (Emma's log, 2026-11-30).
+static EXPRESS_PARKED: Mutex<Vec<[u8; 32]>> = Mutex::new(Vec::new());
+
+/// Park `dev`: true when it was not parked before (the caller's one log line).
+pub fn express_park(dev: [u8; 32]) -> bool {
+    let mut g = EXPRESS_PARKED.lock().unwrap();
+    if g.contains(&dev) {
+        return false;
+    }
+    g.push(dev);
+    true
+}
+
+pub fn express_parked(dev: &[u8; 32]) -> bool {
+    EXPRESS_PARKED.lock().unwrap().contains(dev)
+}
+
+/// The device was heard (a pong, a frame): its relay leg is tried again.
+pub fn express_unpark(dev: &[u8; 32]) {
+    EXPRESS_PARKED.lock().unwrap().retain(|d| d != dev);
+}
+
+/// Our own connectivity came back: every verdict was taken while we were the one offline.
+pub fn express_unpark_all() {
+    EXPRESS_PARKED.lock().unwrap().clear();
+}
+
 pub fn request_address_push(dev: [u8; 32]) {
     *ADDRESS_PUSH_WANTED.lock().unwrap() = Some(dev);
 }
