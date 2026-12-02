@@ -2902,7 +2902,8 @@ impl PhotonApp {
         }
         // The egged probe remembered (the Fleet page gathers rows per FRAME; a vault read per sibling per frame is a librarian round trip for an answer that only changes at ceremony completion, which clears its entry).
         let mut egged_cache = std::mem::take(&mut self.egged_cache);
-        for c in self.contacts.iter().filter(|c| c.is_sibling) {
+        // A locked-out member is a ghost to this page (owner 2026-12-01, "auto purged"): the chain keeps it a member by doctrine, the fan-out already leaves it out, and the Security page is where it is reinstated.
+        for c in self.contacts.iter().filter(|c| c.is_sibling && !c.locked_out) {
             let Some(pk) = c.device_key() else {
                 continue;
             };

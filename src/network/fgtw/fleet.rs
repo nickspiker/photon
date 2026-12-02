@@ -633,9 +633,31 @@ pub fn retired_devices_held(handle_proof: &[u8; 32]) -> Result<Vec<[u8; 32]>, St
     }
 }
 
-/// The devices a chain once added and no longer folds, less those whose hardware plate a current member carries.
+/// The key moves a chain records, `(old, new)`: the old key added the new one and the new one then removed the old (a root conversion, the shape of every key change before plates were declared: the Pixel's 2026-11-02 conversion, the desktop's move to its papers key).
+/// A plain departure has another shape, the leaver removed by whichever member countersigned it, so a device that added a sibling and later left does not read as that sibling's old key unless that very sibling countersigned, which a plate settles where one is declared.
+pub fn key_moves(blob: &MembershipBlob) -> Vec<([u8; 32], [u8; 32])> {
+    let mut out: Vec<([u8; 32], [u8; 32])> = Vec::new();
+    for (i, op) in blob.ops.iter().enumerate() {
+        if !matches!(op.kind, OpKind::Remove) || op.signer_pubkey == op.device_pubkey {
+            continue;
+        }
+        let (old, new) = (op.device_pubkey, op.signer_pubkey);
+        if blob.ops[..i].iter().any(|a| matches!(a.kind, OpKind::Add) && a.device_pubkey == new && a.signer_pubkey == old) && !out.contains(&(old, new)) {
+            out.push((old, new));
+        }
+    }
+    out
+}
+
+/// [`key_moves`] over the chain this device holds.
+pub fn key_moves_held(handle_proof: &[u8; 32]) -> Vec<([u8; 32], [u8; 32])> {
+    held_chain(handle_proof).map(|b| key_moves(&b)).unwrap_or_default()
+}
+
+/// The devices a chain once added and no longer folds, less those whose hardware plate a current member carries and less the old keys of key moves (owner 2026-12-01: the ghosts of root conversions are purged, never shown).
 fn retired_of(blob: &MembershipBlob) -> Result<Vec<[u8; 32]>, String> {
     let current = blob.fold().map_err(|e| format!("fleet fold: {e:?}"))?;
+    let moves = key_moves(blob);
     // A key that left while its hardware stayed, under a new key (a root conversion), is not a retired device: its plate is a current member's (Jeff, 2026-11-24: his phone's own key from before its conversion listed as an old device he never added).
     let plates = blob.plates().map_err(|e| format!("fleet fold: {e:?}"))?;
     let plate_of = |d: &[u8; 32]| plates.iter().find(|(k, _)| k == d).map(|(_, p)| *p);
@@ -646,6 +668,7 @@ fn retired_of(blob: &MembershipBlob) -> Result<Vec<[u8; 32]>, String> {
             && !current.contains(&op.device_pubkey)
             && !out.contains(&op.device_pubkey)
             && !plate_of(&op.device_pubkey).is_some_and(|p| live_plates.contains(&p))
+            && !moves.iter().any(|(old, new)| *old == op.device_pubkey && current.contains(new))
         {
             out.push(op.device_pubkey);
         }

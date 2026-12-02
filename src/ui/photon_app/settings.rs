@@ -1014,6 +1014,21 @@ impl PhotonApp {
                 carried = true;
             }
         }
+        // A key move from before plates were declared (the old key added the new, the new removed the old): the name follows the move the same way (owner 2026-12-01: the Pixel's name stayed on its pre-conversion key and the live Pixel read as a stranger).
+        for (old, new) in crate::network::fgtw::fleet::key_moves(&chain).into_iter().filter(|(_, n)| members.contains(n)) {
+            let fs = self.fleet_settings.as_mut().unwrap();
+            if named(fs, &new).is_some() {
+                continue;
+            }
+            let Some(name) = named(fs, &old) else {
+                continue;
+            };
+            let key = format!("fleet.name.{}", hex::encode(new));
+            if fs.set(&key, vsf::VsfType::x(name.clone()), now) {
+                crate::logf!("SETTINGS: device {} takes the name \"{}\" from the key it replaced", crate::fp(&new), name);
+                carried = true;
+            }
+        }
         if carried {
             self.persist_and_push_settings();
         }
