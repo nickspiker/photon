@@ -69,7 +69,7 @@ impl PhotonApp {
             return false;
         };
         let saved = match (self.storage.as_ref(), self.session.as_ref()) {
-            (Some(storage), Some(session)) => match storage.read_addr(&crate::storage::vault_key("add_state", &session.vault_seed)) {
+            (Some(storage), Some(session)) => match storage.read_addr(&crate::storage::vault_key("add_state", &session.identity_seed)) {
                 Ok(b) => b,
                 Err(e) => {
                     crate::logf!("ADD-DEVICE: the saved add state could not be read ({}); starting fresh", e);
@@ -317,7 +317,7 @@ impl PhotonApp {
         };
         match m.to_vsf(vsf::eagle_time_oscillations()) {
             Ok(doc) => {
-                if let Err(e) = storage.write_addr(&crate::storage::vault_key("add_state", &session.vault_seed), &doc) {
+                if let Err(e) = storage.write_addr(&crate::storage::vault_key("add_state", &session.identity_seed), &doc) {
                     crate::logf!("ADD-DEVICE: the add state was not saved: {}", e);
                 }
             }
@@ -534,7 +534,7 @@ impl PhotonApp {
         }
         let storage = self.storage.as_ref()?;
         let session = self.session.as_ref()?;
-        let addr = crate::storage::vault_key("fleet_key", &session.vault_seed);
+        let addr = crate::storage::vault_key("fleet_key", &session.identity_seed);
         if let Ok(Some(bytes)) = storage.read_addr(&addr) {
             if let Ok(k) = <[u8; 32]>::try_from(bytes.as_slice()) {
                 if let Ok(mut g) = self.fleet_key_ram.lock() {
@@ -555,7 +555,7 @@ impl PhotonApp {
             return;
         };
         self.ckpt_loaded = true;
-        let addr = crate::storage::vault_key("fleet_epoch", &session.vault_seed);
+        let addr = crate::storage::vault_key("fleet_epoch", &session.identity_seed);
         if let Ok(Some(bytes)) = storage.read_addr(&addr) {
             if let Some((k, epoch, prev)) = crate::network::fgtw::fleet::ckpt_state_decode(&bytes) {
                 self.fleet_epoch = Some((k, epoch));
@@ -575,7 +575,7 @@ impl PhotonApp {
         ) else {
             return;
         };
-        let addr = crate::storage::vault_key("fleet_epoch", &session.vault_seed);
+        let addr = crate::storage::vault_key("fleet_epoch", &session.identity_seed);
         let bytes = crate::network::fgtw::fleet::ckpt_state_bytes(k, &epoch, self.fleet_epoch_prev);
         if let Err(e) = storage.write_addr(&addr, &bytes) {
             crate::logf!("CKPT: epoch spine store failed: {}", e);
@@ -647,7 +647,7 @@ impl PhotonApp {
             return false;
         };
         let saved = match (self.storage.as_ref(), self.session.as_ref()) {
-            (Some(storage), Some(session)) => match storage.read_addr(&crate::storage::vault_key("depart_state", &session.vault_seed)) {
+            (Some(storage), Some(session)) => match storage.read_addr(&crate::storage::vault_key("depart_state", &session.identity_seed)) {
                 Ok(b) => b,
                 Err(e) => {
                     crate::logf!("FLEET: the saved departure state could not be read ({}); starting fresh", e);
@@ -778,7 +778,7 @@ impl PhotonApp {
         };
         match m.to_vsf(vsf::eagle_time_oscillations()) {
             Ok(doc) => {
-                if let Err(e) = storage.write_addr(&crate::storage::vault_key("depart_state", &session.vault_seed), &doc) {
+                if let Err(e) = storage.write_addr(&crate::storage::vault_key("depart_state", &session.identity_seed), &doc) {
                     crate::logf!("FLEET: the departure state was not saved: {}", e);
                 }
             }
@@ -1900,7 +1900,7 @@ impl PhotonApp {
         let (Some(storage), Some(session)) = (self.storage.as_ref(), self.session.as_ref()) else { return };
         let Some(chain) = crate::network::fgtw::fleet::held_chain(&session.handle_proof) else { return };
         let Ok(bytes) = chain.to_vsf_bytes() else { return };
-        let addr = crate::storage::vault_key("fleet_chain", &session.vault_seed);
+        let addr = crate::storage::vault_key("fleet_chain", &session.identity_seed);
         if let Err(e) = storage.write_addr(&addr, &bytes) {
             crate::logf!("FLEET: chain store failed: {}", e);
         }
@@ -1909,7 +1909,7 @@ impl PhotonApp {
     /// Load our fleet's chain from the vault into the held set (attest/resume), before the first refresh asks the seed — so the seed being down is not a dark fleet.
     pub(super) fn fleet_chain_load(&self) {
         let (Some(storage), Some(session)) = (self.storage.as_ref(), self.session.as_ref()) else { return };
-        let addr = crate::storage::vault_key("fleet_chain", &session.vault_seed);
+        let addr = crate::storage::vault_key("fleet_chain", &session.identity_seed);
         if let Ok(Some(bytes)) = storage.read_addr(&addr) {
             match crate::network::fgtw::fleet::adopt_chain_bytes(&session.handle_proof, &bytes) {
                 Ok((blob, members, _, _)) => crate::logf!("FLEET: our chain loaded from the vault — {} op(s), {} member(s)", blob.ops.len(), members.len()),
@@ -2160,8 +2160,8 @@ impl PhotonApp {
         // Peers first: every live sibling is asked for its fan-out now; what lands is adopted by on_fanout, and the sync below reads the held copy before fgtw.org's.
         self.ask_siblings_for_fanout(hp);
         let identity_seed = session.identity_seed;
-        let addr = crate::storage::vault_key("fleet_key", &session.vault_seed);
-        let vault_seed = session.vault_seed;
+        let addr = crate::storage::vault_key("fleet_key", &session.identity_seed);
+        let vault_seed = session.identity_seed;
         let busy = self.fleet_heal_busy.clone();
         let fkc = self.fleet_key_ram.clone();
         let rotated_tx = self.fleet_rotated_tx.clone();
@@ -2190,7 +2190,7 @@ impl PhotonApp {
                 .map(|fs| fs.devices.clone())
                 .unwrap_or_default(),
         };
-        let owed_addr = crate::storage::vault_key("fleet_mint_owed", &session.vault_seed);
+        let owed_addr = crate::storage::vault_key("fleet_mint_owed", &session.identity_seed);
         std::thread::spawn(move || {
             use std::sync::atomic::Ordering;
             // The debt is written before anything else, so a heal already running cannot drop it: the next sync pays it.
@@ -2340,8 +2340,8 @@ impl PhotonApp {
             return;
         };
         let identity_seed = session.identity_seed;
-        let addr = crate::storage::vault_key("fleet_key", &session.vault_seed);
-        let vault_seed = session.vault_seed;
+        let addr = crate::storage::vault_key("fleet_key", &session.identity_seed);
+        let vault_seed = session.identity_seed;
         // Live settings ride every roster push — a race-losing push must never revert a value this device already holds (the boot-minted avatar pin, field 2026-08-02).
         let live = self
             .fleet_settings
@@ -2393,7 +2393,7 @@ impl PhotonApp {
     /// Persist a fleet key received over pairing (new device), overwriting any local placeholder so this device converges on the founder's key.
     pub(super) fn fleet_key_store(&self, key: &[u8; 32]) {
         if let (Some(storage), Some(session)) = (self.storage.as_ref(), self.session.as_ref()) {
-            if let Err(e) = crate::network::fgtw::alias::replace_fleet_key(storage, &session.vault_seed, key) {
+            if let Err(e) = crate::network::fgtw::alias::replace_fleet_key(storage, &session.identity_seed, key) {
                 crate::logf!("FLEET: fleet key store failed: {}", e);
             }
             if let Ok(mut g) = self.fleet_key_ram.lock() {

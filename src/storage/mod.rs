@@ -26,17 +26,95 @@ pub use kete::{android_vault_dirs, device_vault_present, set_android_vault_dirs}
 /// THE vault open — every runtime site (attest worker, launch, resume) comes thru here and nowhere else.
 ///
 /// Opens the ONE device vault (named from the device secret alone, exists from first launch) and installs the session's vault seed as its identity (idempotent; a different identity is refused — one identity per device). No local import/migration layer: THE FLEET IS THE BACKUP — a fresh vault fills from chain replication + history sync, the same way any rejoining device does. The shared registry underneath means concurrent callers (resume path + attest worker) receive the SAME engine — a second independent engine racing the live one is the corruption class that bricked a field vault ("seal verification failed" on every subsequent open).
+/// `key_root` is the identity's vault key root ([`vault_key_root`]): with the device's salt it makes Photon's domain key (kete `derive_domain_key`), which every identity-scope value seals under from 2026-12-01 (docs/global-vault.md "Per-domain separation"); the old values open thru kete's dated v0 fallback until [`spawn_domain_key_conversion`] has re-sealed them.
 pub fn open_session_vault(
     identity_seed: [u8; 32],
-    vault_seed: [u8; 32],
+    key_root: [u8; 32],
     device_secret: [u8; 32],
 ) -> Result<std::sync::Arc<FlatStorage>, StorageError> {
     install_device_secret(device_secret);
     let vault = device_vault().ok_or_else(|| StorageError::Vault("device vault unavailable".to_string()))?;
-    vault.set_identity(vault_seed)?;
+    vault.set_identity(identity_seed)?;
+    let salt = vault_salt(&vault)?;
+    vault.set_domain_key(kete::derive_domain_key(APP.id, &key_root, &salt))?;
     // Blob addressing keys off the IDENTITY seed.
     blob_init_names(&identity_seed);
     Ok(vault)
+}
+
+/// The device's vault salt: 32 random bytes minted once and kept in the vault's device scope (the "no chip" branch of the 2026-11-24 decision; the chip-held forms per platform follow, and destroying the salt is then the shred).
+fn vault_salt(vault: &FlatStorage) -> Result<[u8; 32], StorageError> {
+    if let Some(b) = vault.read_device("vault/salt")? {
+        if let Ok(salt) = <[u8; 32]>::try_from(b.as_slice()) {
+            return Ok(salt);
+        }
+    }
+    let mut salt = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut salt);
+    vault.write_device("vault/salt", &salt)?;
+    crate::log("STORAGE: the vault's salt minted (device scope)");
+    Ok(salt)
+}
+
+/// The identity's VAULT KEY ROOT (the audit's CSTV-02, built 2026-12-01): the memory-hard stretch (ihi::spaghettify, the handle proof's own primitive, about a second) of a derivation of the identity seed, so the vault's keys cannot be reached from a guessed handle at the speed of a hash.
+/// Computed once per process (the cache below) and carried in the session capsule's `vault_seed` slot, so a resume skips the stretch; the public handle proof is the same primitive over a DIFFERENT input, so neither gives the other away.
+pub fn vault_key_root(identity_seed: &[u8; 32]) -> [u8; 32] {
+    static ROOT: std::sync::Mutex<Option<([u8; 32], [u8; 32])>> = std::sync::Mutex::new(None);
+    if let Some((seed, root)) = ROOT.lock().ok().and_then(|g| *g) {
+        if seed == *identity_seed {
+            return root;
+        }
+    }
+    let t = std::time::Instant::now();
+    let root = ihi::spaghettify(&blake3::derive_key("photon vault key root v1", identity_seed));
+    crate::logf!("STORAGE: the vault key root took {} ms", t.elapsed().as_millis());
+    if let Ok(mut g) = ROOT.lock() {
+        *g = Some((*identity_seed, root));
+    }
+    root
+}
+
+/// The key root a session carries, or computes when its capsule is from before the root was kept there.
+/// OLD CAPSULE, MIGRATION-EXPIRES: 2027-03-01: a capsule written before 2026-12-01 holds the identity seed in its `vault_seed` slot; it is told apart by that equality, the root is computed and the caller rewrites the capsule. From the date every capsule carries the root and this reads the slot alone.
+pub fn session_key_root(s: &tohu::SessionIdentity) -> [u8; 32] {
+    key_root_for(&s.identity_seed, &s.vault_seed)
+}
+
+/// [`session_key_root`] over the two slots.
+pub fn key_root_for(identity_seed: &[u8; 32], capsule_vault_seed: &[u8; 32]) -> [u8; 32] {
+    if capsule_vault_seed != identity_seed {
+        return *capsule_vault_seed;
+    }
+    vault_key_root(identity_seed)
+}
+
+/// THE DOMAIN-KEY CONVERSION, off the UI thread, once per domain key: every value still under the v0 key is re-sealed under the domain key in place (kete `convert_to_domain_keys`), and the device scope remembers the key it was done for, so a later launch skips the walk. A vault of attachments takes a while, so it runs behind the attest, never in it.
+pub fn spawn_domain_key_conversion(vault: std::sync::Arc<FlatStorage>) {
+    let Some(dk) = vault.domain_key() else {
+        return;
+    };
+    let mark = blake3::hash(&dk);
+    if vault.read_device("vault/domain_keys").ok().flatten().is_some_and(|m| m.as_slice() == mark.as_bytes()) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("vault-rekey".into()).spawn(move || {
+        let t = std::time::Instant::now();
+        match vault.convert_to_domain_keys() {
+            Ok(done) => {
+                crate::logf!(
+                    "STORAGE: the vault's values sealed under the domain key — {} re-sealed, {} already, {} device-scope, {} unopened, in {} ms",
+                    done.resealed,
+                    done.already,
+                    done.device,
+                    done.unopened,
+                    t.elapsed().as_millis()
+                );
+                crate::log_err!(vault.write_device("vault/domain_keys", mark.as_bytes()), "STORAGE: the domain-key conversion's mark");
+            }
+            Err(e) => crate::logf!("STORAGE: the domain-key conversion stopped ({}); it runs again at the next launch", e),
+        }
+    });
+    crate::log_err!(spawned.map(|_| ()), "STORAGE: the domain-key conversion thread");
 }
 
 /// The resolved device secret — installed by driver init / open_session_vault / the Android JNI wiring (all hand in the same fingerprint-deterministic bytes) and self-derived on desktop when a pre-init caller (main's CLI toggles, early widget state) needs the device vault first. A Mutex, not a OnceLock, so tests can rebind — at runtime every writer carries identical bytes.
@@ -1625,10 +1703,12 @@ mod tests {
         let device_secret = [0x4Bu8; 32];
         let _session = session_test_lock();
         let vault = open_session_vault([0x49u8; 32], vault_seed, device_secret).unwrap();
-        assert!(vault.live_addrs().unwrap().is_empty(), "fresh vault is not empty");
+        // The one entry an open mints is the device's vault salt (2026-12-01, the domain key's device half); nothing of anyone's history.
+        assert_eq!(vault.live_addrs().unwrap().len(), 1, "fresh vault holds more than its salt");
+        assert!(vault.read_device("vault/salt").unwrap().is_some_and(|s| s.len() == 32), "the salt is the one entry");
         drop(vault);
         let again = open_session_vault([0x49u8; 32], vault_seed, device_secret).unwrap();
-        assert!(again.live_addrs().unwrap().is_empty(), "a bare re-open wrote entries");
+        assert_eq!(again.live_addrs().unwrap().len(), 1, "a bare re-open wrote entries");
         // And the identity scope round-trips.
         again.write("state/probe", b"x").unwrap();
         assert_eq!(again.read("state/probe").unwrap(), Some(b"x".to_vec()));

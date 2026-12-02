@@ -21,3 +21,5 @@ metadata:
 **Why:** destruction must be one small key operation, and a salt on flash can survive in an unerased page; the chip's copy dies for real.
 
 **How to apply:** plan kete + Photon after v157 and send the design to ferros for review. Until it lands, Photon's shred stays as it is (deletes files). Also queued from fgtw af8349a: drop the pre-attest Wipe (+ its clear_log), rotate the fleet key on FlowDone::Approved Ok, record the owner's three quotes in docs/settings-panel.md, keep the v0 contacts-backup blob sweep.
+
+**2026-12-01:** the "no chip" branch is BUILT (32 random bytes at device key `vault/salt`, folded into the domain key, see [[project_vault_domain_separation]]). Chip forms still open; note for Windows: a user process cannot define a TPM NV index (owner auth is Windows's), so the Windows salt must be a deletable TPM-backed key thru the Platform Crypto Provider (deterministic RSA signature over a label); macOS: Secure Enclave ECDH against a fixed point or a wrap (ECDSA is not deterministic); Android: a deletable StrongBox key. ferros: the kernel's device secret, handed to no process.

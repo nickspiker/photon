@@ -566,7 +566,7 @@ impl HandleQuery {
                     // THE ATTEST VERDICT is fgtw's one pure function (fgtw::attest), so Photon and ferros's bare-metal client decide identically from the same evidence. Photon hands it the seed's answer alone for now — no held or peer chains — which is exactly the decision this probe made by hand before.
                     // THE VAULT'S CHAIN FIRST (2026-11-02): what this device holds is folded before anyone asks the seed, so a seed that cannot be reached is a mirror that is down, not a gate on the attest.
                     set_attest_stage(attest_stage::CHECKING);
-                    crate::network::fgtw::fleet::hold_vault_chain(&identity_seed, &session.vault_seed, &handle_proof, keypair.secret.as_bytes());
+                    crate::network::fgtw::fleet::hold_vault_chain(&identity_seed, &handle_proof, keypair.secret.as_bytes());
                     let me = keypair.public.to_bytes();
                     // THE DEVICE'S OWN WORD FIRST (Nick 2026-11-09: "No reliance on fgtw.org whatsoever"): a vault chain that lists this device is Member, so fgtw.org is never asked and an offline phone attests as fast as an online one.
                     if crate::network::fgtw::fleet::held_lists(&handle_proof, &me) {
@@ -661,18 +661,27 @@ impl HandleQuery {
                 let (identity_seed, vault_seed, handle_proof, persist_session) = match req {
                     QueryRequest::FirstAttest(handle) => {
                         let identity_seed = crate::storage::contacts::derive_identity_seed(&handle);
-                        let vault_seed = identity_seed;
                         set_attest_stage(attest_stage::PROVING);
                         let handle_proof = timed_handle_proof(&handle); // ~1s
-                                                                                      // Defer persistence until FGTW confirms ownership (below) — a rejected attest must NOT leave session roots that would auto-resume into the same rejection next launch.
+                        // The capsule's vault_seed slot carries the VAULT KEY ROOT (storage::vault_key_root, 2026-12-01): the stretch runs here once, a resume reads the slot.
+                        let vault_seed = crate::storage::vault_key_root(&identity_seed);
+                        // Defer persistence until FGTW confirms ownership (below) — a rejected attest must NOT leave session roots that would auto-resume into the same rejection next launch.
                         (identity_seed, vault_seed, handle_proof, true)
                     }
                     QueryRequest::FirstAttestWithRoots(s) => {
-                        // Caller-derived roots (the JOIN flow), first-attest persistence semantics.
-                        (s.identity_seed, s.vault_seed, s.handle_proof, true)
+                        // Caller-derived roots (the JOIN flow), first-attest persistence semantics; the root computed from them when the flow handed the seed in the slot.
+                        (s.identity_seed, crate::storage::session_key_root(&s), s.handle_proof, true)
                     }
                     QueryRequest::Resume(s) => {
-                        (s.identity_seed, s.vault_seed, s.handle_proof, false)
+                        let root = crate::storage::session_key_root(&s);
+                        // A capsule from before the root was kept there is rewritten with it, so the next launch skips the stretch (storage::session_key_root says until when this runs).
+                        if root != s.vault_seed {
+                            match tohu::set_session(&tohu::SessionIdentity { identity_seed: s.identity_seed, vault_seed: root, handle_proof: s.handle_proof }) {
+                                Ok(()) => crate::log("Network: the session capsule now carries the vault key root"),
+                                Err(e) => crate::logf!("Network: the session capsule could not take the vault key root ({}); computed again next launch", e),
+                            }
+                        }
+                        (s.identity_seed, root, s.handle_proof, false)
                     }
                     // Handled above with an early `continue` — never reaches here.
                     QueryRequest::Probe(_) => {
@@ -681,7 +690,7 @@ impl HandleQuery {
                 };
                 // The vault's chain into the held set before the seed is asked (a resume after a reboot has not loaded it yet): membership can then be proven with no network at all.
                 set_attest_stage(attest_stage::CHECKING);
-                crate::network::fgtw::fleet::hold_vault_chain(&identity_seed, &vault_seed, &handle_proof, keypair.secret.as_bytes());
+                crate::network::fgtw::fleet::hold_vault_chain(&identity_seed, &handle_proof, keypair.secret.as_bytes());
                 crate::log("Network: Querying handle...");
 
                 // Get current port for FGTW query (always PHOTON_PORT now)
@@ -823,6 +832,8 @@ impl HandleQuery {
                             }
                         };
                         let vault_degraded = storage.degraded();
+                        // The values still under the v0 key re-seal under the domain key behind the attest, not in it.
+                        crate::storage::spawn_domain_key_conversion(storage.clone());
 
                         // Load contacts from disk
                         set_attest_stage(attest_stage::LOADING);
@@ -888,7 +899,7 @@ impl HandleQuery {
                         // Cloud contact BACKUP (download + merge). Addressed and sealed under the FLEET key, so one blob serves every device — that is what makes it a restore path rather than a per-device cache. Live cross-device contact state travels on the roster (a CRDT with a clock and tombstones); this is the cold copy.
                         // No fleet key yet (pre-join, or the fan-out hasn't landed) → SKIP the whole exchange. Falling back to a device-bound derivation would write a blob only this device could ever read, which is the v0 bug.
                         let mut fleet_key: Option<[u8; 32]> = storage
-                            .read_addr(&crate::storage::vault_key("fleet_key", &vault_seed))
+                            .read_addr(&crate::storage::vault_key("fleet_key", &identity_seed))
                             .ok()
                             .flatten()
                             .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
@@ -900,7 +911,7 @@ impl HandleQuery {
                                 &identity_seed,
                             ) {
                                 crate::log("RECOVERY: fleet key recovered from the fan-out (ira wrap — no sibling needed)");
-                                crate::log_err!(crate::network::fgtw::alias::replace_fleet_key(&storage, &vault_seed, &k), "RECOVERY: recovered fleet key write");
+                                crate::log_err!(crate::network::fgtw::alias::replace_fleet_key(&storage, &identity_seed, &k), "RECOVERY: recovered fleet key write");
                                 fleet_key = Some(k);
                             }
                         }

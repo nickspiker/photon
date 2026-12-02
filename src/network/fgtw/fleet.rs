@@ -182,14 +182,14 @@ pub fn held_member(handle_proof: &[u8; 32], me: &[u8; 32]) -> bool {
 
 /// Bring the chain the vault keeps for this identity (`fleet_chain`, stored by every fold) into the held set, so a verdict asked before any network answer has the device's own copy to fold. Off the UI thread: it opens the session vault.
 /// Nothing to do when a chain is already held, or the vault holds none (a first attest).
-pub fn hold_vault_chain(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u8; 32], device_secret: &[u8; 32]) {
+pub fn hold_vault_chain(identity_seed: &[u8; 32], handle_proof: &[u8; 32], device_secret: &[u8; 32]) {
     if held_chain(handle_proof).is_some() {
         return;
     }
-    let Ok(vault) = crate::storage::open_session_vault(*identity_seed, *vault_seed, *device_secret) else {
+    let Ok(vault) = crate::storage::open_session_vault(*identity_seed, crate::storage::vault_key_root(identity_seed), *device_secret) else {
         return;
     };
-    let addr = crate::storage::vault_key("fleet_chain", vault_seed);
+    let addr = crate::storage::vault_key("fleet_chain", identity_seed);
     if let Ok(Some(bytes)) = vault.read_addr(&addr) {
         match adopt_chain_bytes(handle_proof, &bytes) {
             Ok((blob, members, _, _)) => crate::logf!("FLEET: the vault's chain is held before the attest asks anyone — {} op(s), {} member(s)", blob.ops.len(), members.len()),

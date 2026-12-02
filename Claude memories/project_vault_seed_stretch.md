@@ -14,3 +14,5 @@ metadata:
 4. The identity-seed half (the public key as an offline handle oracle) waits for handle succession ([[project_handle_rename]]).
 
 **Why:** Nick called it "straightforward" from the KDF view; the address coupling is the part that was not visible from the finding. Report, do not build in haste.
+
+**BUILT 2026-12-01** as the domain key's root (`storage::vault_key_root`): not kete's identity (that stays identity_seed, so v0 keys still open during the conversion) but the root input of `derive_domain_key`; cached in the capsule's `vault_seed` slot after the 141 scope uses of `session.vault_seed` moved to `identity_seed`. See [[project_vault_domain_separation]].

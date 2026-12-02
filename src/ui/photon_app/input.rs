@@ -962,7 +962,7 @@ impl PhotonApp {
 
         // The fleet key is cached in the vault; absent (never joined / fan-out never landed) means no v1 blob was ever written.
         let fleet_key: Option<[u8; 32]> = self.storage.as_ref().and_then(|s| {
-            s.read_addr(&crate::storage::vault_key("fleet_key", &session.vault_seed))
+            s.read_addr(&crate::storage::vault_key("fleet_key", &session.identity_seed))
                 .ok()
                 .flatten()
                 .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
@@ -1386,7 +1386,7 @@ impl PhotonApp {
                 let count = Self::dev_wipe_vault_files("[]n");
                 // Drop the in-memory vault state so the UI reflects the wipe immediately. Keep the session: the old engine is retired, so the session gets a fresh vault under the same identity and the app stays usable without a relaunch.
                 self.storage = match (self.session.as_ref(), self.device_keypair.as_ref()) {
-                    (Some(s), Some(kp)) => crate::storage::open_session_vault(s.identity_seed, s.vault_seed, *kp.secret.as_bytes())
+                    (Some(s), Some(kp)) => crate::storage::open_session_vault(s.identity_seed, crate::storage::session_key_root(s), *kp.secret.as_bytes())
                         .map_err(|e| crate::logf!("[]n the fresh vault did not open: {}", e))
                         .ok(),
                     _ => None,

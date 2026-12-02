@@ -144,7 +144,7 @@ impl PhotonApp {
                 // Adopt the session roots the worker just derived + persisted (register-shaped, no handle string). Shared across the user's TOKEN apps, gone at logout; a close/reopen resumes from these without re-typing or recomputing the proof. Fall back to the roots carried in the attest result if the tohu READ-BACK comes up empty (a persist failure must not leave THIS RUN sessionless — that made the avatar picker report "not attested" seconds after a successful attest). vault_seed == identity_seed mirrors the worker's derivation (handle_query FirstAttest).
                 self.session = tohu::session().or(Some(tohu::SessionIdentity {
                     identity_seed: data.identity_seed,
-                    vault_seed: data.identity_seed,
+                    vault_seed: crate::storage::vault_key_root(&data.identity_seed),
                     handle_proof: data.handle_proof,
                 }));
                 // Blob name key (keyed filenames — the possession-oracle close) as soon as the attested seed exists.
@@ -216,7 +216,7 @@ impl PhotonApp {
                         let device_secret = *kp.secret.as_bytes();
                         match crate::storage::open_session_vault(
                             session.identity_seed,
-                            session.vault_seed,
+                            crate::storage::session_key_root(session),
                             device_secret,
                         ) {
                             Ok(s) => self.storage = Some(s),

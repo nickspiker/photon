@@ -91,11 +91,11 @@ Hooks are reminders; read the topic file before acting on one.
 - [Attest→contacts 18 s](project_attest_to_contacts_latency.md) — SHELVED until flows + Pending land, then MUST fix
 - [Security audit](project_security_audit.md) — batch 1 + LIB-01 + VSF-05..12 + NET-04/06/07 receiver half FIXED by 2026-11-03 (v139); PROVENANCE PIN until 2027-02-01; NET-04/05 wire half = next flag day; Mediums next
 - [Pipe auth](project_pipe_auth.md) — 2026-11-18 relay pipes prove the device key; unsigned window OPEN; 4-step checklist before closing
-- [vault seed stretch](project_vault_seed_stretch.md) — CSTV-02 vault half NOT built: kete identity = key input AND address scope; plan recorded
+- [vault seed stretch](project_vault_seed_stretch.md) — BUILT 2026-12-01 as the domain key's root in the capsule slot
 - [ferros media latency](project_ferros_media_latency.md) — OWNER DIRECTION 2026-11-24: waves+beams on ferros, near-zero latency, no fallbacks, design up front with ferros, benchmark + iterate
 - [ferros capsule deploy HOLD](project_ferros_capsule_deploy_hold.md) — Pro clear, 8a not (pre-374cb1ba); owner shipped v159 with the capsule anyway 2026-11-28; delete once the 8a is reflashed
-- [vault domain separation](project_vault_domain_separation.md) — OWNER 2026-12-01: per-domain keys + grants (Opsin on ferros sees only its own); lands with key root + salt; NOT built; global-vault.md rewritten
-- [vault salt](project_vault_salt.md) — OWNER-APPROVED 2026-11-24: chip-held salt in every identity key; shred/unbind = destroy the salt, no file deletes; NOT built, after v157
+- [vault domain separation](project_vault_domain_separation.md) — STAGE 1 BUILT 2026-12-01 (kete domain key + atomic in-place conversion, CSTV-02 root in the capsule slot, device-scope salt); grants, shared user domain, chip salts, ferros minting OPEN; field test pending
+- [vault salt](project_vault_salt.md) — 2026-11-24 decision; the no-chip branch BUILT 2026-12-01 (device-scope salt in the domain key); chip forms per platform OPEN (Windows PCP key, macOS SE, Android StrongBox)
 - [Attach manifest stall](project_attach_manifest_stall.md) — 2026-11-03 FIXED: manifest-then-silence from a sibling still receiving the blob held a fetch forever; pongs now end a stalled stream and re-ask
 - [Group pigeon stuck fetch](project_group_pigeon_stuck_fetch.md) — FIXED · [Self atom on demand](project_self_atom_on_demand.md) — FIXED
 - [Wave replay + beam video](project_wave_replay.md) — BUILT unverified · [Beam settings + g2t](project_beam_settings.md) — BUILT, field test pending

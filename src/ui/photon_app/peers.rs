@@ -516,7 +516,7 @@ impl PhotonApp {
         // Cheap: clone the row Vec (tens of KB memcpy), release the lock. The expensive verify/encode happens on the worker.
         let snapshot = store.lock().unwrap().snapshot();
         let kp = kp.clone();
-        let addr = crate::storage::vault_key("peers", &session.vault_seed);
+        let addr = crate::storage::vault_key("peers", &session.identity_seed);
 
         type PeerPersistItem = (
             Vec<crate::network::fgtw::PeerRecord>,
@@ -562,7 +562,7 @@ impl PhotonApp {
         ) else {
             return;
         };
-        let addr = crate::storage::vault_key("peers", &session.vault_seed);
+        let addr = crate::storage::vault_key("peers", &session.identity_seed);
         let Ok(Some(bytes)) = storage.read_addr(&addr) else {
             return; // first run, or nothing persisted yet
         };

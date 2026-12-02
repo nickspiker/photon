@@ -32,7 +32,7 @@ impl PhotonApp {
                     return;
                 };
                 let Some(fleet_key) = crate::storage::device_vault()
-                    .and_then(|v| v.read_addr(&crate::storage::vault_key("fleet_key", &session.vault_seed)).ok().flatten())
+                    .and_then(|v| v.read_addr(&crate::storage::vault_key("fleet_key", &session.identity_seed)).ok().flatten())
                     .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
                 else {
                     crate::log("ALIAS: no fleet key held yet; the alias settles once it is");
@@ -42,7 +42,7 @@ impl PhotonApp {
                 let kept = self.alias_kept();
                 let own = self.own_profile_stamped();
                 std::thread::Builder::new().name("alias".into()).spawn(move || {
-                    let r = crate::network::fgtw::alias::settle(&session.identity_seed, &session.vault_seed, &session.handle_proof, &fleet_key, &bundle, &secret, &kept, &own);
+                    let r = crate::network::fgtw::alias::settle(&session.identity_seed, &session.identity_seed, &session.handle_proof, &fleet_key, &bundle, &secret, &kept, &own);
                     crate::log_err!(tx.send(r), "the alias settle to the UI thread");
                 })
             }
@@ -413,7 +413,7 @@ impl PhotonApp {
         let (Some(session), Some(fleet_key)) = (self.session.clone(), self.fleet_key_cached()) else { return };
         let wake = self.event_proxy.clone();
         std::thread::spawn(move || {
-            match crate::network::fgtw::alias::merge_space(&session.identity_seed, &session.vault_seed, &session.handle_proof, &fleet_key, &sealed) {
+            match crate::network::fgtw::alias::merge_space(&session.identity_seed, &session.identity_seed, &session.handle_proof, &fleet_key, &sealed) {
                 Ok(true) => {
                     crate::logf!("ALIAS: the identity space from sibling {} changed ours; settling on it", crate::fp(&sender));
                     crate::network::fgtw::alias::SPACE_MOVED.store(true, std::sync::atomic::Ordering::Release);
@@ -625,7 +625,7 @@ impl PhotonApp {
                     crate::log_err!(tx.send(Err(crate::storage::StorageError::Vault("this device signed out of this person".to_string()))), "the sign out mark to the UI thread");
                     return;
                 }
-                crate::log_err!(tx.send(super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(root, root, device_secret), &pids, t_boot)), "the opened vault to the UI thread");
+                crate::log_err!(tx.send(super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(root, crate::storage::vault_key_root(&root), device_secret), &pids, t_boot)), "the opened vault to the UI thread");
             })
             .is_ok();
         if spawned {
@@ -633,7 +633,7 @@ impl PhotonApp {
             crate::log("RESUME: PhotonKeys in hand; the vault opens under the messenger root");
             self.show_opening();
         } else {
-            let opened = super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(root, root, device_secret), &pids, t_boot);
+            let opened = super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(root, crate::storage::vault_key_root(&root), device_secret), &pids, t_boot);
             self.finish_resume_load(None, opened, t_boot);
         }
     }

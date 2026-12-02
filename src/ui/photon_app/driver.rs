@@ -5038,7 +5038,9 @@ impl PhotonApp {
                 let spawned = std::thread::Builder::new()
                     .name("vault-open".into())
                     .spawn(move || {
-                        let opened = super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(identity_seed, vault_seed, device_secret), &pids, t_boot);
+                        // The key root from the capsule's slot, or the stretch when the capsule is older than the root (storage::key_root_for): off the UI thread either way.
+                        let key_root = crate::storage::key_root_for(&identity_seed, &vault_seed);
+                        let opened = super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(identity_seed, key_root, device_secret), &pids, t_boot);
                         crate::log_err!(tx.send(opened), "the opened vault to the UI thread");
                     })
                     .is_ok();
