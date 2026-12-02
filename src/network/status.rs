@@ -588,7 +588,8 @@ pub enum StatusUpdate {
     /// A sibling asking for our fan-out of `handle_proof` (`fanout_req`): our state does not open under its key, and it holds revision `held_revision`; the UI answers with the fan-out it holds when that is newer.
     FanoutAsked { handle_proof: [u8; 32], held_revision: u64, sender_pubkey: DevicePubkey, sender_addr: SocketAddr },
     /// A `fleet_req` heard on the beacon port (DEVICES FIRST, ferros 2026-11-10): a device on this link asking for its identity's devices. The UI answers our own identity's: a device our fold knows gets the chain, any other gets our beacon; another identity's gets nothing.
-    LanFleetAsked { handle_proof: [u8; 32], sender_pubkey: DevicePubkey, src_ip: std::net::IpAddr },
+    /// `src` is the asking frame's source, scope id and all: the answers go back to it at the frame and beacon ports.
+    LanFleetAsked { handle_proof: [u8; 32], sender_pubkey: DevicePubkey, src: SocketAddr },
     /// A sponsor picked this joining device (`bind_select`): the join thread checks the sender against the fleet's chain and lights green; nothing is bound by it.
     BindSelectReceived { handle_proof: [u8; 32], joiner: [u8; 32], sender_pubkey: DevicePubkey },
     /// A friend's device pushed us its own new address record and it was news: the UI passes it on to our siblings, once (docs/phonebook-web.md "Changes travel to the people who care").
@@ -852,8 +853,8 @@ pub enum StatusUpdate {
         /// The beaconing DEVICE (the frame's `ke` field) — present on every current beacon; None only for pre-ke frames. This is what lets an own-handle beacon mean something: it names WHICH device of the fleet (or which joining candidate) is on this LAN.
         device_pubkey: Option<[u8; 32]>,
         handle_proof: [u8; 32],
-        local_ip: Ipv4Addr,
-        port: u16,
+        /// The beaconing device's LAN address at its frame port: V4, or V6 with its scope id for a link-local source (udp::parse_lan_discovery).
+        lan_addr: SocketAddr,
         /// Heard on the multicast listener (a beacon sent to everyone), not unicast on the frame port (an answer to one of ours): answers are never answered again, or two devices ping-pong beacons forever (the desktop and the Pro, 2026-11-17, every 100 ms).
         via_multicast: bool,
     },
@@ -1657,7 +1658,7 @@ async fn run_checker(
                             send_status_update(&status_tx_mcast, lan_update, &event_proxy_mcast);
                         } else if let Ok((handle_proof, sender_pubkey)) = crate::network::fgtw::protocol::parse_fleet_req_vsf(packet) {
                             // DEVICES FIRST (ferros, 2026-11-10): a fleet_req broadcast on the beacon port by a device on this link looking for its identity's devices; the UI answers it (LanFleetAsked).
-                            send_status_update(&status_tx_mcast, StatusUpdate::LanFleetAsked { handle_proof, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey), src_ip: src_addr.ip() }, &event_proxy_mcast);
+                            send_status_update(&status_tx_mcast, StatusUpdate::LanFleetAsked { handle_proof, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey), src: src_addr }, &event_proxy_mcast);
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1767,11 +1768,22 @@ async fn run_checker(
                 }
             };
 
-            // Join multicast group (interface 0 = default)
-            if let Err(e) = socket.join_multicast_v6(&multicast_addr, 0) {
-                crate::logf!("LAN: Failed to join IPv6 multicast group: {}", e);
-                return;
+            // The link-local group is per interface: joined on every interface that carries IPv6 (one join on interface 0 reached one interface, 2026-11-29), the default interface alone when none is listed.
+            let mut joined = 0usize;
+            for index in udp::interface_indices() {
+                match socket.join_multicast_v6(&multicast_addr, index) {
+                    Ok(()) => joined += 1,
+                    Err(e) => crate::logf!("LAN: IPv6 multicast join on interface {} refused: {}", index, e),
+                }
             }
+            if joined == 0 {
+                if let Err(e) = socket.join_multicast_v6(&multicast_addr, 0) {
+                    crate::logf!("LAN: Failed to join IPv6 multicast group: {}", e);
+                    return;
+                }
+                joined = 1;
+            }
+            crate::logf!("LAN: IPv6 multicast group joined on {} interface(s)", joined);
 
             if let Err(e) = socket.set_nonblocking(true) {
                 crate::logf!("LAN: Failed to set non-blocking: {}", e);
@@ -1805,7 +1817,7 @@ async fn run_checker(
                             crate::logf!("LAN: Discovered peer via IPv6 multicast: {}", src_addr);
                             send_status_update(&status_tx_mcast6, lan_update, &event_proxy_mcast6);
                         } else if let Ok((handle_proof, sender_pubkey)) = crate::network::fgtw::protocol::parse_fleet_req_vsf(packet) {
-                            send_status_update(&status_tx_mcast6, StatusUpdate::LanFleetAsked { handle_proof, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey), src_ip: src_addr.ip() }, &event_proxy_mcast6);
+                            send_status_update(&status_tx_mcast6, StatusUpdate::LanFleetAsked { handle_proof, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey), src: src_addr }, &event_proxy_mcast6);
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -5556,10 +5568,19 @@ async fn run_checker(
                 crate::logf!("LAN: Multicast {} bytes to {}", packet.len(), mcast_v4);
             }
 
-            // Send to IPv6 multicast (hop limit is 1 by default for link-local)
+            // Send to IPv6 multicast (hop limit is 1 by default for link-local), once per interface: a link-local group address with the interface's scope id leaves by that interface, and an unscoped send reaches the default one alone.
             if let Ok(mcast_sock) = UdpSocket::bind("[::]:0") {
-                crate::log_err!(udp::send_sync(&mcast_sock, &packet, mcast_v6), "LAN: IPv6 multicast send");
-                crate::logf!("LAN: Multicast {} bytes to {}", packet.len(), mcast_v6);
+                let indices = udp::interface_indices();
+                if indices.is_empty() {
+                    crate::log_err!(udp::send_sync(&mcast_sock, &packet, mcast_v6), "LAN: IPv6 multicast send");
+                    crate::logf!("LAN: Multicast {} bytes to {}", packet.len(), mcast_v6);
+                } else {
+                    for index in &indices {
+                        let scoped = SocketAddr::V6(std::net::SocketAddrV6::new(std::net::Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0x68c7, 0x9014), crate::MULTICAST_PORT, 0, *index));
+                        crate::log_err!(udp::send_sync(&mcast_sock, &packet, scoped), "LAN: IPv6 multicast send");
+                    }
+                    crate::logf!("LAN: Multicast {} bytes to {} on {} interface(s)", packet.len(), mcast_v6, indices.len());
+                }
             }
 
             // Also each IPv4 network's subnet broadcast (many routers block multicast): the default route's network with its real mask where the system says it, and every other interface's network as a /24, so a machine whose default is a virtual adapter or a VPN still reaches the network it shares with the device beside it (2026-11-28).
@@ -6034,7 +6055,8 @@ fn parse_lan_discovery(
     our_device_pubkey: &[u8; 32],
     via_multicast: bool,
 ) -> Option<StatusUpdate> {
-    let (handle_proof, local_ip, port, beacon_device) = udp::parse_lan_discovery(packet, src_addr)?;
+    let (handle_proof, lan_addr, beacon_device) = udp::parse_lan_discovery(packet, src_addr)?;
+    let port = lan_addr.port();
     // Our own beacon loops back to us (multicast loopback + broadcast self-delivery). Pre-fleet that was harmless — our own handle_proof was never a contact — but the self-conversation makes our handle a contact, so accepting our own beacon overwrites that contact's LAN address with OUR OWN IP and every send boomerangs back to ourselves (observed: phone retransmitting to itself for 20+ minutes). The fleet shares one handle_proof, so self is detected by the beacon's device key; the source-IP test is only the fallback for pre-ke beacons, and it misses on multi-homed devices (Android wifi + cellular CLAT have different IPs and get_local_ip sees the cellular one).
     match beacon_device {
         Some(ke) if ke == *our_device_pubkey => {
@@ -6046,7 +6068,8 @@ fn parse_lan_discovery(
             }
             return None;
         }
-        None if udp::get_local_ip() == Some(local_ip) => return None,
+        // A pre-ke beacon from one of our own interfaces (any family).
+        None if matches!(lan_addr.ip(), std::net::IpAddr::V4(v4) if udp::get_local_ip() == Some(v4)) || udp::own_interface_addrs().iter().any(|a| a.ip == lan_addr.ip()) => return None,
         _ => {}
     }
     crate::logf!(
@@ -6061,8 +6084,7 @@ fn parse_lan_discovery(
     Some(StatusUpdate::LanPeerDiscovered {
         device_pubkey: beacon_device,
         handle_proof,
-        local_ip,
-        port,
+        lan_addr,
         via_multicast,
     })
 }

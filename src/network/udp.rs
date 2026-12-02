@@ -315,17 +315,98 @@ fn get_broadcast_from_system(local_ip: &std::net::Ipv4Addr) -> Option<std::net::
     None
 }
 
-/// Parse a LAN discovery packet: (handle_proof, ip, port, device_pubkey) if valid, None otherwise. The beacon's codec is fgtw's (`fgtw::protocol::parse_beacon`, shared with ferros and every fleet client); this adds the sender's address, IPv4 or IPv4-mapped. The device key is None on beacons from builds that predate it; receivers use it to drop their OWN looped-back beacon (a fleet shares one handle_proof, so the handle alone can't tell self from sibling).
-pub fn parse_lan_discovery(
-    packet: &[u8],
-    src_addr: SocketAddr,
-) -> Option<([u8; 32], std::net::Ipv4Addr, u16, Option<[u8; 32]>)> {
+/// Parse a LAN discovery packet: (handle_proof, the beaconing device's LAN address at its frame port, device_pubkey) if valid, None otherwise. The beacon's codec is fgtw's (`fgtw::protocol::parse_beacon`, shared with ferros and every fleet client).
+/// The address keeps the source's family: an IPv4 or v4-mapped source is a V4 address, a pure IPv6 source keeps its scope id, so a link-local beacon from a machine with no IPv4 (a Windows joiner on 169.254.x alone, 2026-11-29) is answered and joined like any other.
+pub fn parse_lan_discovery(packet: &[u8], src_addr: SocketAddr) -> Option<([u8; 32], SocketAddr, Option<[u8; 32]>)> {
     let (handle_proof, port, device_pubkey) = fgtw::protocol::parse_beacon(packet)?;
-    let src_ip = match src_addr.ip() {
-        std::net::IpAddr::V4(ip) => ip,
-        std::net::IpAddr::V6(ip6) => ip6.to_ipv4_mapped()?,
+    let lan_addr = match src_addr {
+        SocketAddr::V4(v4) => SocketAddr::new(std::net::IpAddr::V4(*v4.ip()), port),
+        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(v4) => SocketAddr::new(std::net::IpAddr::V4(v4), port),
+            None => SocketAddr::V6(std::net::SocketAddrV6::new(*v6.ip(), port, 0, v6.scope_id())),
+        },
     };
-    Some((handle_proof, src_ip, port, device_pubkey))
+    Some((handle_proof, lan_addr, device_pubkey))
+}
+
+/// `addr` at another port, its family and scope kept (a v6 link-local source answers only with its scope id).
+pub fn with_port(addr: SocketAddr, port: u16) -> SocketAddr {
+    let mut a = addr;
+    a.set_port(port);
+    a
+}
+
+/// The index of every up, non-loopback interface carrying an IPv6 address: the link-local discovery group is joined and sent on each (one join on interface 0 reached one interface and the beacon never crossed the rest, 2026-11-29).
+#[cfg(unix)]
+pub fn interface_indices() -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `head` with a list we own until freeifaddrs; on failure it returns -1 and leaves nothing to free.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return out;
+    }
+    let mut cur = head;
+    while !cur.is_null() {
+        // SAFETY: `cur` walks the list getifaddrs returned, which stays valid until the freeifaddrs below.
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+        let flags = ifa.ifa_flags as libc::c_int;
+        if ifa.ifa_addr.is_null() || flags & libc::IFF_UP == 0 || flags & libc::IFF_LOOPBACK != 0 {
+            continue;
+        }
+        // SAFETY: the family says which sockaddr this is; only the v6 entries name an interface the group lives on.
+        if unsafe { (*ifa.ifa_addr).sa_family } as libc::c_int != libc::AF_INET6 {
+            continue;
+        }
+        // SAFETY: ifa_name is a NUL-terminated name owned by the list.
+        let index = unsafe { libc::if_nametoindex(ifa.ifa_name) };
+        if index != 0 && !out.contains(&index) {
+            out.push(index);
+        }
+    }
+    // SAFETY: `head` came from a successful getifaddrs and is freed exactly once.
+    unsafe { libc::freeifaddrs(head) };
+    out
+}
+
+/// [`interface_indices`] on Windows: each up, non-loopback adapter's IPv6 interface index.
+#[cfg(windows)]
+pub fn interface_indices() -> Vec<u32> {
+    use windows::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH};
+    use windows::Win32::Networking::WinSock::AF_UNSPEC;
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut out: Vec<u32> = Vec::new();
+    let mut size: u32 = 0;
+    // SAFETY: a null buffer with a zero size only asks for the size the list needs.
+    unsafe { GetAdaptersAddresses(AF_UNSPEC.0 as u32, flags, None, None, &mut size) };
+    if size == 0 {
+        return out;
+    }
+    let mut buf: Vec<u64> = vec![0; (size as usize).div_ceil(8)];
+    // SAFETY: `buf` holds at least `size` bytes, as the sizing call asked; a non-zero answer leaves nothing to read.
+    if unsafe { GetAdaptersAddresses(AF_UNSPEC.0 as u32, flags, None, Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH), &mut size) } != 0 {
+        return out;
+    }
+    let mut ad = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while !ad.is_null() {
+        // SAFETY: `ad` walks the list GetAdaptersAddresses wrote into `buf`, which outlives the walk.
+        let a = unsafe { &*ad };
+        ad = a.Next;
+        if a.OperStatus.0 != 1 || a.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
+            continue;
+        }
+        if a.Ipv6IfIndex != 0 && !out.contains(&a.Ipv6IfIndex) {
+            out.push(a.Ipv6IfIndex);
+        }
+    }
+    out
+}
+
+/// No interface list on any other platform yet: the group is joined on the default interface alone.
+#[cfg(not(any(unix, windows)))]
+pub fn interface_indices() -> Vec<u32> {
+    Vec::new()
 }
 
 /// Build the LAN discovery broadcast, stamped now (`fgtw::protocol::beacon`): the handle proof as the header's provenance, the frame port and the device key in the section; unsigned, provenance only.
@@ -358,16 +439,23 @@ mod lan_addr_tests {
         let packet = super::build_lan_discovery([7u8; 32], 4383, [9u8; 32]);
         assert!(!packet.is_empty(), "beacon build produced no bytes");
         let src: std::net::SocketAddr = "192.168.1.5:9999".parse().unwrap();
-        let parsed = super::parse_lan_discovery(&packet, src);
-        let (hp, ip, port, dev) = parsed.expect("our own beacon must parse");
+        let (hp, lan_addr, dev) = super::parse_lan_discovery(&packet, src).expect("our own beacon must parse");
         assert_eq!(hp, [7u8; 32]);
-        assert_eq!(
-            ip,
-            Ipv4Addr::new(192, 168, 1, 5),
-            "local ip comes from the observed source"
-        );
-        assert_eq!(port, 4383);
+        assert_eq!(lan_addr, "192.168.1.5:4383".parse().unwrap(), "the ip comes from the source, the port from the beacon");
         assert_eq!(dev, Some([9u8; 32]));
+        // A v4-mapped source is a v4 address; a pure v6 source keeps its scope id (2026-12-02).
+        let mapped: std::net::SocketAddr = "[::ffff:192.168.1.5]:9999".parse().unwrap();
+        let (_, lan_addr, _) = super::parse_lan_discovery(&packet, mapped).unwrap();
+        assert_eq!(lan_addr, "192.168.1.5:4383".parse().unwrap(), "a v4-mapped source is a v4 address");
+        let link_local = std::net::SocketAddr::V6(std::net::SocketAddrV6::new("fe80::1".parse().unwrap(), 9999, 0, 7));
+        let (_, lan_addr, _) = super::parse_lan_discovery(&packet, link_local).unwrap();
+        match lan_addr {
+            std::net::SocketAddr::V6(v6) => {
+                assert_eq!(v6.port(), 4383);
+                assert_eq!(v6.scope_id(), 7, "a link-local source keeps its scope id");
+            }
+            _ => panic!("a pure v6 source stays v6"),
+        }
     }
 
     #[test]

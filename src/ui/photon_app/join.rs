@@ -97,8 +97,8 @@ impl PhotonApp {
         while let Some(update) = self.status_checker.as_ref().and_then(|c| c.try_recv()) {
             let Some(hp) = self.add_join_hp.filter(|_| self.session.is_none()) else { continue };
             match update {
-                StatusUpdate::LanPeerDiscovered { device_pubkey: Some(dk), handle_proof, local_ip, port, .. } if handle_proof == hp && Some(dk) != me => {
-                    self.join_heard(dk, std::net::SocketAddr::from((local_ip, port)));
+                StatusUpdate::LanPeerDiscovered { device_pubkey: Some(dk), handle_proof, lan_addr, .. } if handle_proof == hp && Some(dk) != me => {
+                    self.join_heard(dk, lan_addr);
                     changed = true;
                 }
                 StatusUpdate::BindSelectReceived { handle_proof, joiner, sender_pubkey } if handle_proof == hp && Some(joiner) == me => {

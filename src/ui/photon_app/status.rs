@@ -3259,16 +3259,21 @@ impl PhotonApp {
                 StatusUpdate::LanPeerDiscovered {
                     device_pubkey,
                     handle_proof,
-                    local_ip,
-                    port,
+                    lan_addr,
                     via_multicast,
                 } => {
+                    // The beacon's address whole (a V6 source keeps its scope id); the v4 half alone feeds the contact's hairpin slot and the Wi-Fi Direct subnet test.
+                    let port = lan_addr.port();
+                    let local_v4 = match lan_addr.ip() {
+                        std::net::IpAddr::V4(v) => Some(v),
+                        std::net::IpAddr::V6(_) => None,
+                    };
                     // THE ANSWER THAT REPLACES THE CADENCE (Nick 2026-11-07, "no timer unless proof"): a device first heard on this network gets one beacon back, straight to it, so two devices find each other in one exchange and nobody beacons on a clock.
                     // Ours goes out at session start and after a network change; everything after that is an answer.
                     if let Some(dk) = device_pubkey {
                         if !self.lan_answered.contains(&dk) {
                             self.lan_answered.push(dk);
-                            let to = std::net::SocketAddr::from((local_ip, port));
+                            let to = lan_addr;
                             if !joiner_beacon_reply.contains(&to) {
                                 joiner_beacon_reply.push(to);
                             }
@@ -3281,7 +3286,7 @@ impl PhotonApp {
                             let now = std::time::Instant::now();
                             self.lan_heard
                                 .retain(|(_, t)| now.duration_since(*t) < LAN_HEARD_FRESH);
-                            let from = std::net::SocketAddr::from((local_ip, port));
+                            let from = lan_addr;
                             match self.lan_heard_addr.iter_mut().find(|(k, _)| *k == dk) {
                                 Some(e) => e.1 = from,
                                 None => self.lan_heard_addr.push((dk, from)),
@@ -3291,7 +3296,7 @@ impl PhotonApp {
                                 crate::network::status::admit_lan_device(dk, crate::network::status::BIND_REQ_MAX);
                             }
                             if !self.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(dk)) && !self.lan_heard.iter().any(|(k, _)| *k == dk) {
-                                let to = std::net::SocketAddr::from((local_ip, port));
+                                let to = lan_addr;
                                 if !joiner_beacon_reply.contains(&to) {
                                     joiner_beacon_reply.push(to);
                                 }
@@ -3315,7 +3320,7 @@ impl PhotonApp {
                     if self.session.is_none() && self.add_join_hp == Some(handle_proof) {
                         let me = self.device_keypair.as_ref().map(|kp| kp.public.to_bytes());
                         if let Some(dk) = device_pubkey.filter(|dk| Some(*dk) != me) {
-                            join_heard_after.push((dk, std::net::SocketAddr::from((local_ip, port))));
+                            join_heard_after.push((dk, lan_addr));
                         }
                     }
                     // WOODS ADD (docs/offgrid.md open house): a pending off-grid add whose derived proof matches this beacon — the beacon IS the registry record (hp in the provenance, device key in `ke`, address in the source). Create the contact and the normal machinery takes over: ping → pong → CLUTCH over the group.
@@ -3335,14 +3340,11 @@ impl PhotonApp {
                                     handle_proof,
                                     crate::types::DevicePubkey::from_bytes(dk),
                                 );
-                                let addr = std::net::SocketAddr::new(
-                                    std::net::IpAddr::V4(local_ip),
-                                    port,
-                                );
-                                if crate::network::traverse::gather::is_wfd_subnet(local_ip) {
+                                let addr = lan_addr;
+                                if local_v4.is_some_and(crate::network::traverse::gather::is_wfd_subnet) {
                                     contact.p2p_addr = Some(addr);
-                                } else {
-                                    contact.local_ip = Some(local_ip);
+                                } else if let Some(v4) = local_v4 {
+                                    contact.local_ip = Some(v4);
                                     contact.local_port = Some(port);
                                 }
                                 self.contacts.push(contact);
@@ -3371,7 +3373,7 @@ impl PhotonApp {
                         && Some(handle_proof) == self.our_handle_proof()
                         && device_pubkey.is_some_and(|dk| self.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(dk) && !c.locked_out && c.validated_path.is_none() && !self.sibling_awaits_list(c)))
                     {
-                        let to = std::net::SocketAddr::from((local_ip, port));
+                        let to = lan_addr;
                         if !joiner_beacon_reply.contains(&to) {
                             joiner_beacon_reply.push(to);
                         }
@@ -3382,13 +3384,16 @@ impl PhotonApp {
                             let c = &mut self.contacts[idx];
                             // A beacon repeats the address it gave last time; only a move is a change the screen (the Fleet page's addresses) has to show.
                             let before = (c.p2p_addr, c.local_ip, c.local_port);
-                            if crate::network::traverse::gather::is_wfd_subnet(local_ip) {
-                                c.p2p_addr = Some(std::net::SocketAddr::new(std::net::IpAddr::V4(local_ip), port));
-                            } else {
-                                c.local_ip = Some(local_ip);
+                            // The sibling's own address set takes the beacon's address whole (a v6 one with its scope), beside the v4 slots below.
+                            let heard_here = c.device_endpoints.iter().any(|e| e.pubkey == dk && e.addrs.iter().any(|a| a.addr == crate::types::contact::canonical_addr(lan_addr)));
+                            c.endpoint_mut(&dk).note(lan_addr, crate::types::contact::AddrSource::Beacon);
+                            if local_v4.is_some_and(crate::network::traverse::gather::is_wfd_subnet) {
+                                c.p2p_addr = Some(lan_addr);
+                            } else if let Some(v4) = local_v4 {
+                                c.local_ip = Some(v4);
                                 c.local_port = Some(port);
                             }
-                            let moved = (c.p2p_addr, c.local_ip, c.local_port) != before;
+                            let moved = (c.p2p_addr, c.local_ip, c.local_port) != before || !heard_here;
                             if !lan_ping_indices.contains(&idx) {
                                 lan_ping_indices.push(idx);
                             }
@@ -3399,17 +3404,14 @@ impl PhotonApp {
                     }
                     // Find contact by handle_proof and store their LAN IP + port. Siblings AND the self-contact are skipped — an own-hp broadcast carries only (hp, port) with no device disambiguation, so it can't say WHICH of our devices it came from; sibling addresses flow via FGTW peer rows + pong source addresses instead.
                     // A source inside the Wi-Fi Direct group subnet routes to `p2p_addr`, NOT `local_ip` — a p2p address must never masquerade as an infra-LAN address (it would hit the foreign-/24 gate and vanish, or survive teardown as a black hole).
-                    let is_p2p = crate::network::traverse::gather::is_wfd_subnet(local_ip);
+                    let is_p2p = local_v4.is_some_and(crate::network::traverse::gather::is_wfd_subnet);
                     for (idx, contact) in self.contacts.iter_mut().enumerate() {
                         if !contact.is_sibling
                             && contact.remote_count(&our_handle_hash) > 0
                             && contact.handle_proof == handle_proof
                         {
                             if is_p2p {
-                                let addr = std::net::SocketAddr::new(
-                                    std::net::IpAddr::V4(local_ip),
-                                    port,
-                                );
+                                let addr = lan_addr;
                                 if contact.p2p_addr != Some(addr) {
                                     crate::logf!(
                                         "WFD: {} on the group at {}",
@@ -3425,19 +3427,22 @@ impl PhotonApp {
                                 break;
                             }
                             // PER DEVICE (2026-11-01, Emma's desktop and phone on one LAN): the beacon names its device, and that device's own address set takes the LAN address — the contact-level slot below holds one address for the whole person, so two devices on one network overwrote each other and group links never learned either.
+                            // Whether this very address was already on the device's set: a v6 beacon moves no v4 slot, so the set's edge is what pings it.
+                            let heard_here = device_pubkey.filter(|dk| contact.knows_device(dk)).is_some_and(|dk| contact.device_endpoints.iter().any(|e| e.pubkey == dk && e.addrs.iter().any(|a| a.addr == crate::types::contact::canonical_addr(lan_addr))));
                             if let Some(dk) = device_pubkey.filter(|dk| contact.knows_device(dk)) {
-                                contact.endpoint_mut(&dk).note(std::net::SocketAddr::from((local_ip, port)), crate::types::contact::AddrSource::Beacon);
+                                contact.endpoint_mut(&dk).note(lan_addr, crate::types::contact::AddrSource::Beacon);
                             }
                             let old_local = contact.local_ip;
                             let old_port = contact.local_port;
-                            contact.local_ip = Some(local_ip);
-                            contact.local_port = Some(port);
-                            if old_local != Some(local_ip) || old_port != Some(port) {
+                            if let Some(v4) = local_v4 {
+                                contact.local_ip = Some(v4);
+                                contact.local_port = Some(port);
+                            }
+                            if (contact.local_ip, contact.local_port) != (old_local, old_port) || !heard_here {
                                 crate::logf!(
-                                    "LAN: Discovered {} at local {}:{}",
+                                    "LAN: Discovered {} at local {}",
                                     crate::fp(&contact.handle_proof),
-                                    local_ip,
-                                    port
+                                    lan_addr
                                 );
                                 // Ping immediately so we don't wait for next scheduled cycle
                                 lan_ping_indices.push(idx);
@@ -4545,13 +4550,13 @@ impl PhotonApp {
                     }
                 }
                 // DEVICES FIRST on this link (ferros, 2026-11-10): a fleet_req for OUR identity heard on the beacon port. A device our fold knows gets the chain over PT at its frame port; any other device here gets our beacon, a few bytes it could hear by listening; another identity's ask gets nothing.
-                StatusUpdate::LanFleetAsked { handle_proof, sender_pubkey, src_ip } => {
+                StatusUpdate::LanFleetAsked { handle_proof, sender_pubkey, src } => {
                     if self.our_handle_proof() == Some(handle_proof) {
                         if self.contacts.iter().any(|c| c.knows_device(&sender_pubkey.key)) {
-                            fleet_asks_after.push((handle_proof, sender_pubkey.key, std::net::SocketAddr::new(src_ip, crate::PHOTON_PORT)));
+                            fleet_asks_after.push((handle_proof, sender_pubkey.key, crate::network::udp::with_port(src, crate::PHOTON_PORT)));
                         } else if let (Some(checker), Some(hq)) = (self.status_checker.as_ref(), self.handle_query.as_ref()) {
-                            crate::logf!("LAN: a device we do not know ({}) asked for our fleet at {} — answering with our beacon", crate::fp(&sender_pubkey.key), src_ip);
-                            checker.send_lan_unicast(handle_proof, hq.port(), std::net::SocketAddr::new(src_ip, crate::MULTICAST_PORT));
+                            crate::logf!("LAN: a device we do not know ({}) asked for our fleet at {} — answering with our beacon", crate::fp(&sender_pubkey.key), src);
+                            checker.send_lan_unicast(handle_proof, hq.port(), crate::network::udp::with_port(src, crate::MULTICAST_PORT));
                         }
                     }
                 }

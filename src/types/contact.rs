@@ -576,6 +576,14 @@ pub struct DeviceEndpoint {
     pub braid: u8,
 }
 
+/// An address as the device sets keep it: a v4-mapped v6 becomes its v4, and a v6 keeps its scope id (a link-local address without it reaches nothing, 2026-12-02).
+pub fn canonical_addr(addr: SocketAddr) -> SocketAddr {
+    match addr.ip().to_canonical() {
+        std::net::IpAddr::V4(v4) => SocketAddr::new(std::net::IpAddr::V4(v4), addr.port()),
+        std::net::IpAddr::V6(_) => addr,
+    }
+}
+
 impl DeviceEndpoint {
     pub fn new(pubkey: [u8; 32]) -> Self {
         DeviceEndpoint { pubkey, addrs: Vec::new(), public_seen: 0, online: false, braid: crate::crypto::chain::BRAID_V1 }
@@ -583,7 +591,7 @@ impl DeviceEndpoint {
 
     /// The device was just known at `addr`: it moves to the front, stamped now. An address it was already known at is refreshed, never duplicated.
     pub fn note(&mut self, addr: SocketAddr, how: AddrSource) {
-        let addr = SocketAddr::new(addr.ip().to_canonical(), addr.port());
+        let addr = canonical_addr(addr);
         self.addrs.retain(|a| a.addr != addr);
         self.addrs.insert(0, SeenAddr { addr, how, heard: vsf::eagle_time_oscillations() });
         // WHY: a phone that roams gathers a new address per network it touches; without a bound the set grows for as long as the app runs.
@@ -594,7 +602,7 @@ impl DeviceEndpoint {
     /// A sibling of ours heard the device at `addr` when `heard`: kept LAST, behind everything heard or signed here, so it is probed without outranking a proven address; one already held is left as it is.
     /// Returns whether it was new.
     pub fn hint(&mut self, addr: SocketAddr, heard: i64) -> bool {
-        let addr = SocketAddr::new(addr.ip().to_canonical(), addr.port());
+        let addr = canonical_addr(addr);
         // WHY: a full table keeps what this device learned itself; a hint never takes a heard or signed address's place.
         // PROOF: `note` keeps at most DEVICE_ADDRS_MAX, cutting from the tail; a hint pushed onto a full table would grow it past that bound until the next `note` cut it again.
         if self.has(addr) || self.addrs.len() >= DEVICE_ADDRS_MAX {
