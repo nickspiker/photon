@@ -16,3 +16,5 @@ metadata:
 **Why:** Nick called it "straightforward" from the KDF view; the address coupling is the part that was not visible from the finding. Report, do not build in haste.
 
 **BUILT 2026-12-01** as the domain key's root (`storage::vault_key_root`): not kete's identity (that stays identity_seed, so v0 keys still open during the conversion) but the root input of `derive_domain_key`; cached in the capsule's `vault_seed` slot after the 141 scope uses of `session.vault_seed` moved to `identity_seed`. See [[project_vault_domain_separation]].
+
+**2026-12-02 field:** the first build used `ihi::spaghettify` (the fast chaos amplifier, 0 ms) by mistake; photon a53c4699 uses `ihi::handle_proof` (2084 ms on Leviathan, once per boot via the capsule slot); `fast_root_v1` (MIGRATION-EXPIRES 2027-03-01) tells the fast root apart in a capsule and is a prior domain key so the one vault sealed under it re-sealed (5636 values, 158 s). Lesson: ihi's memory-hard primitive is `handle_proof(&Hash)`; `spaghettify` is NOT it.

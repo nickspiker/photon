@@ -147,15 +147,16 @@ pub fn key_root_for(identity_seed: &[u8; 32], capsule_vault_seed: &[u8; 32]) -> 
 }
 
 /// THE DOMAIN-KEY CONVERSION, off the UI thread, once per domain key: every value still under the v0 key is re-sealed under the domain key in place (kete `convert_to_domain_keys`), and the device scope remembers the key it was done for, so a later launch skips the walk. A vault of attachments takes a while, so it runs behind the attest, never in it.
+/// Called from the UI thread at the edge the rows have loaded (resume and attest alike): every vault call here is inside the thread, so the caller never waits on the librarian, and the pass never competes with the first Ready screen (2026-12-02: started at the vault open it held the rows a minute behind its commits).
 pub fn spawn_domain_key_conversion(vault: std::sync::Arc<FlatStorage>) {
     let Some(dk) = vault.domain_key() else {
         return;
     };
-    let mark = blake3::hash(&dk);
-    if vault.read_device("vault/domain_keys").ok().flatten().is_some_and(|m| m.as_slice() == mark.as_bytes()) {
-        return;
-    }
     let spawned = std::thread::Builder::new().name("vault-rekey".into()).spawn(move || {
+        let mark = blake3::hash(&dk);
+        if vault.read_device("vault/domain_keys").ok().flatten().is_some_and(|m| m.as_slice() == mark.as_bytes()) {
+            return;
+        }
         let t = std::time::Instant::now();
         match vault.convert_to_domain_keys() {
             Ok(done) => {

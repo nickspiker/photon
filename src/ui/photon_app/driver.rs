@@ -5094,6 +5094,8 @@ impl PhotonApp {
                     Ok(opened) => {
                         // The vault worker opened the vault and read the contacts, the siblings and each conversation's summary (its durable state and newest visible row) off this thread; the rows themselves load after Ready.
                         let super::rows_load::ResumeOpened { storage: s, contacts: loaded_contacts, siblings: loaded_siblings, conversations: loaded_convs, group_heads, ms_open, ms_contacts, ms_summaries } = opened;
+                        // The rows are in hand: the values still under an older key re-seal under the domain key from here, never ahead of the first Ready screen (2026-12-02).
+                        crate::storage::spawn_domain_key_conversion(s.clone());
                         // Preserve any IN-FLIGHT ceremony round across this reload. CLUTCH keypairs/slots are ephemeral scratch, so a wholesale reload from disk wipes a live round — and a warm resume (Android foregrounds constantly) then trips the keygen sweep into minting a DIVERGENT round the peer never agreed to. That is exactly what stranded the relay ceremony: the slow relay round-trip outlived the keys, the peer's KEM came back addressed to keys we'd already discarded, and it was dropped as "old keys". Re-key must be deliberate on real failure — never a side effect of a lifecycle event. Snapshot rounds that are still FRESH by eagle time (a genuinely stale one is let go, to be re-keyed cleanly) and restore them after the reload.
                         let now = vsf::eagle_time_oscillations();
                         let inflight: crate::linear_map::LinearMap<[u8; 32], _> = self

@@ -219,7 +219,11 @@ impl PhotonApp {
                             crate::storage::session_key_root(session),
                             device_secret,
                         ) {
-                            Ok(s) => self.storage = Some(s),
+                            Ok(s) => {
+                                // The rows are in hand: the values still under an older key re-seal under the domain key from here, never in the attest.
+                                crate::storage::spawn_domain_key_conversion(s.clone());
+                                self.storage = Some(s);
+                            }
                             Err(e) => {
                                 crate::logf!("STORAGE: init failed: {}", e);
                                 // Hard vault-open failure → surface the red banner (overrides any `false` from `data.vault_degraded` set just above — a local open failure is worse).

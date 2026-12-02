@@ -832,8 +832,6 @@ impl HandleQuery {
                             }
                         };
                         let vault_degraded = storage.degraded();
-                        // The values still under the v0 key re-seal under the domain key behind the attest, not in it.
-                        crate::storage::spawn_domain_key_conversion(storage.clone());
 
                         // Load contacts from disk
                         set_attest_stage(attest_stage::LOADING);
