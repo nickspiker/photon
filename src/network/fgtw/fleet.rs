@@ -465,6 +465,10 @@ pub(crate) struct OfflineTransport;
 
 impl FgtwTransport for OfflineTransport {
     fn post(&self, body: Vec<u8>) -> Result<FgtwResponse, String> {
+        // The flag may have gone up since the caller chose this transport (the connectivity check's first answer lands during the first seed ops of a launch): then this is an ordinary post.
+        if seed_up() {
+            return PhotonTransport.post(body);
+        }
         if let Some(t) = SEED_RECHECK_FAILED_AT.lock().ok().and_then(|g| *g) {
             if t.elapsed() < RECHECK_SPACING {
                 return Err("fgtw.org is not reachable (peers only)".to_string());

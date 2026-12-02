@@ -41,6 +41,12 @@ pub fn open_session_vault(
     if let Some(prior) = prior_salt {
         vault.set_prior_domain_key(kete::derive_domain_key(APP.id, &key_root, &prior))?;
     }
+    // The fast root of the 2026-12-01 build, with either salt: whatever a vault sealed under it re-seals under the true root (fast_root_v1 says until when).
+    let fast = fast_root_v1(&identity_seed);
+    vault.set_prior_domain_key(kete::derive_domain_key(APP.id, &fast, &salt))?;
+    if let Some(prior) = prior_salt {
+        vault.set_prior_domain_key(kete::derive_domain_key(APP.id, &fast, &prior))?;
+    }
     // Blob addressing keys off the IDENTITY seed.
     blob_init_names(&identity_seed);
     Ok(vault)
@@ -101,7 +107,7 @@ fn vault_salt(vault: &FlatStorage) -> Result<([u8; 32], Option<[u8; 32]>), Stora
     Ok((salt, None))
 }
 
-/// The identity's VAULT KEY ROOT (the audit's CSTV-02, built 2026-12-01): the memory-hard stretch (ihi::spaghettify, the handle proof's own primitive, about a second) of a derivation of the identity seed, so the vault's keys cannot be reached from a guessed handle at the speed of a hash.
+/// The identity's VAULT KEY ROOT (the audit's CSTV-02, built 2026-12-01): the memory-hard stretch (ihi::handle_proof, the handle proof's own primitive, about a second) of a derivation of the identity seed, so the vault's keys cannot be reached from a guessed handle at the speed of a hash.
 /// Computed once per process (the cache below) and carried in the session capsule's `vault_seed` slot, so a resume skips the stretch; the public handle proof is the same primitive over a DIFFERENT input, so neither gives the other away.
 pub fn vault_key_root(identity_seed: &[u8; 32]) -> [u8; 32] {
     static ROOT: std::sync::Mutex<Option<([u8; 32], [u8; 32])>> = std::sync::Mutex::new(None);
@@ -111,12 +117,19 @@ pub fn vault_key_root(identity_seed: &[u8; 32]) -> [u8; 32] {
         }
     }
     let t = std::time::Instant::now();
-    let root = ihi::spaghettify(&blake3::derive_key("photon vault key root v1", identity_seed));
+    // ihi::handle_proof is the memory-hard stretch (a 24 MB scratch, about a second); ihi::spaghettify, which the first build here used by mistake, is the fast chaos amplifier under it and took 0 ms (2026-12-02).
+    let root = *ihi::handle_proof(&blake3::Hash::from(blake3::derive_key("photon vault key root v2", identity_seed))).as_bytes();
     crate::logf!("STORAGE: the vault key root took {} ms", t.elapsed().as_millis());
     if let Ok(mut g) = ROOT.lock() {
         *g = Some((*identity_seed, root));
     }
     root
+}
+
+/// The root the build of 2026-12-01 derived, the fast hash by mistake: told apart in a capsule and used as a prior domain key so the one desktop that converted under it re-seals under the true root.
+/// FAST ROOT, MIGRATION-EXPIRES: 2027-03-01: no build after 2026-12-02 writes this root anywhere; from the date the capsule check and the prior go.
+fn fast_root_v1(identity_seed: &[u8; 32]) -> [u8; 32] {
+    ihi::spaghettify(&blake3::derive_key("photon vault key root v1", identity_seed))
 }
 
 /// The key root a session carries, or computes when its capsule is from before the root was kept there.
@@ -127,7 +140,7 @@ pub fn session_key_root(s: &tohu::SessionIdentity) -> [u8; 32] {
 
 /// [`session_key_root`] over the two slots.
 pub fn key_root_for(identity_seed: &[u8; 32], capsule_vault_seed: &[u8; 32]) -> [u8; 32] {
-    if capsule_vault_seed != identity_seed {
+    if capsule_vault_seed != identity_seed && *capsule_vault_seed != fast_root_v1(identity_seed) {
         return *capsule_vault_seed;
     }
     vault_key_root(identity_seed)
