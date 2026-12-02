@@ -43,6 +43,15 @@ fn space_under(doc: &[u8], kk: &fgtw::space::KindKey) -> Result<fgtw::space::Spa
     Ok(space)
 }
 
+/// A space document of either version under the current kind key, and whether it was converted: version 1 is re-keyed, version 0 is converted (fgtw::space::convert_v0, 2026-12-01: the person key alone, with its original stamp and writer, nothing else from the old document).
+/// The converted copy is a change to write and to push, since the old document is read by no device on this build.
+fn space_from_doc(doc: &[u8], kk: &fgtw::space::KindKey) -> Result<(fgtw::space::Space, bool), String> {
+    match fgtw::space::version_of(doc) {
+        Some(0) => fgtw::space::convert_v0(doc, kk).map(|s| (s, true)),
+        _ => space_under(doc, kk).map(|s| (s, false)),
+    }
+}
+
 /// The vault entry holding the fleet's space document as this device last merged it, so the person key (with its mint stamp) is at hand offline and `held` is never a guess.
 fn space_addr(identity_seed: &[u8; 32]) -> [u8; 32] {
     crate::storage::vault_key("space", identity_seed)
@@ -109,12 +118,14 @@ pub fn merge_space(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof
     let remote = space_under(&doc, &kk)?;
     // The held copy re-keyed under the current fleet key counts as a change: it is written back so the kinds on disk match the key.
     let (mut space, rekeyed) = match vault.read_addr(&space_addr(identity_seed)).map_err(|e| format!("space read: {e}"))? {
-        Some(d) => match fgtw::space::Space::from_doc(&d) {
-            Ok(mut s) => {
-                let moved = s.rekey(&kk);
-                (s, moved)
+        Some(d) => match space_from_doc(&d, &kk) {
+            Ok((s, converted)) => {
+                if converted {
+                    crate::log("ALIAS: the held space converted from version 0 — the person key carried, nothing else");
+                }
+                (s, converted)
             }
-            // A held copy from before version 1 is replaced by what the sibling sent.
+            // A held copy that reads under neither version is replaced by what the sibling sent.
             Err(_) => (fgtw::space::Space::new(), true),
         },
         None => (fgtw::space::Space::new(), false),
@@ -155,10 +166,18 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
     // The current key first, then every key a rotation left here, newest first.
     let keys: Vec<&[u8; 32]> = std::iter::once(fleet_key).chain(priors.iter().rev()).collect();
     let kk = fgtw::space::kind_key(fleet_key);
-    // A held copy from before version 1 (kinds as numbers) does not read and is not carried: the space starts afresh here, and the person key it held comes back from a sibling's push or fgtw.org's copy, or is minted anew (fgtw ef55ea0, owner 2026-12-01: no compatibility).
+    // A held copy from before version 1 (kinds as numbers) is converted once (space_from_doc): the person key carried with its stamp, nothing else; a copy that reads under neither version starts the space afresh (fgtw ef55ea0 + 485b90e, owner 2026-12-01).
+    // Whether a copy was converted here or at fgtw.org: the version 1 document then goes to fgtw.org whatever else changed, since the old one is read by no device on this build.
+    let mut converted_here = false;
     let mut space = match vault.read_addr(&space_addr(identity_seed)).map_err(|e| format!("space read: {e}"))? {
-        Some(doc) => match space_under(&doc, &kk) {
-            Ok(s) => s,
+        Some(doc) => match space_from_doc(&doc, &kk) {
+            Ok((s, converted)) => {
+                if converted {
+                    crate::log("ALIAS: the held space converted from version 0 — the person key carried, nothing else");
+                    converted_here = true;
+                }
+                s
+            }
             Err(e) => {
                 crate::logf!("ALIAS: the held space (version {}) does not read under version 1 — starting it afresh ({})", fgtw::space::version_of(&doc).unwrap_or(0), e);
                 fgtw::space::Space::new()
@@ -179,13 +198,18 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
     let heard = match &pulled {
         Ok(Some(sealed)) => {
             let doc = keys.iter().find_map(|k| fgtw::space::open(sealed, handle_proof, k).ok()).ok_or("fgtw.org's space opens under no fleet key this device holds")?;
-            match space_under(&doc, &kk) {
-                Ok(remote) => {
-                    remote_current = matches!(fgtw::person::find(&remote, handle_proof, fleet_key), fgtw::person::Found::Key { .. });
+            match space_from_doc(&doc, &kk) {
+                Ok((remote, converted)) => {
+                    if converted {
+                        crate::log("ALIAS: fgtw.org's space converted from version 0 — the person key carried; the version 1 document is pushed back");
+                        converted_here = true;
+                    }
+                    // A converted copy counts as not current at fgtw.org whatever key seals it: fgtw.org still holds the old document until the push below.
+                    remote_current = !converted && matches!(fgtw::person::find(&remote, handle_proof, fleet_key), fgtw::person::Found::Key { .. });
                     remote_self = Some(self_of(&remote, &kk));
                     space.merge(remote);
                 }
-                // fgtw.org still holds a copy from before version 1: read as none, so the settle goes on and replaces it with a version 1 document.
+                // fgtw.org holds a copy that reads under neither version: read as none, so the settle goes on and replaces it with a version 1 document.
                 Err(e) => {
                     crate::logf!("ALIAS: fgtw.org's space (version {}) does not read under version 1 — as if it held none ({})", fgtw::space::version_of(&doc).unwrap_or(0), e);
                     remote_self = Some([None, None]);
@@ -231,7 +255,7 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
             crate::log("ALIAS: no person key in the fleet's space; minted one here");
         }
         // Sent when the space changed, whenever fgtw.org's copy does not yet hold the person key under the current key (a push that failed after an earlier re-seal here is sent again), and whenever its SELF is not ours.
-        if s.changed || !remote_current || self_behind {
+        if s.changed || !remote_current || self_behind || converted_here {
             let sealed = fgtw::space::seal(&space.to_doc(now)?, handle_proof, fleet_key)?;
             match with_seed!(|t| fgtw::client::push_space(t, handle_proof, signer, &sealed)) {
                 Ok(()) => remote_current = true,
