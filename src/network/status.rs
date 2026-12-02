@@ -1359,6 +1359,22 @@ type OptionalEventProxy = Option<()>;
 /// Send a status update and wake the UI thread if a wake sender is available Sentinel `sender_addr` for a CLUTCH StatusUpdate that arrived via the FGTW relay, not a direct socket. The app checks for it to skip address-learning (a relayed message carries no reachable peer address) and to mark the contact reached_via_relay (lime-yellow presence). Unspecified v4:0 — never a real peer address.
 pub const RELAY_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
 
+/// Post the PT answers the manager owes thru the relay (`PTManager::take_relay_owed`): one relay POST each, off the receive loop, with the manager's own keypair, so a one-directional path never livelocks a transfer (the sender hears its SPEC ACK, DATA ACK or COMPLETE thru its pipe when the path back is dead).
+fn post_relay_owed(pt: &Arc<Mutex<PTManager>>) {
+    let (owed, kp) = {
+        let mut m = pt.lock().unwrap();
+        (m.take_relay_owed(), m.keypair().clone())
+    };
+    for (dev, bytes) in owed {
+        let kp = kp.clone();
+        tokio::spawn(async move {
+            if let Err(e) = crate::network::fgtw::relay::send_via_relay(&kp, &dev, &bytes).await {
+                crate::logf!("PT: the relay copy of an answer to {} failed: {}", hex::encode(&dev[..4]), e);
+            }
+        });
+    }
+}
+
 /// Send a REPLY (pong, chat ACK, CLUTCH proof ACK) back to whoever sent us the message we're answering.
 /// If it arrived directly (`dst` is a real address) this is a plain UDP send. If it arrived over the relay pipe (`dst == RELAY_ADDR`), UDP would black-hole to 0.0.0.0:0 — so instead we relay the reply back to the sender's device key over their pipe. `reply_to_device` is the device key extracted from the inbound message (its signer). This is what makes the relay BIDIRECTIONAL: a pong/ACK returns the same way the message came, so presence flips online on both ends and chat ACKs clear the sender's retransmit.
 async fn relay_reply(
@@ -2117,6 +2133,8 @@ async fn run_checker(
                             if let Some(ack) = ack_bytes {
                                 udp::send(&socket_recv, &ack, src_addr).await;
                             }
+                            // The relay copies the manager owes (a duplicate chunk's ACK, a lost COMPLETE answered again): posted off this loop.
+                            post_relay_owed(&pt_recv);
                             if let Some(complete) = complete_bytes {
                                 udp::send(&socket_recv, &complete, src_addr).await;
                                 if let Some(data) = received_data {
@@ -5964,8 +5982,8 @@ async fn handle_pt_vsf_packet(
                     let spec_ack = {
                         let mut pt_mgr = pt.lock().unwrap();
                         if pt_mgr.spec_known(src_addr, &spec, sender_pubkey) {
-                            // Already ours (another path's copy, or a repeat after a lost ACK): answer it, keep the one transfer, say nothing more.
-                            pt_mgr.spec_ack_bytes(&spec)
+                            // Already ours (another path's copy, or a repeat after a lost ACK): answer it by the path and once by the relay, keep the one transfer, say nothing more.
+                            pt_mgr.spec_ack_repeat(&spec, sender_pubkey.filter(|_| signed))
                         } else {
                             crate::logf!(
                                 "PT: SPEC accepted from {} - {} packets, {} bytes",
@@ -5977,6 +5995,7 @@ async fn handle_pt_vsf_packet(
                         }
                     };
                     udp::send(socket, &spec_ack, src_addr).await;
+                    post_relay_owed(pt);
                     return Some(true);
                 }
             }

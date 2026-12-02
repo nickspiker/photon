@@ -99,6 +99,9 @@ pub struct PTManager {
     /// Inbound transfers already answered with a COMPLETE, oldest first, capped at `SPEC_SENDERS_CAP`: a COMPLETE is one unacknowledged datagram, so the sender's probe (its final chunk again) is answered from here when it was lost.
     /// An entry leaves when its sender opens a new transfer on the same letter (the sender has retired the old one by then), or off the cap.
     answered: Vec<Answered>,
+    /// THE RELAY LEG OF THE RECEIVER'S ANSWERS (ticket of 2026-08-31, built 2026-12-02): answers owed to a sender thru the relay as well as the path, each as (its device, the signed bytes), taken by the receive loop and posted off it.
+    /// Only a SECOND attempt earns the leg, so a healthy path costs no relay post: a repeated SPEC (its ACK was lost), a duplicate DATA chunk (our ACKs are lost), a chunk of an answered stream (its COMPLETE was lost). One UDP in one direction and a dead reverse path livelocked a transfer for 30 s otherwise.
+    relay_owed: Vec<([u8; 32], Vec<u8>)>,
     /// THE PATH PACES: one shared send window per path carrying large transfers ([`PathPace`]), opened at the path's first DATA and closed when it goes idle, so its base RTT is measured afresh after every quiet spell and a pace lives only as long as its path is busy.
     paces: Vec<(SocketAddr, PathPace)>,
 }
@@ -172,6 +175,7 @@ impl PTManager {
             spec_senders: Vec::new(),
             dead_addrs: Vec::new(),
             answered: Vec::new(),
+            relay_owed: Vec::new(),
             paces: Vec::new(),
             newly_dead: Vec::new(),
         }
@@ -624,7 +628,10 @@ impl PTManager {
             if transfer.spec_acked {
                 return packets;
             }
-            if !same_addr(transfer.peer_addr, peer_addr) {
+            // An ACK off the relay (the receiver's path back to us is dead) proves the SPEC landed but names no path: the transfer keeps the address it sends on, never the sentinel (DATA to 0.0.0.0:0 goes nowhere).
+            if peer_addr == crate::network::status::RELAY_ADDR {
+                crate::logf!("PT: SPEC ACK for stream '{}' came by the relay — the path to {} carries the DATA, its reverse does not", stream_id as char, transfer.peer_addr);
+            } else if !same_addr(transfer.peer_addr, peer_addr) {
                 crate::logf!("PT: SPEC ACK arrived on alternate path {} (was {}) for stream '{}' - locking onto it", peer_addr, transfer.peer_addr, stream_id as char);
                 transfer.peer_addr = peer_addr;
             }
@@ -741,6 +748,17 @@ impl PTManager {
             // The live address is where completion is looked up and answered (`check_inbound_complete`, `take_inbound_data`).
             transfer.peer_addr = peer_addr;
             if let Some(ack) = transfer.handle_data(&data) {
+                // A duplicate chunk is the sender retransmitting what we acknowledged: our ACKs are not reaching it over the path, so this one goes by the relay too (once per duplicate, never per chunk).
+                let relay_copy = if transfer.duplicates > transfer.dups_relayed {
+                    transfer.dups_relayed = transfer.duplicates;
+                    Some((transfer.sender, ack.to_vsf_bytes(&self.keypair)))
+                } else {
+                    None
+                };
+                if let Some((sender, bytes)) = relay_copy {
+                    self.owe_relay(sender, bytes);
+                }
+                let transfer = &mut self.inbound[idx.unwrap()];
                 let (recv, total) = transfer.progress();
                 // Log at milestones: every 50 packets (but not 0) or completion
                 if recv == total || (recv > 0 && recv % 50 == 0) {
@@ -764,16 +782,22 @@ impl PTManager {
             a.stream_id == data.stream_id
                 && (a.paths.iter().any(|p| same_addr(*p, peer_addr)) || (speaker.is_some() && a.sender == speaker))
         })?;
+        let bytes = a.complete.to_vsf_bytes(&self.keypair);
+        // The COMPLETE was lost on the path: the first re-answer goes by the relay as well.
+        let relay_copy = (!a.reanswered).then_some((a.sender, bytes.clone()));
         if !a.reanswered {
             a.reanswered = true;
             crate::logf!(
-                "PT: a chunk of answered stream '{}' from {} — its COMPLETE was lost, answering again (hash {})",
+                "PT: a chunk of answered stream '{}' from {} — its COMPLETE was lost, answering again by the path and the relay (hash {})",
                 data.stream_id as char,
                 peer_addr,
                 hex::encode(&a.complete.final_hash[..4])
             );
         }
-        Some(a.complete.to_vsf_bytes(&self.keypair))
+        if let Some((sender, copy)) = relay_copy {
+            self.owe_relay(sender, copy);
+        }
+        Some(bytes)
     }
 
     /// Handle received ACK Routes by (peer_addr, stream_id) to support concurrent transfers
@@ -812,7 +836,8 @@ impl PTManager {
             }
         });
         if let Some(transfer) = idx.map(|i| &mut self.outbound[i]) {
-            if !same_addr(transfer.peer_addr, peer_addr) {
+            // An ACK off the relay names no path (see handle_spec_ack): the transfer keeps its address.
+            if peer_addr != crate::network::status::RELAY_ADDR && !same_addr(transfer.peer_addr, peer_addr) {
                 crate::logf!(
                     "PT: ACK for stream '{}' arrived from {} (transfer aimed at {}) — locking onto the answering path",
                     ack.stream_id as char,
@@ -908,11 +933,18 @@ impl PTManager {
     /// Handle received COMPLETE
     pub fn handle_complete(&mut self, peer_addr: SocketAddr, complete: PTComplete) {
         // Find transfer by peer and final_hash; one already settled ignores a repeat (a probe and a straggler can each draw the same COMPLETE).
-        if let Some(transfer) = self.outbound.iter_mut().find(|t| {
-            same_addr(t.peer_addr, peer_addr)
-                && t.send_buffer.data_hash() == complete.final_hash
-                && !matches!(t.state, TransferState::Complete | TransferState::Failed)
-        }) {
+        // A COMPLETE off the relay names no path: it settles the one live transfer with that hash, and none when two (the same bytes to two devices) could be meant.
+        let live = |t: &OutboundTransfer| t.send_buffer.data_hash() == complete.final_hash && !matches!(t.state, TransferState::Complete | TransferState::Failed);
+        let idx = if peer_addr == crate::network::status::RELAY_ADDR {
+            let mut candidates = self.outbound.iter().enumerate().filter(|(_, t)| live(t));
+            match (candidates.next(), candidates.next()) {
+                (Some((i, _)), None) => Some(i),
+                _ => None,
+            }
+        } else {
+            self.outbound.iter().position(|t| same_addr(t.peer_addr, peer_addr) && live(t))
+        };
+        if let Some(transfer) = idx.map(|i| &mut self.outbound[i]) {
             let (packets, bytes, retransmits, duration_ms, rtt_ms, packet_size) =
                 transfer.stats();
             transfer.handle_complete(&complete);
@@ -972,6 +1004,25 @@ impl PTManager {
             return Some(bytes);
         }
         None
+    }
+
+    /// Owe `bytes` to `device` thru the relay as well (see `relay_owed`); a sender that signed nothing has no relay address and gets the path alone.
+    fn owe_relay(&mut self, device: Option<[u8; 32]>, bytes: Vec<u8>) {
+        if let Some(dev) = device {
+            self.relay_owed.push((dev, bytes));
+        }
+    }
+
+    /// The relay copies owed since the last take, for the receive loop to post (one HTTPS POST each, never per chunk: see `relay_owed`).
+    pub fn take_relay_owed(&mut self) -> Vec<([u8; 32], Vec<u8>)> {
+        std::mem::take(&mut self.relay_owed)
+    }
+
+    /// A repeated SPEC is the sender's first ACK lost: its ACK goes by the path again and once by the relay.
+    pub fn spec_ack_repeat(&mut self, spec: &PTSpec, sender: Option<[u8; 32]>) -> Vec<u8> {
+        let bytes = self.spec_ack_bytes(spec);
+        self.owe_relay(sender, bytes.clone());
+        bytes
     }
 
     /// Remember an answered transfer for the sender's probe (see `answered`), replacing any earlier answer for the same letter and bytes.
@@ -1515,6 +1566,24 @@ mod tests {
             "transfer locked onto the path that actually answered"
         );
         assert!(sender.outbound[0].spec_acked);
+    }
+
+    /// The relay leg (2026-12-02): a SPEC ACK that arrives thru the relay starts the DATA phase but never moves the transfer onto the sentinel, DATA keeps leaving by the path; a COMPLETE thru the relay settles the one live transfer with its hash.
+    #[test]
+    fn relay_sourced_acks_never_lock_onto_the_sentinel() {
+        let relay = crate::network::status::RELAY_ADDR;
+        let mut sender = PTManager::new(test_keypair());
+        let aimed: SocketAddr = "192.168.1.161:4383".parse().unwrap();
+        let spec_bytes = sender.send(aimed, vec![0xAB; 5000]);
+        let spec_fields = parse_vsf_section_fields(&spec_bytes);
+        let spec = PTSpec::from_vsf_fields(&spec_fields).unwrap();
+        let packets = sender.handle_spec_ack(relay, spec.stream_id, spec.data_hash);
+        assert!(!packets.is_empty(), "the relayed ACK must start the DATA phase");
+        assert!(same_addr(sender.outbound[0].peer_addr, aimed), "the transfer keeps the path it sends on");
+        assert!(sender.outbound[0].spec_acked);
+        let complete = PTComplete { final_hash: spec.data_hash, success: true };
+        sender.handle_complete(relay, complete);
+        assert_eq!(sender.outbound[0].state, TransferState::Complete, "a COMPLETE thru the relay settles the transfer by its hash");
     }
 
     #[test]

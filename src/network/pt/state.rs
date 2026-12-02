@@ -371,6 +371,8 @@ pub struct InboundTransfer {
     pub state: TransferState,
     pub receive_buffer: ReceiveBuffer,
     pub duplicates: u32, // Count of duplicate packets received
+    /// How many duplicates had arrived when a DATA ACK last went out thru the relay as well: a duplicate is the sender retransmitting, which is our ACKs not reaching it over the path (the relay leg, 2026-12-02).
+    pub dups_relayed: u32,
     pub last_activity: Instant,
     pub created_at: Instant,
     /// The device that signed the SPEC, when it was signed. Stream letters are each sender's own a..z, so two devices of one friend hold the same letter at once; this, not the letter, says whose transfer it is.
@@ -393,6 +395,7 @@ impl InboundTransfer {
                 spec.data_hash,
             ),
             duplicates: 0,
+            dups_relayed: 0,
             last_activity: Instant::now(),
             created_at: Instant::now(),
             sender: None,
