@@ -5,7 +5,7 @@
 Entry shape: what's wrong / where the evidence is (date, device, file) / the next concrete move. Long forensic prose belongs in the fixing commit or in `docs/`, not here.
 Conventions live in [AGENT.md](AGENT.md) (+ `../fluor/AGENT.md`); build via `./scripts/dev.sh`, never bare cargo.
 
-Last full sweep: 2026-10-06 (every entry re-verified against the code and `git log`; the closed ones are listed in that sweep's commit message). Partial sweep 2026-11-26: NOW, WAITING, BEAMS, retention and transport re-checked.
+Last full sweep: 2026-10-06 (every entry re-verified against the code and `git log`; the closed ones are listed in that sweep's commit message). Partial sweep 2026-11-26: NOW, WAITING, BEAMS, retention and transport re-checked. Partial sweep 2026-12-02: NOW, WAITING, transport and the shelf re-checked after the v162 round (identity space version 1, vault domain keys, chip-held salt).
 
 ---
 
@@ -17,8 +17,10 @@ Last full sweep: 2026-10-06 (every entry re-verified against the code and `git l
 
 ## WAITING ON A FIELD ROUND (nothing to build first)
 
+- **Jeff's photon never acknowledged (2026-11-30, memory project_jeff_undelivered_relay_only)**: his phone re-keyed (7e43f101 → e365c7e0), the live device answers every ping thru the relay and applies none of our rows while its era tag agrees; our side's rotation and history loops are fixed (6643ea19). NEEDS HIS LOG: if the live device lacks the friendship's chain keys, the answer is a re-clutch, and the ghost old device should leave his Fleet page.
+
 - **Android stays lit in the background** (convicted 2026-10-13 on Brittany's phone; fix BUILT the same day, docs/background-tick.md "The app outlives the screen": the service owns the app, a null-intent restart recomputes the fingerprint and dirs, a watchdog restarts a dead protocol beat): VERIFY a phone left in the background for a day keeps pinging (its log shows protocol lines, not only `PhotonFCM: Doorbell wake`).
-- **Ghost sibling 1be949c1, refused by friends**: it is locked in the owner's chain now (seen 2026-11-22, project_add_device_lan_path memory), so the friend side no longer waits on a departure; the locked-set report reaches friends in pong tails (b0f440af, 1660a82f; one report from a trusted fold member). VERIFY in a friend's log (Brittany's phone relayed to it 4,498 times on 2026-09-12): `FRIEND-REFUSE: … device 1be949c1 refused` and no more relays to it.
+- **Ghost sibling 1be949c1, refused by friends**: it is locked in the owner's chain now (seen 2026-11-22, project_add_device_lan_path memory), so the friend side no longer waits on a departure; the locked-set report reaches friends in pong tails (b0f440af, 1660a82f; one report from a trusted fold member). VERIFY in a friend's log (Brittany's phone relayed to it 4,498 times on 2026-09-12): `FRIEND-REFUSE: … device 1be949c1 refused` and no more relays to it. 2026-12-02: a locked member is no longer listed on the owner's Fleet page (06c7fb00); the chain keeps it a member by doctrine and the Security page reinstates it.
 
 - **Bridge Phase 1 + 2 field verify — CORE VERIFIED 2026-08-30**, long commands run 09-03 (3d3aec26) and Stop/exit faults fixed 09-20 (e34ab683, re-test on ≥ v101). Residue to exercise: three-press escape (c5f34e12), locus strip across a `cd`, and the known cosmetic gap — a re-served delta frame doesn't refresh host/cwd (messaging.rs:841).
 - **Consent gate live test**: Jeff's 2026-10-01 add FAILED it (offer left 35 ms after a one-way add, knock dropped) → fixed 7903e62b + 7809e0ed in v111. Re-run on ≥ v111, both directions: add one-way → the other end sees *nothing*; add back → the knock completes the ceremony. Friend-fleet only.
