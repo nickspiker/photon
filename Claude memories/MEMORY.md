@@ -95,7 +95,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [ferros media latency](project_ferros_media_latency.md) — OWNER DIRECTION 2026-11-24: waves+beams on ferros, near-zero latency, no fallbacks, design up front with ferros, benchmark + iterate
 - [ferros capsule deploy HOLD](project_ferros_capsule_deploy_hold.md) — Pro clear, 8a not (pre-374cb1ba); owner shipped v159 with the capsule anyway 2026-11-28; delete once the 8a is reflashed
 - [vault domain separation](project_vault_domain_separation.md) — STAGE 1 BUILT 2026-12-01 (kete domain key + atomic in-place conversion, CSTV-02 root in the capsule slot, device-scope salt); grants, shared user domain, chip salts, ferros minting OPEN; field test pending
-- [vault salt](project_vault_salt.md) — 2026-11-24 decision; the no-chip branch BUILT 2026-12-01 (device-scope salt in the domain key); chip forms per platform OPEN (Windows PCP key, macOS SE, Android StrongBox)
+- [vault salt](project_vault_salt.md) — BUILT 2026-12-02 on Linux (TPM NV index) and Windows (PCP key, TBS blocks NV), wired into Photon with the one-time re-seal + shred destroys it; macOS SE and Android StrongBox OPEN; field test pending
 - [Attach manifest stall](project_attach_manifest_stall.md) — 2026-11-03 FIXED: manifest-then-silence from a sibling still receiving the blob held a fetch forever; pongs now end a stalled stream and re-ask
 - [Group pigeon stuck fetch](project_group_pigeon_stuck_fetch.md) — FIXED · [Self atom on demand](project_self_atom_on_demand.md) — FIXED
 - [Wave replay + beam video](project_wave_replay.md) — BUILT unverified · [Beam settings + g2t](project_beam_settings.md) — BUILT, field test pending

@@ -453,12 +453,41 @@ pub fn seed_up() -> bool {
     SEED_UP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A transport for a seed known to be down: every post fails at once, so the held-first operations (fanout_grow_held, fanout_mint_held) take their held rung without the connect timeout.
+/// How long after a seed op found fgtw.org down the offline transport fails at once instead of trying again.
+const RECHECK_SPACING: std::time::Duration = std::time::Duration::from_secs(1 << 5);
+
+/// When a seed op last found fgtw.org down while the flag said so (None: never, or the flag has since gone up).
+static SEED_RECHECK_FAILED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The transport while the flag says the seed is down. The flag is the connectivity worker's one GET /status at launch, re-run only on a network edge, and a device whose first probe ran before its network was up read "peers only" for good (Jeff's fresh Windows install, 2026-12-02).
+/// So the first post inside each RECHECK_SPACING tries fgtw.org for real: an answer raises the flag and wakes the worker, so the UI's online flag follows; a failure makes every later post inside the spacing fail at once, which is what the held-first operations (fanout_grow_held, fanout_mint_held) need from a seed that is truly down.
 pub(crate) struct OfflineTransport;
 
 impl FgtwTransport for OfflineTransport {
-    fn post(&self, _body: Vec<u8>) -> Result<FgtwResponse, String> {
-        Err("fgtw.org is not reachable (peers only)".to_string())
+    fn post(&self, body: Vec<u8>) -> Result<FgtwResponse, String> {
+        if let Some(t) = SEED_RECHECK_FAILED_AT.lock().ok().and_then(|g| *g) {
+            if t.elapsed() < RECHECK_SPACING {
+                return Err("fgtw.org is not reachable (peers only)".to_string());
+            }
+        }
+        match PhotonTransport.post(body) {
+            Ok(r) => {
+                set_seed_up(true);
+                if let Ok(mut g) = SEED_RECHECK_FAILED_AT.lock() {
+                    *g = None;
+                }
+                crate::log("Connectivity: fgtw.org answered a seed op the flag said it would not — the seed is up, the connectivity check is woken");
+                crate::network::wfd::wake_connectivity_check();
+                Ok(r)
+            }
+            Err(e) => {
+                if let Ok(mut g) = SEED_RECHECK_FAILED_AT.lock() {
+                    *g = Some(std::time::Instant::now());
+                }
+                crate::logf!("Connectivity: fgtw.org did not answer a seed op ({}); peers only for the next {} s", e, RECHECK_SPACING.as_secs());
+                Err(format!("fgtw.org is not reachable (peers only): {e}"))
+            }
+        }
     }
 }
 

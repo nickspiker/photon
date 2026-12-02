@@ -35,25 +35,70 @@ pub fn open_session_vault(
     install_device_secret(device_secret);
     let vault = device_vault().ok_or_else(|| StorageError::Vault("device vault unavailable".to_string()))?;
     vault.set_identity(identity_seed)?;
-    let salt = vault_salt(&vault)?;
+    let (salt, prior_salt) = vault_salt(&vault)?;
     vault.set_domain_key(kete::derive_domain_key(APP.id, &key_root, &salt))?;
+    // The salt this vault sealed under before the chip's (the device-scope bytes of the first conversion): its values open under their key until the pass has re-sealed them.
+    if let Some(prior) = prior_salt {
+        vault.set_prior_domain_key(kete::derive_domain_key(APP.id, &key_root, &prior))?;
+    }
     // Blob addressing keys off the IDENTITY seed.
     blob_init_names(&identity_seed);
     Ok(vault)
 }
 
-/// The device's vault salt: 32 random bytes minted once and kept in the vault's device scope (the "no chip" branch of the 2026-11-24 decision; the chip-held forms per platform follow, and destroying the salt is then the shred).
-fn vault_salt(vault: &FlatStorage) -> Result<[u8; 32], StorageError> {
-    if let Some(b) = vault.read_device("vault/salt")? {
-        if let Ok(salt) = <[u8; 32]>::try_from(b.as_slice()) {
-            return Ok(salt);
+/// Whether this process asks the security chip for the salt: tests turn it off ([`isolate_test_storage`]), so a test vault never defines an index or makes a key in the developer's chip.
+static CHIP_SALT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Set once the chip has answered (or refused) for this process: asking the chip costs a TPM round trip (about 100 ms on Windows), and every vault open would ask again.
+static CHIP_SALT_SEEN: std::sync::Mutex<Option<Option<[u8; 32]>>> = std::sync::Mutex::new(None);
+
+/// After the conversion re-seals the vault under the chip's salt, the device-scope salt it replaced is deleted; set by [`vault_salt`], read by [`spawn_domain_key_conversion`].
+static DEVICE_SALT_RETIRES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The chip-held salt where a chip answers this process (tohu `device::chip_salt`: an NV index on Linux, a Platform Crypto Provider key on Windows, verified on both 2026-12-02), None elsewhere, once per process.
+fn chip_salt() -> Option<[u8; 32]> {
+    if !CHIP_SALT.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    if let Some(seen) = CHIP_SALT_SEEN.lock().ok().and_then(|g| *g) {
+        return seen;
+    }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let answer = match tohu::device::chip_salt() {
+        Ok(s) => Some(s),
+        Err(e) => {
+            crate::logf!("STORAGE: no chip-held salt for this process ({}); the vault's salt stays in the device scope", e);
+            None
         }
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let answer: Option<[u8; 32]> = None;
+    if let Ok(mut g) = CHIP_SALT_SEEN.lock() {
+        *g = Some(answer);
+    }
+    answer
+}
+
+/// The device's vault salt and, when it has just moved, the salt it replaces (the 2026-11-24 decision): the chip's where a chip answers, else 32 random bytes minted once in the vault's device scope.
+/// A device-scope salt beside a chip that now answers is the first conversion's (2026-12-01); its values re-seal under the chip's and the entry is then deleted, so from there the shred is one chip call ([`retire_and_discard_device_vault`]).
+fn vault_salt(vault: &FlatStorage) -> Result<([u8; 32], Option<[u8; 32]>), StorageError> {
+    let device = vault.read_device("vault/salt")?.and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
+    if let Some(chip) = chip_salt() {
+        let prior = device.filter(|d| *d != chip);
+        if prior.is_some() {
+            DEVICE_SALT_RETIRES.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::log("STORAGE: the vault's salt moves into the chip; its values re-seal behind the attest and the device-scope salt goes after");
+        }
+        return Ok((chip, prior));
+    }
+    if let Some(salt) = device {
+        return Ok((salt, None));
     }
     let mut salt = [0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut salt);
     vault.write_device("vault/salt", &salt)?;
     crate::log("STORAGE: the vault's salt minted (device scope)");
-    Ok(salt)
+    Ok((salt, None))
 }
 
 /// The identity's VAULT KEY ROOT (the audit's CSTV-02, built 2026-12-01): the memory-hard stretch (ihi::spaghettify, the handle proof's own primitive, about a second) of a derivation of the identity seed, so the vault's keys cannot be reached from a guessed handle at the speed of a hash.
@@ -110,6 +155,13 @@ pub fn spawn_domain_key_conversion(vault: std::sync::Arc<FlatStorage>) {
                     t.elapsed().as_millis()
                 );
                 crate::log_err!(vault.write_device("vault/domain_keys", mark.as_bytes()), "STORAGE: the domain-key conversion's mark");
+                // The salt moved into the chip and every value is under its key now: the device-scope salt has nothing left to open and goes.
+                if DEVICE_SALT_RETIRES.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    match vault.delete_device("vault/salt") {
+                        Ok(()) => crate::log("STORAGE: the device-scope salt deleted; the chip holds the only salt"),
+                        Err(e) => crate::logf!("STORAGE: the device-scope salt could not be deleted ({}); it goes at the next launch", e),
+                    }
+                }
             }
             Err(e) => crate::logf!("STORAGE: the domain-key conversion stopped ({}); it runs again at the next launch", e),
         }
@@ -262,6 +314,17 @@ pub fn retire_and_discard_device_vault() -> Result<bool, String> {
     };
     #[cfg(not(target_os = "ferros"))]
     {
+        // THE SHRED IS THE SALT (owner 2026-11-24): the chip's salt destroyed first, so every value sealed under it is dead whatever the flash keeps of the files discarded next.
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        if CHIP_SALT.load(std::sync::atomic::Ordering::Relaxed) {
+            match tohu::device::chip_salt_destroy() {
+                Ok(()) => crate::log("STORAGE: the chip's salt destroyed"),
+                Err(e) => crate::logf!("STORAGE: the chip's salt was not destroyed ({}); a chip that held none answers so too", e),
+            }
+            if let Ok(mut g) = CHIP_SALT_SEEN.lock() {
+                *g = None;
+            }
+        }
         let present = kete::device_vault_present(APP, &secret);
         kete::discard_device_vault(APP, &secret).map_err(|e| format!("discarding the device vault: {e}"))?;
         Ok(present)
@@ -510,6 +573,8 @@ pub fn photon_config_dir() -> Result<std::path::PathBuf, std::io::Error> {
 /// TEST ISOLATION — every disk-touching test calls this FIRST. Routes photon's config dir (blobs, settings, binding, markers) AND kete's vault rings into the system tempdir; a test that forgets this writes REAL 17MB vault rings + strays into the developer's live home (the "eight vaults, recent timestamps" field mystery). Process-global within a run; the root is per-PID with a once-per-process sweep so a PREVIOUS run's vault files never leak into this run's fresh-state assumptions.
 #[cfg(test)]
 pub fn isolate_test_storage() {
+    // A test vault never reaches the developer's security chip: its salt stays in the device scope.
+    CHIP_SALT.store(false, std::sync::atomic::Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!("photon-tests-{}", std::process::id()));
     static CLEAN: std::sync::Once = std::sync::Once::new();
     CLEAN.call_once(|| {
