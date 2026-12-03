@@ -523,17 +523,17 @@ impl PTManager {
     /// Handle received SPEC (start receiving)
     /// A SPEC we already hold the transfer for — the same stream and hash from ANY address (a six-path anchor delivers one SPEC six times; a lost SPEC ACK makes the sender repeat it). The ACK still goes back so the sender locks onto whichever path answered, but no second transfer and no second log line (2026-10-02, the Emma wave: 222 transfer lines in one second in front of the media).
     /// The answering address joins that transfer's declared paths: the hash names the exact bytes, so DATA from any address that declared this SPEC belongs to it, whichever device sent it.
-    pub fn spec_known(&mut self, peer_addr: SocketAddr, spec: &PTSpec, sender: Option<[u8; 32]>) -> bool {
+    /// Returns None for a SPEC not held; Some(repeat) for one held, `repeat` when THIS address had already declared it (the sender's second attempt by the same path, its first ACK lost) rather than another path's first copy (the raced alternate, a sibling's hand-on).
+    pub fn spec_known(&mut self, peer_addr: SocketAddr, spec: &PTSpec, sender: Option<[u8; 32]>) -> Option<bool> {
         self.note_spec_sender(peer_addr, sender);
-        let Some(t) = self.inbound.iter_mut().find(|t| {
+        let t = self.inbound.iter_mut().find(|t| {
             t.stream_id == spec.stream_id && t.receive_buffer.expected_hash() == spec.data_hash && t.state != TransferState::Failed
-        }) else {
-            return false;
-        };
-        if !t.paths.iter().any(|p| same_addr(*p, peer_addr)) {
+        })?;
+        let repeat = t.paths.iter().any(|p| same_addr(*p, peer_addr));
+        if !repeat {
             t.paths.push(peer_addr);
         }
-        true
+        Some(repeat)
     }
 
     /// The SPEC ACK alone, for a SPEC already known (see `spec_known`).
@@ -598,7 +598,7 @@ impl PTManager {
         peer_addr: SocketAddr,
         stream_id: u8,
         data_hash: [u8; 32],
-    ) -> Vec<Vec<u8>> {
+    ) -> Vec<(SocketAddr, Vec<u8>)> {
         let mut packets = Vec::new();
 
         // Find the transfer by stream_id, accepting the ACK from the primary path, the raced alternate, OR — when the stream id is unambiguous — any third address (a multi-homed receiver's egress can differ from the ingress we aimed at; 2026-09-02 field). Whichever address answered is the reachable one, so lock the transfer onto it and drop the alternate — DATA/ACK route by (peer_addr, stream_id), so all subsequent packets must use the path that ACKed.
@@ -648,9 +648,9 @@ impl PTManager {
                 stream_id as char
             );
 
-            // The first DATA goes out as the path's pace admits it, shared with every other transfer on the path.
+            // The first DATA goes out as the path's pace admits it, shared with every other transfer on the path. Each packet carries the path it is for: a relayed ACK's source is the sentinel, and DATA sent there went nowhere (review 2026-12-02).
             let path = transfer.peer_addr;
-            packets.extend(self.pump(path));
+            packets.extend(self.pump(path).into_iter().map(|b| (path, b)));
         } else {
             crate::logf!(
                 "PT: SPEC ACK from {} for unknown stream '{}' (hash {})",
@@ -679,14 +679,15 @@ impl PTManager {
     }
 
     /// Sender side: a packet delivery-ack arrived. Mark the matching in-flight packet delivered, drop it, and return the next queued packet's bytes for that peer to send now (stop-and-wait advance). Empty if no match or nothing queued.
-    pub fn handle_packet_ack(&mut self, _ack_src: SocketAddr, packet_hash: [u8; 32]) -> Vec<u8> {
+    /// Returns the next queued packet for that peer with the address it is for (never the ACK's source: a relayed ACK's source is the RELAY_ADDR sentinel).
+    pub fn handle_packet_ack(&mut self, _ack_src: SocketAddr, packet_hash: [u8; 32]) -> Option<(SocketAddr, Vec<u8>)> {
         // Match by packet_hash ALONE — never by source address. The ack comes back from whatever address the receiver saw us on (IPv4-mapped `::ffff:` form, or the LAN vs WAN we raced), which routinely differs from the peer_addr we queued under. packet_hash = BLAKE3(payload) is globally unique, so it identifies the packet unambiguously. (Matching on peer_addr too was the bug: acks never matched, packets retransmitted forever and blocked the queue.)
         let Some(pos) = self
             .outbound_packets
             .iter()
             .position(|p| p.packet_hash == packet_hash)
         else {
-            return Vec::new(); // no match (already acked / unknown)
+            return None; // no match (already acked / unknown)
         };
         // Remember which peer this packet was for, so we promote that peer's next queued packet.
         let peer_addr = self.outbound_packets[pos].peer_addr;
@@ -698,17 +699,14 @@ impl PTManager {
             .iter()
             .any(|p| same_addr(p.peer_addr, peer_addr) && p.in_flight);
         if peer_busy {
-            return Vec::new();
+            return None;
         }
-        if let Some(next) = self
+        let next = self
             .outbound_packets
             .iter_mut()
-            .find(|p| same_addr(p.peer_addr, peer_addr) && !p.in_flight)
-        {
-            next.mark_sent();
-            return next.payload.clone();
-        }
-        Vec::new()
+            .find(|p| same_addr(p.peer_addr, peer_addr) && !p.in_flight)?;
+        next.mark_sent();
+        Some((peer_addr, next.payload.clone()))
     }
 
     /// Handle received DATA packet Routes by (peer_addr, stream_id) to support concurrent transfers
@@ -748,8 +746,8 @@ impl PTManager {
             // The live address is where completion is looked up and answered (`check_inbound_complete`, `take_inbound_data`).
             transfer.peer_addr = peer_addr;
             if let Some(ack) = transfer.handle_data(&data) {
-                // A duplicate chunk is the sender retransmitting what we acknowledged: our ACKs are not reaching it over the path, so this one goes by the relay too (once per duplicate, never per chunk).
-                let relay_copy = if transfer.duplicates > transfer.dups_relayed {
+                // A duplicate chunk is the sender retransmitting what we acknowledged: our ACKs are not reaching it over the path, so this one goes by the relay too, on the first duplicate and then on every doubling of their count (the 1st, 2nd, 4th, 8th...): a jittery path's spurious retransmits cost a POST per doubling, not one each (review 2026-12-02).
+                let relay_copy = if transfer.dups_relayed == 0 || transfer.duplicates >= transfer.dups_relayed << 1 {
                     transfer.dups_relayed = transfer.duplicates;
                     Some((transfer.sender, ack.to_vsf_bytes(&self.keypair)))
                 } else {
@@ -801,15 +799,13 @@ impl PTManager {
     }
 
     /// Handle received ACK Routes by (peer_addr, stream_id) to support concurrent transfers
-    pub fn handle_ack(&mut self, peer_addr: SocketAddr, ack: PTAck) -> Vec<Vec<u8>> {
+    /// Every packet to send next, each with the address it goes to (the transfer's path, never the ACK's source).
+    pub fn handle_ack(&mut self, peer_addr: SocketAddr, ack: PTAck) -> Vec<(SocketAddr, Vec<u8>)> {
         let mut packets = Vec::new();
 
         // Small-packet delivery ack (sentinel stream_id) — advance the per-peer stop-and-wait queue.
         if ack.stream_id == Self::PACKET_ACK_STREAM_ID {
-            let next = self.handle_packet_ack(peer_addr, ack.chunk_hash);
-            if !next.is_empty() {
-                packets.push(next);
-            }
+            packets.extend(self.handle_packet_ack(peer_addr, ack.chunk_hash));
             return packets;
         }
 
@@ -875,7 +871,7 @@ impl PTManager {
                 let n = self.path_in_flight(path) + 1;
                 Self::pace_of(&mut self.paces, path).on_rtt(s, n);
             }
-            packets.extend(self.pump(path));
+            packets.extend(self.pump(path).into_iter().map(|b| (path, b)));
         }
 
         packets
@@ -1541,7 +1537,7 @@ mod tests {
         receiver.handle_spec(v6_path, spec.clone(), None);
         let data_packets = sender.handle_spec_ack(v6_path, spec.stream_id, spec.data_hash);
         // ...but the DATA arrives from the v4 path.
-        let first = PTData::from_bytes(&data_packets[0]).unwrap();
+        let first = PTData::from_bytes(&data_packets[0].1).unwrap();
         let ack = receiver.handle_data(v4_path, first);
         assert!(ack.is_some(), "unique-stream DATA from a migrated path must be accepted, not dropped");
         assert!(
@@ -1620,7 +1616,7 @@ mod tests {
         loop {
             let mut new_packets = Vec::new();
 
-            for data_bytes in &data_packets {
+            for (_, data_bytes) in &data_packets {
                 let data_pkt = PTData::from_bytes(data_bytes).expect("Failed to parse DATA packet");
                 let ack_bytes = receiver
                     .handle_data(peer_addr, data_pkt)
@@ -1898,7 +1894,7 @@ mod tests {
         let mut answered = false;
         while !wire.is_empty() {
             let mut next = Vec::new();
-            for bytes in wire {
+            for (_, bytes) in wire {
                 let ack_bytes = receiver.handle_data(peer, PTData::from_bytes(&bytes).unwrap()).unwrap();
                 // The COMPLETE goes out and is lost; the receiver drains the transfer as it always does.
                 if receiver.check_inbound_complete(peer, spec.stream_id).is_some() {

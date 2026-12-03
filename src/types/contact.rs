@@ -637,7 +637,8 @@ impl DeviceEndpoint {
 
     /// Does the device answer at `addr`?
     pub fn has(&self, addr: SocketAddr) -> bool {
-        let addr = SocketAddr::new(addr.ip().to_canonical(), addr.port());
+        // The same canon the table is kept in: a scoped link-local address compared without its scope matched nothing, and `hint` pushed a second copy (review 2026-12-02).
+        let addr = canonical_addr(addr);
         self.addrs.iter().any(|a| a.addr == addr)
     }
 }

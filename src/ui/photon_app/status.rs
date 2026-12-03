@@ -1120,8 +1120,8 @@ impl PhotonApp {
                             if came_online && !contact.is_sibling {
                                 reoffer_after.push(contact.id);
                             }
-                            // Heard again: its express relay leg is tried again (crate::wave::express_park).
-                            if came_online {
+                            // This DEVICE answers: its express relay leg is tried again (crate::wave::express_park). Per device, not on the identity's online edge: a friend's phone kept the identity online while their parked desktop pong went unnoticed (review 2026-12-02).
+                            if is_online {
                                 crate::wave::express_unpark(&peer_pubkey.key);
                             }
                             if is_online && !contact.fleet_folded_once && !contact.is_sibling && !fold_unanswered.contains(&contact.handle_proof) {

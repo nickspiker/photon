@@ -1363,12 +1363,18 @@ pub const RELAY_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr
 fn post_relay_owed(pt: &Arc<Mutex<PTManager>>) {
     let (owed, kp) = {
         let mut m = pt.lock().unwrap();
-        (m.take_relay_owed(), m.keypair().clone())
+        let owed = m.take_relay_owed();
+        if owed.is_empty() {
+            return;
+        }
+        (owed, m.keypair().clone())
     };
     for (dev, bytes) in owed {
         let kp = kp.clone();
+        // ALWAYS, past the relay's "offline" memory: a signed SPEC or DATA from the device just arrived, so it is up whatever the relay said of it earlier (review 2026-12-02: in the one-directional case our pings to it die, no pong ever clears that memory, and every owed answer was dropped before the POST).
+        crate::network::fgtw::relay::note_alive(&dev);
         tokio::spawn(async move {
-            if let Err(e) = crate::network::fgtw::relay::send_via_relay(&kp, &dev, &bytes).await {
+            if let Err(e) = crate::network::fgtw::relay::send_via_relay_always(&kp, &dev, &bytes).await {
                 crate::logf!("PT: the relay copy of an answer to {} failed: {}", hex::encode(&dev[..4]), e);
             }
         });
@@ -1397,6 +1403,33 @@ async fn relay_reply(
     } else {
         udp::send(socket, bytes, dst).await;
     }
+}
+
+/// The device key a parsed frame names its sender by, whichever form the parser handed back.
+trait DeviceKeyBytes {
+    fn key_bytes(&self) -> [u8; 32];
+}
+impl DeviceKeyBytes for [u8; 32] {
+    fn key_bytes(&self) -> [u8; 32] {
+        *self
+    }
+}
+impl DeviceKeyBytes for DevicePubkey {
+    fn key_bytes(&self) -> [u8; 32] {
+        self.key
+    }
+}
+impl<T: DeviceKeyBytes> DeviceKeyBytes for &T {
+    fn key_bytes(&self) -> [u8; 32] {
+        (**self).key_bytes()
+    }
+}
+
+/// The packet ACK every reliable small frame earns, back the way the frame came: UDP to a direct source, the relay to the sender's device for a frame injected off the pipe (`relay_reply`).
+/// Until 2026-12-02 every small-frame arm sent it to the frame's source by UDP, and a relayed frame's source is the RELAY_ADDR sentinel: the desktop log counted `UDP send to [::ffff:0.0.0.0]:0 failed` 256 times in five hours, and the relayed sender's stop-and-wait head waited out its direct leg for an ACK that never left.
+async fn packet_ack(socket: &crate::network::udp::UdpSocket, pt: &Arc<Mutex<PTManager>>, keypair: &crate::network::fgtw::Keypair, msg_bytes: &[u8], src_addr: SocketAddr, sender: impl DeviceKeyBytes) {
+    let ack = pt.lock().unwrap().build_packet_ack(msg_bytes);
+    relay_reply(socket, keypair, src_addr, &sender.key_bytes(), &ack).await;
 }
 
 /// A direct send PT refused (every address it names stopped answering, `PTManager::refuses`) goes over the relay to the device it was for: a send never goes nowhere.
@@ -2578,7 +2611,7 @@ async fn run_checker(
                                         );
                                     }
                                     // A GROUP member handing on another member's frame (`grp_relay`) — the PT copy of a relay too large for one datagram.
-                                    else if let Some(update) = data.windows(9).any(|w| w == b"grp_relay").then(|| {
+                                    else if let Some((update, _relayer)) = data.windows(9).any(|w| w == b"grp_relay").then(|| {
                                         let list = contacts_recv.lock().unwrap();
                                         relayed_group_frame(&data, src_addr, &list)
                                     }).flatten() {
@@ -2749,11 +2782,7 @@ async fn run_checker(
                                 crate::log("UDP: Received ClutchComplete directly (VSF verified)");
                                 // Delivery ack — ClutchComplete is sent as a reliable PT packet; without acking it the sender's stop-and-wait queue head never clears and it blocks every later packet (chat) behind it. Pure transport "bytes got here"; the proof's own convergence logic is layered on top.
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -2811,11 +2840,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_history_request_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -2841,11 +2866,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_history_page_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -2867,11 +2888,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_chain_sync_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -2890,11 +2907,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_ckpt_root_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -2912,11 +2925,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_focus_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -2934,11 +2943,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_friend_knock_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -2955,11 +2960,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_attention_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -2976,11 +2977,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_chain_pull_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -2999,11 +2996,7 @@ async fn run_checker(
                             // A sponsor picked this joining device (bind_select): acked like the others; the UI and the join thread decide whether it means anything.
                             if let Ok((handle_proof, joiner, sender_pubkey)) = crate::network::fgtw::protocol::parse_bind_select_vsf(msg_bytes) {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3014,11 +3007,7 @@ async fn run_checker(
                             }
                             if let Ok((handle_proof, sender_pubkey)) = crate::network::fgtw::protocol::parse_fleet_req_vsf(msg_bytes) {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3034,11 +3023,7 @@ async fn run_checker(
                             // A sibling whose key does not open our state asks for our fan-out (`fanout_req`); same mandatory packet-ack.
                             if let Ok((handle_proof, held_revision, sender_pubkey)) = crate::network::fgtw::protocol::parse_fanout_req_vsf(msg_bytes) {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3054,11 +3039,7 @@ async fn run_checker(
                             }
                             if let Ok((handle_proof, chain, sender_pubkey)) = crate::network::fgtw::protocol::parse_fleet_resp_vsf(msg_bytes) {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3075,11 +3056,7 @@ async fn run_checker(
                             // A contact's rotation: the same mandatory packet-ack as the chain it is checked against.
                             if let Ok((handle_proof, rotation, sender_pubkey)) = crate::network::fgtw::protocol::parse_rotation_push_vsf(msg_bytes) {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(&status_tx_recv, StatusUpdate::RotationReceived { handle_proof, rotation, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                 continue;
@@ -3087,11 +3064,7 @@ async fn run_checker(
                             // The join over the mesh: a binding request handed to a sponsor, and a fan-out handed to a newcomer or a sibling. Same mandatory packet-ack.
                             if let Ok((_, _, sender_pubkey)) = crate::network::fgtw::protocol::parse_bind_req_vsf(msg_bytes) {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3106,11 +3079,7 @@ async fn run_checker(
                             }
                             if let Ok((handle_proof, sealed, sender_pubkey)) = crate::network::fgtw::protocol::parse_fstate_push_vsf(msg_bytes) {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3121,24 +3090,18 @@ async fn run_checker(
                             }
                             // A friend's avatar among our own devices: the ask, and a small answer (a large one arrives reassembled, above).
                             if let Ok((handle_proof, who, sender_pubkey)) = crate::network::fgtw::protocol::parse_avatar_want_vsf(msg_bytes) {
-                                let ack_bytes = pt_recv.lock().unwrap().build_packet_ack(msg_bytes);
-                                udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 send_status_update(&status_tx_recv, StatusUpdate::AvatarWanted { handle_proof, who, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                 continue;
                             }
                             if let Ok((handle_proof, who, sealed, sender_pubkey)) = crate::network::fgtw::protocol::parse_avatar_give_vsf(msg_bytes) {
-                                let ack_bytes = pt_recv.lock().unwrap().build_packet_ack(msg_bytes);
-                                udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 send_status_update(&status_tx_recv, StatusUpdate::AvatarGiven { handle_proof, who, sealed, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                 continue;
                             }
                             if let Ok((handle_proof, blob, sender_pubkey)) = crate::network::fgtw::protocol::parse_fanout_resp_vsf(msg_bytes) {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3157,11 +3120,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_depart_req_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3179,11 +3138,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_depart_deny_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3200,11 +3155,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_chain_pull_miss_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3220,11 +3171,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_ckpt_req_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3241,11 +3188,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_ckpt_state_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3262,11 +3205,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_holdings_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3286,11 +3225,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_attach_blob_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3309,11 +3244,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_attach_manifest_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3332,11 +3263,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_pigeon_chunk_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3357,11 +3284,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_pigeon_want_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3374,11 +3297,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_attach_chunk_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3398,11 +3317,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_attach_have_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3419,11 +3334,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_attach_none_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3440,11 +3351,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_pigeon_ack_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3460,15 +3367,13 @@ async fn run_checker(
                             }
                             // A sibling's address book (network/addr_book.rs), sealed for us alone: small, signed, same mandatory packet-ack; the UI checks the sender is a live device of ours before opening it.
                             if let Ok((sealed, sender_pubkey)) = crate::network::fgtw::protocol::parse_addr_book_vsf(msg_bytes) {
-                                let ack_bytes = pt_recv.lock().unwrap().build_packet_ack(msg_bytes);
-                                udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 send_status_update(&status_tx_recv, StatusUpdate::AddrBookReceived { sealed, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                 continue;
                             }
                             // A signed release manifest from a peer (network/peer_release.rs), whole in one frame here when it came off the relay pipe: same mandatory packet-ack; the UI checks the sender and verifies the manifest.
                             if let Ok((manifest, sender_pubkey)) = crate::network::fgtw::protocol::parse_release_tell_vsf(msg_bytes) {
-                                let ack_bytes = pt_recv.lock().unwrap().build_packet_ack(msg_bytes);
-                                udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 send_status_update(&status_tx_recv, StatusUpdate::ReleaseTold { manifest, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                 continue;
                             }
@@ -3477,11 +3382,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_wfd_cred_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3500,12 +3401,9 @@ async fn run_checker(
                                     let list = contacts_recv.lock().unwrap();
                                     relayed_group_frame(msg_bytes, src_addr, &list)
                                 };
-                                if let Some(update) = relayed {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                if let Some((update, relayer)) = relayed {
+                                    // The ACK goes to the member that handed the frame on: the frame's sender at this layer.
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, relayer).await;
                                     send_status_update(&status_tx_recv, update, &event_proxy_recv);
                                     continue;
                                 }
@@ -3514,11 +3412,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_attach_req_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3539,11 +3433,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_chain_reset_vsf(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3562,11 +3452,7 @@ async fn run_checker(
                                 crate::network::fgtw::protocol::parse_any_blind_frame(msg_bytes)
                             {
                                 {
-                                    let ack_bytes = {
-                                        let pt_mgr = pt_recv.lock().unwrap();
-                                        pt_mgr.build_packet_ack(msg_bytes)
-                                    };
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
                                 }
                                 send_status_update(
                                     &status_tx_recv,
@@ -3598,13 +3484,13 @@ async fn run_checker(
                                     | FgtwMessage::AvatarResponse { .. }
                             );
                             if reliable {
-                                let ack_bytes = {
-                                    let pt_mgr = pt_recv.lock().unwrap();
-                                    pt_mgr.build_packet_ack(msg_bytes)
+                                // Back the way the frame came (`packet_ack`): a relayed frame's ACK rides the relay to its sender's device.
+                                let sender = match &message {
+                                    FgtwMessage::ChatMessage { sender_pubkey, .. } | FgtwMessage::MessageAck { sender_pubkey, .. } | FgtwMessage::AvatarRequest { sender_pubkey, .. } => sender_pubkey.key,
+                                    FgtwMessage::AvatarResponse { responder_pubkey, .. } => responder_pubkey.key,
+                                    _ => unreachable!("`reliable` names exactly these four"),
                                 };
-                                if !ack_bytes.is_empty() {
-                                    udp::send(&socket_recv, &ack_bytes, src_addr).await;
-                                }
+                                packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, sender).await;
                             }
                             match message {
                                 FgtwMessage::StatusPing {
@@ -5713,7 +5599,8 @@ async fn run_checker(
 /// A `grp_relay` frame (a GROUP member handing on another member's original frame) → the chat update it carries, or `None` to drop it.
 /// The relayer must be a known device or a device of that group; the inner frame must be a chat frame of the SAME group, signed by a device that may write in it, exactly as if it had come direct.
 /// No presence flip and no address adoption for the author: the frame came from the relayer, not from them.
-fn relayed_group_frame(data: &[u8], src_addr: SocketAddr, known: &[DevicePubkey]) -> Option<StatusUpdate> {
+/// Returns the update and the relaying member's device key (the frame's sender at the transport, owed the packet ACK).
+fn relayed_group_frame(data: &[u8], src_addr: SocketAddr, known: &[DevicePubkey]) -> Option<(StatusUpdate, [u8; 32])> {
     let ((token, inner), relayer) = crate::network::fgtw::protocol::parse_grp_relay_vsf(data).ok()?;
     if !known.iter().any(|p| *p.as_bytes() == relayer) && !molecule_admits(&token, &relayer) {
         crate::log("RELAY: group relay from an unknown device — dropped");
@@ -5733,7 +5620,7 @@ fn relayed_group_frame(data: &[u8], src_addr: SocketAddr, known: &[DevicePubkey]
         return None;
     }
     crate::logf!("RELAY: frame {} of {} handed on by {}", timestamp, hex::encode(&conversation_token[..4]), hex::encode(&relayer[..4]));
-    Some(StatusUpdate::ChatMessage { conversation_token, lane, prev_msg_hp, ciphertext, timestamp, sender_addr: src_addr, era, sender_pubkey, raw: inner, relayed_by: Some(relayer) })
+    Some((StatusUpdate::ChatMessage { conversation_token, lane, prev_msg_hp, ciphertext, timestamp, sender_addr: src_addr, era, sender_pubkey, raw: inner, relayed_by: Some(relayer) }, relayer))
 }
 
 /// How many of our own asks are remembered while unanswered.
@@ -5870,8 +5757,9 @@ async fn handle_pt_vsf_packet(
                             let mut pt_mgr = pt.lock().unwrap();
                             pt_mgr.handle_ack(src_addr, ack)
                         };
-                        for pkt in response_packets {
-                            udp::send(socket, &pkt, src_addr).await;
+                        // Each to the path it is for: a relayed ACK's source is the sentinel, and DATA sent back there went nowhere.
+                        for (dst, pkt) in response_packets {
+                            udp::send(socket, &pkt, dst).await;
                         }
                         return Some(true);
                     }
@@ -5981,9 +5869,13 @@ async fn handle_pt_vsf_packet(
 
                     let spec_ack = {
                         let mut pt_mgr = pt.lock().unwrap();
-                        if pt_mgr.spec_known(src_addr, &spec, sender_pubkey) {
-                            // Already ours (another path's copy, or a repeat after a lost ACK): answer it by the path and once by the relay, keep the one transfer, say nothing more.
-                            pt_mgr.spec_ack_repeat(&spec, sender_pubkey.filter(|_| signed))
+                        if let Some(repeat) = pt_mgr.spec_known(src_addr, &spec, sender_pubkey) {
+                            // Already ours, one transfer kept, nothing more said: another path's first copy (the raced alternate) is answered by that path alone; the SAME path's repeat (the sender's first ACK lost on the way back) is answered by the path and once by the relay. Until 2026-12-02 every known SPEC earned the relay POST, so every LAN+WAN race cost one with both paths alive.
+                            if repeat {
+                                pt_mgr.spec_ack_repeat(&spec, sender_pubkey.filter(|_| signed))
+                            } else {
+                                pt_mgr.spec_ack_bytes(&spec)
+                            }
                         } else {
                             crate::logf!(
                                 "PT: SPEC accepted from {} - {} packets, {} bytes",
@@ -6060,11 +5952,22 @@ pub fn lan_fleet_ask(frame: &[u8]) {
             crate::log_err!(udp::send_sync(&s, frame, *t), "LAN: the fleet ask");
         }
     }
+    // The IPv6 group once per interface, as the beacon goes (an unscoped send leaves by the default interface alone, and the joiner this ask is for may sit on another link, review 2026-12-02); unscoped only where the system names no interface.
+    let mut v6_sends = 0usize;
     if let Ok(s) = UdpSocket::bind("[::]:0") {
-        let v6 = SocketAddr::new(std::net::IpAddr::V6(std::net::Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0x68c7, 0x9014)), port);
-        crate::log_err!(udp::send_sync(&s, frame, v6), "LAN: the fleet ask over IPv6");
+        let group = std::net::Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0x68c7, 0x9014);
+        let indices = udp::interface_indices();
+        if indices.is_empty() {
+            crate::log_err!(udp::send_sync(&s, frame, SocketAddr::new(std::net::IpAddr::V6(group), port)), "LAN: the fleet ask over IPv6");
+            v6_sends = 1;
+        } else {
+            for index in &indices {
+                crate::log_err!(udp::send_sync(&s, frame, SocketAddr::V6(std::net::SocketAddrV6::new(group, port, 0, *index))), "LAN: the fleet ask over IPv6");
+            }
+            v6_sends = indices.len();
+        }
     }
-    crate::logf!("LAN: asked this link for a fleet ({} IPv4 target(s) and IPv6 multicast)", targets.len());
+    crate::logf!("LAN: asked this link for a fleet ({} IPv4 target(s), IPv6 multicast on {} interface(s))", targets.len(), v6_sends);
 }
 
 /// Parse LAN discovery packet from main UDP socket Returns StatusUpdate::LanPeerDiscovered if valid, None otherwise

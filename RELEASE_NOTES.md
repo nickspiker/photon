@@ -6,6 +6,8 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **A photon to a friend you can only reach thru the relay is confirmed right away.** The confirmation used to try the dead direct path first; it now comes back the way the message went.
+- **Photon refuses to start over data it cannot read.** If this computer's security chip stops answering, you see the red storage warning instead of an empty contact list written over the real one.
 - **Library security fixes.** Three libraries Photon builds on moved to releases with their reported flaws fixed, and the post-quantum key exchange now checks every key it is handed the way the standard requires.
 - **You can leave a wave or beam without ending it.** The ‹ Contact button, Escape or the back gesture tuck the call into a bar at the top, and the rest of Photon is yours: go back to your contacts, open anyone, send a pigeon or a file. A beam shows a small live picture in the bar. Tap the bar to bring the call screen back; if the call ends while you are elsewhere, you stay where you are.
 

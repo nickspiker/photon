@@ -1332,7 +1332,7 @@ mod tests {
         );
 
         // Bind (carrying the request's consent) + GROW: the new device is a member and recovers the SAME key with its own ira keypair + the identity seed — growth never mints (docs/fleet-key.md).
-        bind_device(&member, &handle_proof, req).expect("bind");
+        fgtw::client::bind_device(&PhotonTransport, &member, &handle_proof, req).expect("bind");
         let members2 = current_members(&handle_proof).unwrap();
         assert!(members2.contains(&newdev.public.to_bytes()));
         grow_fleet_wraps(&handle_proof, &member, &k1, &members2, &identity_seed).expect("grow");
@@ -1402,7 +1402,7 @@ mod tests {
             .iter()
             .find(|r| r.device_pubkey == pk(&b))
             .expect("B's request");
-        bind_device(&a, &handle_proof, req_b).expect("bind B");
+        fgtw::client::bind_device(&PhotonTransport, &a, &handle_proof, req_b).expect("bind B");
         let members2 = current_members(&handle_proof).unwrap();
         let r2 = grow_fleet_wraps(&handle_proof, &a, &k1, &members2, &identity_seed).expect("grow to A,B");
         assert_eq!(r2, 2);
@@ -1465,7 +1465,7 @@ mod tests {
             .iter()
             .find(|r| r.device_pubkey == pk(&b))
             .expect("B's request");
-        bind_device(&a, &handle_proof, req_b).expect("bind B");
+        fgtw::client::bind_device(&PhotonTransport, &a, &handle_proof, req_b).expect("bind B");
         let r2 = grow_fleet_wraps(
             &handle_proof,
             &a,
