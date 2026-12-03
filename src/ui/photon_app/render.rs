@@ -1421,6 +1421,11 @@ impl PhotonApp {
                     crate::wave::WavePhase::Ringing => tr(Msg::WaveBarWaving(name)).into_owned(),
                     crate::wave::WavePhase::Active => tr(Msg::WaveBarInWave(name)).into_owned(),
                 };
+                // Talking, the chip carries the wave's running time after the name (the once-a-second wave repaint keeps it moving), the same mid-dot join as the panel's status line.
+                if phase == crate::wave::WavePhase::Active {
+                    status.push_str(" \u{00B7} ");
+                    status.push_str(&wave_dur_str);
+                }
                 // No validated direct path in a live phase → say so on the bar (media may be silent until a punch lands; the warning disappears live when it does). The ⚠ is safe everywhere: fonts are fully bundled + deterministic (fluor's explicit-db TextRenderer, zero system-font pulls — verified 2026-08-20), and Noto Sans Symbols 2 covers U+26A0 in the same 2600 block as the field-proven ☎.
                 if !direct {
                     status.push_str(&tr(Msg::NoDirectPathSuffix));
