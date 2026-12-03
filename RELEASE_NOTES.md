@@ -6,6 +6,8 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+
+## v162
 - **An automatic update waits until you are done.** The restart into a new version holds off while you are using Photon (two minutes past your last press or key) or a photon you sent is still unconfirmed, as it already did for a wave or a key ceremony, and a toast says it is coming.
 - **The Ideas page is now Improvements.** Same page, same ideas and fixes, a plainer name in the menu.
 - **Android: a corrected word applies.** Picking the keyboard's suggestion for a word now replaces the word in the box, where before the box kept what you had typed.
@@ -26,6 +28,8 @@ One sentence per line, however long; plain language for the person who installs 
 - **A fresh install attests even when its first look at fgtw.org failed.** A device whose network came up a moment late used to read "fgtw.org is not reachable (peers only)" until something changed its network; it now looks again the moment it needs the seed.
 - **Devices find each other on IPv6-only networks.** A device with no IPv4 address, such as a Windows machine on a hotspot with only a link-local address, is now heard, answered and joined over the LAN: the discovery group is joined and sent on every interface, and a beacon's IPv6 source is kept whole.
 - **A file or photon no longer stalls when the path back is dead.** When your device can reach a friend's but theirs cannot answer directly, the receiver's acknowledgements now also ride the relay on their second attempt, so the transfer finishes instead of timing out after 30 seconds.
+
+Built from photon 55107d59 · chirp fdc25a82 · fgtw 485b90e2 · fluor 97ea1bf7 · ihi 92796ee6 · kete 35c82b90 · limbus 30ab5cc3 · manifestus b737024c · nunc b518ad11 · opsin 329351d3 · rarangi 387b44ab · spirix 35d57456 · tapuwae 8ee062fa · tohu a39e9fb8 · voca 04dcf2df · vsf ee3886c4
 
 ## v161
 - **Photon works with fgtw.org down.** Your devices answer first for everything they hold: the fleet key, the fleet record and its changes, your settings, your picture and your friends' pictures, your public address after a network move. fgtw.org is read only while it answers, and only when no device of yours can answer instead, and a change made with it down reaches your other devices directly and is mirrored there when it is back. The orb turns green when any device answers, not only when fgtw.org does.
