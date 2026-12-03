@@ -138,11 +138,6 @@ pub fn fetch_successor(handle_proof: &[u8; 32]) -> Result<Option<SuccessorRecord
     fgtw::client::fetch_successor(&PhotonTransport, handle_proof)
 }
 
-/// Publish OUR succession record when we re-found this identity — member-gated (this device must fold as a current member of the chain the worker holds for `handle_proof`).
-pub fn publish_successor(device_key: &Keypair, record: &SuccessorRecord) -> Result<(), String> {
-    fgtw::client::publish_successor(&PhotonTransport, &signer_for(device_key), record)
-}
-
 /// Ensure this device is a current fleet member before an authorised write (genesis-claim only when no chain is held and the seed has none).
 pub fn ensure_member(
     device_key: &Keypair,
@@ -597,15 +592,6 @@ pub fn fanout_grow_held(
 /// Open a fan-out blob handed to us (a `fanout_resp`) with this device's ira keypair + the identity seed: `Ok(Some((revision, key)))` when it holds a wrap for us and its header's epoch bundle is the one the key derives (a header we cannot reproduce is refused), `Ok(None)` when no wrap is ours, `Err` when the blob does not parse. A blob that opens is held.
 pub fn fanout_open_blob(handle_proof: &[u8; 32], blob: &[u8], device_key: &Keypair, identity_seed: &[u8; 32]) -> Result<Option<(u64, [u8; 32])>, String> {
     fgtw::held::fanout_open_blob(&HELD_FANOUT, handle_proof, blob, device_key, identity_seed)
-}
-
-/// Existing-device side of device-ADD: bind the device a verified binding request names, carrying its consent into the Add op.
-pub fn bind_device(
-    member_key: &impl FleetSigner,
-    handle_proof: &[u8; 32],
-    req: &BindRequest,
-) -> Result<(), String> {
-    fgtw::client::bind_device(&PhotonTransport, member_key, handle_proof, req)
 }
 
 /// The same bind, SEED-OPTIONAL (fgtw::sponsor::bind_device_held): the consent-carrying Add appended to the chain we hold (refreshed from the seed when it answers), held, and published to the seed as a mirror. Returns the extended chain for the caller to hand out.

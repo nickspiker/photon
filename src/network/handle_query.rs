@@ -760,7 +760,7 @@ impl HandleQuery {
                     // The old "taken" verdict was inferred from the UNVERIFIED announce peer echo (a non-empty list not echoing our record), which is a false positive: the echo is not a fold-verified chain, and a device can be a proven member while absent from a given peer-list snapshot (KV lag, list paging, add ordering). A false "taken" then made the consumer clear the session. That inference is deleted.
                     //
                     // "Taken" now comes ONLY from a fold-verified chain naming a DIFFERENT identity, computed exactly like the probe: fetch → fold. Since ensure_member just proved membership, this normally confirms ours; a fold/parse/transport error is INDETERMINATE → QueryResult::Error, NEVER taken, never clear the session.
-                    // A resume retries on the next ~30s cycle; a first attest surfaces the error on the launch screen for a manual re-submit (there is no auto-retry loop for FirstAttest).
+                    // A resume asks again at the next announce; a first attest surfaces the error on the launch screen for a manual re-submit (there is no auto-retry loop for FirstAttest).
                     let me = keypair.public.to_bytes();
                     // The vault's own chain already proved this device a member at this slot; the seed's copy is asked only when it did not.
                     let verdict = if local_member { Ok(true) } else { match crate::network::fgtw::fleet::fetch(&handle_proof) {
