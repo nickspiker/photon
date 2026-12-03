@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **You can leave a wave or beam without ending it.** The ‹ Contact button, Escape or the back gesture tuck the call into a bar at the top, and the rest of Photon is yours: go back to your contacts, open anyone, send a pigeon or a file. A beam shows a small live picture in the bar. Tap the bar to bring the call screen back; if the call ends while you are elsewhere, you stay where you are.
 
 ## v162
 - **An automatic update waits until you are done.** The restart into a new version holds off while you are using Photon (two minutes past your last press or key) or a photon you sent is still unconfirmed, as it already did for a wave or a key ceremony, and a toast says it is coming.

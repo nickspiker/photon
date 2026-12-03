@@ -1378,7 +1378,8 @@ impl FluorApp<Px> for PhotonApp {
 
         // Orb tap (chrome app-icon) — a no-op widget, so intercept here. Destined for the settings/about/help panel; until that exists it carries the INTERIM add-device entry on Ready (AddDevice cancel is now the dedicated back button, not the orb). Routed by `on_orb_click`.
         let orb_id = self.chrome.as_ref().map(|c| c.app_icon_btn.id());
-        if Some(hit_id) == orb_id && hit_id != HIT_NONE && self.on_orb_click(ctx.text) {
+        // Not while the wave panel owns the device: the orb's hit is laid with the chrome, in front of the panel, and its page change would land under the panel unseen (the panel is left thru ‹ Contact, Escape or Hang up).
+        if Some(hit_id) == orb_id && hit_id != HIT_NONE && !self.wave_screen() && self.on_orb_click(ctx.text) {
             ctx.window.request_redraw();
             return EventResponse::Handled;
         }
