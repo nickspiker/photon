@@ -110,6 +110,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [doorbell](project_doorbell.md) — v1; OPEN sibling bell overwrite · [off-grid WFD](project_offgrid_wfd.md) — v1, field test pending
 - [AAudio ignores clockid](project_aaudio_clockid_ignored.md) · [media fallback rocker](project_media_fallback_rocker.md)
 - [aligner windup](project_aligner_windup.md) · [playout L/l slips](project_playout_l_slips.md) · [contact manage](project_contact_nuke_gaps.md) — v106
+- [wave route screen rule](project_wave_route_screen_rule.md) — DECIDED 2026-12-03: wired > BT > screen on = loudspeaker, off = earpiece, every start + every screen edge; Android BUILT, ferros OPEN
 - [braid v2](project_braid_v2.md) — per-strand S · [audio picker + levels](project_audio_picker_levels.md) — wave field BUILT
 - [log sweep eats fresh](project_log_sweep_eats_fresh.md) — never convicted · [arabic indexing fixits](project_arabic_indexing_fixits.md) · [zero sentinel purge](project_zero_sentinel_purge.md)
 - [rekey attack surface](project_rekey_attack_surface.md) — docs/rekey-threat-model.md · [canonical wave container](project_wave_canonical_container.md) — LOCKED
