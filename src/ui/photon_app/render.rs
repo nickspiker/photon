@@ -965,8 +965,8 @@ impl PhotonApp {
             let band = fluor::canvas::PixelRect::new(
                 spectrum_rect.x0.min(logo_rect.x0),
                 spectrum_rect.y0.min(logo_rect.y0),
-                spectrum_rect.x1.max(logo_rect.x1).min(buf_w),
-                spectrum_rect.y1.max(logo_rect.y1).min(buf_h),
+                spectrum_rect.x1.max(logo_rect.x1),
+                spectrum_rect.y1.max(logo_rect.y1),
             );
             chrome.scroll_bg(band, 0, band, ctx.damage, |canvas| paint_bg(canvas, Some(fluor::paint::Clip::new(band.x0, band.y0, band.x1, band.y1))));
             // A layer something else dirtied this frame is repainted whole as usual (the band path leaves a dirty layer alone).

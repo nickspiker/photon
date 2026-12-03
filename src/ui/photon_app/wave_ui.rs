@@ -1715,6 +1715,25 @@ impl PhotonApp {
             if matches!(sig, WaveSignal::Offer { .. }) {
                 crate::wave::RING_IS_BEAM.store(beam_flag, std::sync::atomic::Ordering::SeqCst);
             }
+            // THE PROVEN PATH, recorded BEFORE the signal is acted on (an Answer spawns the engine, which aims at it) and only from the device this wave is with: a losing sibling's late Answer or Busy overwrote it, and the drought walk led with the wrong device each cycle (review 2026-12-02). Never the relay-injection sentinel nor a loopback/unspecified source: a pipe-injected frame arrives from 127.0.0.1, and re-pointing media there sent a whole wave to ourselves.
+            let routable = src != crate::network::status::RELAY_ADDR && !src.ip().to_canonical().is_loopback() && !src.ip().is_unspecified();
+            if routable {
+                let from_our_peer = match &sig {
+                    // The device named in the signal is the one we talk to, or the wave has none yet (the first Answer names it), or the signal names none (a peer from before device ids).
+                    WaveSignal::Offer { device, .. } | WaveSignal::Answer { device, .. } => self.active_wave.as_ref().is_some_and(|w| w.wave_id == *sig.wave_id() && (w.peer_device.is_none() || device.is_none() || w.peer_device == *device)),
+                    // An anchor comes from the device in the wave, by construction.
+                    WaveSignal::Anchor { .. } => true,
+                    // Busy, Decline, Taken: a sibling of theirs, or a race lost, never the path.
+                    _ => false,
+                };
+                if from_our_peer {
+                    if let Some(wave) = self.active_wave.as_mut() {
+                        if wave.wave_id == *sig.wave_id() {
+                            wave.express_addr = Some(src);
+                        }
+                    }
+                }
+            }
             let mut restart_ring = false;
             self.on_wave_signal(ci, sig, lane_key, ts, false, false);
             // An express offer beat for the ringing wave: the lease may run on the express cadence from here on.
@@ -1752,14 +1771,8 @@ impl PhotonApp {
                     wave.express_key = Some(opened_key);
                 }
             }
-            // Remember the reply path — but never the relay-injection sentinel NOR a loopback/unspecified source: a pipe-injected frame arrives from 127.0.0.1, and re-pointing media there sent a whole wave to ourselves (2026-09-10 Emma/Nick first wave: 21,815 anchors in 30 s, every RX packet our own, "open-drop 581, decoded 0").
-            let routable = src != crate::network::status::RELAY_ADDR && !src.ip().to_canonical().is_loopback() && !src.ip().is_unspecified();
+            // The anchor's heal, on the same routable source (the proven path itself was recorded above, before the signal ran).
             if routable {
-                if let Some(wave) = self.active_wave.as_mut() {
-                    if wave.wave_id == *sig.wave_id() {
-                        wave.express_addr = Some(src);
-                    }
-                }
                 // ANCHOR: the authenticated frame's source IS the peer's fresh address — re-point the live engine's TX there (the both-sides-moved heal). If we're droughted too, answer with our own anchor at that fresh address so the peer heals symmetrically.
                 if matches!(sig, WaveSignal::Anchor { .. }) {
                     let echo = self.active_wave.as_ref().is_some_and(|wave| {

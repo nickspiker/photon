@@ -115,7 +115,8 @@ pub fn merge_space(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof
     let priors = prior_fleet_keys(&vault, vault_seed);
     let doc = std::iter::once(fleet_key).chain(priors.iter().rev()).find_map(|k| fgtw::space::open(sealed, handle_proof, k).ok()).ok_or("a sibling's space opens under no fleet key this device holds")?;
     let kk = fgtw::space::kind_key(fleet_key);
-    let remote = space_under(&doc, &kk)?;
+    // A sibling still on version 0 pushes the old shape: read converted, so its push merges instead of erroring at every push until it updates.
+    let (remote, _) = space_from_doc(&doc, &kk)?;
     // The held copy re-keyed under the current fleet key counts as a change: it is written back so the kinds on disk match the key.
     let (mut space, rekeyed) = match vault.read_addr(&space_addr(identity_seed)).map_err(|e| format!("space read: {e}"))? {
         Some(d) => match space_from_doc(&d, &kk) {

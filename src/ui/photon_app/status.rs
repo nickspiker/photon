@@ -678,7 +678,10 @@ impl PhotonApp {
                                     }
                                     e.1
                                 };
-                                if ladders >= 2 && lane_testimony {
+                                // The same hold as the anchor branch (review 2026-12-02): nothing heard from the friend since the last rotation means their device may not hold this friendship's keys, and another fresh lane changes nothing; a photon or an ACK from them lifts it.
+                                if ladders >= 2 && lane_testimony && chains.rotation_unheard {
+                                    crate::logf!("LANE: peer's head for our lane STUCK at {} thru {} ladders, but nothing heard from them since the last rotation — holding the lane", tip, ladders);
+                                } else if ladders >= 2 && lane_testimony {
                                     if let Some((dead, fresh, retired)) = chains.rotate_our_lane() {
                                         crate::logf!("LANE: peer's head for our lane STUCK at {} thru {} exhaust→re-arm ladders ({} pending(s)) — rotated {}... to {}..., re-serving on the fresh lane", tip, ladders, retired, hex::encode(&dead[..4]), hex::encode(&fresh[..4]));
                                         rotated_fids.push(*fid);
