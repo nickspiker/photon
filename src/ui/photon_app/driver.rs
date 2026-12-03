@@ -2624,8 +2624,12 @@ impl FluorApp<Px> for PhotonApp {
                 EventResponse::Pass
             }
             Event::KeyboardInput { event: kev, .. } => {
-                // The wave screen takes no typing: keys must not reach the conversation's compose box behind it.
+                // The wave screen takes no typing: keys must not reach the conversation's compose box behind it. Escape (Android's back lands here too) minimises a wave that is ringing out or talking to the compact bar, the same as its ‹ Contact button, so the person is never held on the panel; a ring stays until answered or declined.
                 if self.wave_screen() {
+                    if kev.state == ElementState::Pressed && matches!(kev.logical_key, Key::Named(NamedKey::Escape)) && !ctx.modifiers.shift_key() && matches!(self.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
+                        self.minimize_wave_to_contact();
+                        ctx.window.request_redraw();
+                    }
                     return EventResponse::Handled;
                 }
                 // Any keystroke dismisses the standing hints (event-driven — never hover or time).
@@ -3692,6 +3696,15 @@ impl FluorApp<Px> for PhotonApp {
         if !self.wave_minimized && self.wave_field_watched() && self.active_wave.as_ref().map_or(false, |c| matches!(c.phase, crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
             self.mark_dirty();
             { needs_redraw = true; self.note_redraw(); }
+        }
+        // Minimised with a beam flowing: every fourth new picture repaints the scene for the bar's thumbnail (the edge is the picture, not a clock; a quarter of the camera's rate keeps a conversation being typed into from redrawing whole at 30 Hz).
+        if self.wave_minimized && self.active_wave.as_ref().map_or(false, |c| matches!(c.phase, crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
+            let gen = crate::wave::beam_session::PICTURE_GEN.load(std::sync::atomic::Ordering::Relaxed);
+            if gen - self.bar_picture_gen >= 1 << 2 {
+                self.bar_picture_gen = gen;
+                self.mark_dirty();
+                { needs_redraw = true; self.note_redraw(); }
+            }
         }
         // An ACTIVE wave repaints once a second (field 2026-09-12: the wakeups flowed at 2 Hz but nothing marked the scene, so the timer, the live stats and the path ring froze on their first frame).
         if self.active_wave.as_ref().map_or(false, |c| matches!(c.phase, crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {

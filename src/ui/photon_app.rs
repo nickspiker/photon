@@ -2159,6 +2159,8 @@ pub struct PhotonApp {
     rows_load: Option<rows_load::RowsLoad>,
     /// The last frame the ACTIVE wave screen was repainted for its own sake: the timer, the live stats and the ring change at most once a second (Nick 2026-09-12: "wave screen should update at most every second").
     last_wave_redraw: Option<std::time::Instant>,
+    /// The beam picture generation the compact bar's thumbnail last painted (`beam_session::PICTURE_GEN`): minimised, a new picture is the edge that repaints the scene, every fourth one, so the thumbnail moves without the whole frame redrawing at the camera's rate under someone typing.
+    bar_picture_gen: u64,
     /// Attachment fetches in flight, by content hash (see [`FetchAsk`]). A request that gets no answer — the holder dozing, the frame lost — used to leave the row at "fetching" forever; the retry tick moves an ask whose device went quiet to the next device and lets go after a bounded run of fruitless asks (field 2026-09-12: the desktop asked for a wave at 23:55 and nothing ever came back).
     attach_fetch_inflight: crate::linear_map::SortedMap<[u8; 32], FetchAsk>,
     /// The last attachment frame (blob, manifest or chunk) heard from each device, stamped as it arrives: a device streaming ANY of our asks is not quiet, so none of its queued asks moves on (it serves them one after another).
@@ -2354,7 +2356,7 @@ pub struct PhotonApp {
     group_signals_parked: Vec<group_wave::ParkedGroupSignal>,
     /// Live photons that arrived ahead of their chain and wait in the gap buffer, by (conversation, eagle time): if the history walk delivers one, it rings as live (conversation.rs) instead of landing silent as recovered history.
     live_gap_rows: Vec<(crate::types::ConversationId, i64)>,
-    /// Wave overlay controls — retained fluor Buttons (no hand-rolled pills). Painted front-first on EVERY screen (a ring must be answerable from wherever the user is — docs/waves.md); registered cross-screen in `visit_app_widgets` so hover/press/dispatch ride the same walk as every other Button. `wave_status_btn` is a non-interactive label chip (full-brightness, never in the walk, never stamped). `wave_start_btn` = ☎ Wave (conversation, no live wave); `wave_action_btn` = Answer / Hang up / Keep (phase decides the verb); `wave_decline_btn` = Decline / Delete (ringing/ended only).
+    /// Wave overlay controls — retained fluor Buttons (no hand-rolled pills). Painted front-first on EVERY screen (a ring must be answerable from wherever the user is — docs/waves.md); registered cross-screen in `visit_app_widgets` so hover/press/dispatch ride the same walk as every other Button. `wave_status_btn` is the compact bar's chip: a label while the panel shows, and minimised the tap that brings the panel back (walked and stamped only then). `wave_start_btn` = ☎ Wave (conversation, no live wave); `wave_action_btn` = Answer / Hang up / Keep (phase decides the verb); `wave_decline_btn` = Decline / Delete (ringing/ended only).
     wave_status_btn: Option<Button>,
     wave_start_btn: Option<Button>,
     /// Beam (video) — a stub button, rendered disabled beside the Wave button until video lands. Never dispatches.
@@ -3581,6 +3583,7 @@ impl PhotonApp {
             resume_vault_rx: None,
             rows_load: None,
             last_wave_redraw: None,
+            bar_picture_gen: 0,
             attach_fetch_inflight: crate::linear_map::SortedMap::new(),
             attach_heard: crate::linear_map::SortedMap::new(),
             attach_expect_pushes: Vec::new(),
@@ -4792,6 +4795,12 @@ impl PhotonApp {
             // The action button is live in EVERY phase (Answer / End wave / Hang up / Keep).
             if let Some(b) = self.wave_action_btn.as_mut() {
                 f(b);
+            }
+            // Minimised, the compact bar's chip is the way back to the full wave screen; it is walked exactly where it is stamped (render.rs, the bar).
+            if self.wave_minimized && matches!(phase, WavePhase::Active | WavePhase::Outgoing) {
+                if let Some(b) = self.wave_status_btn.as_mut() {
+                    f(b);
+                }
             }
             // A pair's wave or a group's (`wave_phase`): a group wave's controls walked nowhere until 2026-10-31. The gates are the paint's and the hit stamp's (render.rs, the dock): a control is walked exactly where it is drawn.
             let can_beam = crate::wave::beam_session::camera_usable();

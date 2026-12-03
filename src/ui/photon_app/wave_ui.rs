@@ -378,6 +378,18 @@ impl PhotonApp {
             }
             any = true;
         }
+        // The compact bar's chip (and the beam thumbnail beside it): a tap brings the full wave screen back (the owner, 2026-12-02: minimised, there was no way back).
+        if self
+            .wave_status_btn
+            .as_mut()
+            .map(|b| b.take_click())
+            .unwrap_or(false)
+        {
+            if self.wave_minimized && matches!(phase, Some(WavePhase::Active | WavePhase::Outgoing)) {
+                self.restore_wave_screen();
+            }
+            any = true;
+        }
         if any {
             ctx.window.request_redraw();
         }
@@ -394,20 +406,27 @@ impl PhotonApp {
         self.active_wave.as_ref().map(|c| c.phase).or_else(|| self.group_wave.as_ref().map(|w| w.screen_phase()))
     }
 
-    /// Minimize the in-wave full-screen to the app-wide strip / compact bar and navigate to the peer's conversation, so messaging + scrolling stay live during the wave. The wave keeps running (only the modal panel yields).
-    fn minimize_wave_to_contact(&mut self) {
+    /// Minimize the in-wave full-screen to the app-wide compact bar and ENTER the peer's conversation (the conversation screen itself, not only the active id: a wave answered from the contacts list used to leave the list showing with the conversation silently active), so messaging, scrolling and the way back to the list stay live during the wave. The wave keeps running (only the modal panel yields); the bar's chip brings the panel back.
+    pub(super) fn minimize_wave_to_contact(&mut self) {
         self.wave_minimized = true;
         if let Some(gi) = self.group_wave.as_ref().and_then(|w| self.molecule_rosters.iter().position(|(g, _)| *g == w.gid)) {
-            self.open_molecule_conversation(gi);
+            self.enter_molecule(gi);
             self.mark_dirty();
             return;
         }
         let peer = self.active_wave.as_ref().map(|c| c.peer_handle_hash);
         if let Some(peer) = peer {
             if let Some(ci) = self.contact_index_by_handle_hash(&peer) {
-                self.open_conversation_with(ci);
+                self.enter_pair_conversation(ci);
             }
         }
+        self.mark_dirty();
+    }
+
+    /// The full wave screen back from the compact bar (its chip or thumbnail tapped): the panel owns the device again, wherever the person had navigated to; that screen and its conversation stay as they were underneath.
+    pub(super) fn restore_wave_screen(&mut self) {
+        self.wave_minimized = false;
+        self.change_focus(None);
         self.mark_dirty();
     }
 
@@ -1850,6 +1869,8 @@ impl PhotonApp {
         crate::wave::spool::beam_disarm();
         let mut beam = self.beam_ticket.take();
         Self::stop_ring_alert_platform();
+        // Whether the person was LOOKING at the wave: the recording lands them in its conversation only then. Minimised, they may be writing to someone else (the owner, 2026-12-02: navigate to other people and send pigeons during a wave), and an ending wave must not pull them off that screen.
+        let shown = !self.wave_minimized;
         self.wave_minimized = false;
         let peer = self.active_wave.as_ref().map(|c| c.peer_handle_hash);
         let was_origin = self.active_wave.as_ref().map(|c| c.we_are_origin).unwrap_or(false);
@@ -1879,7 +1900,9 @@ impl PhotonApp {
                 if let Some(ticket) = ticket {
                     // Recorded by default: the transcode lands the recording row against this wave row. Land the user in the conversation so the card shows up where it lives.
                     self.spawn_keep_transcode(ticket, peer, offer_osc, seed, wave_id8, engine_thread, beam.take());
-                    self.open_conversation_with(ci);
+                    if shown {
+                        self.enter_pair_conversation(ci);
+                    }
                 }
             }
         }

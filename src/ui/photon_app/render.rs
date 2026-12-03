@@ -1403,6 +1403,17 @@ impl PhotonApp {
                 let bar_w = buf_w as f32 * 0.9; // window-relative width — a bar spans the window
                 let x0 = (buf_w as f32 - bar_w) * 0.5;
                 let gap = unit * 0.5;
+                // A beam's picture rides the bar as a thumbnail: a square the bar's height at its left, claimed for the chip's tap (so it brings the panel back too) before it paints, letterboxed by the same painter as the stage; the chip gives it room. No picture flowing (a wave, or a beam before its first frame): the chip takes the whole span.
+                let pic = crate::wave::beam_session::picture();
+                let thumb = pic.as_ref().map_or(0., |_| pill_h + gap);
+                if let Some(p) = pic.as_ref() {
+                    if let Some(id) = self.wave_status_btn.as_ref().map(|b| b.hit_id()) {
+                        claim_hit_rect_under(&mut chrome.hit_test_map, canvas.pixels, buf_w, buf_h, x0 as isize, y0 as isize, (x0 + pill_h) as isize, (y0 + pill_h) as isize, id);
+                    }
+                    super::wave_field::paint_picture_in(&mut canvas, x0 as usize, y0 as usize, pill_h as usize, p);
+                }
+                let x0 = x0 + thumb;
+                let bar_w = bar_w - thumb;
                 let mut status = match phase {
                     crate::wave::WavePhase::Outgoing if self.active_wave.as_ref().is_some_and(|w| w.beam) => tr(Msg::BeamingName(name)).into_owned(),
                     crate::wave::WavePhase::Outgoing => tr(Msg::WavingName(name)).into_owned(),
@@ -1424,14 +1435,15 @@ impl PhotonApp {
                 } else {
                     bar_w - status_w - gap
                 };
-                // Status chip — a non-interactive label (full brightness, not in the widget walk, no id of its own).
+                // Status chip: the way back to the full wave screen (the owner, 2026-12-02: minimised, there was none). Its own id, walked in `visit_app_widgets` while minimised, dispatched in `dispatch_wave_button_clicks`; it hides what is behind it wherever it shows, rim and all.
                 if let Some(b) = self.wave_status_btn.as_mut() {
                     b.set_rect(x0 + status_w * 0.5, cy, status_w, pill_h);
                     b.set_font_size(wave_font);
                     b.set_label(status);
-                    b.render_content_into(&mut canvas, 0., 0., ctx.text, None, None, HIT_NONE);
-                    // A label in front of the screen, with no click of its own: it hides what is behind it wherever it shows, rim and all.
-                    b.stamp_hit_into(&mut chrome.hit_test_map, buf_w, buf_h, HIT_BLOCK);
+                    b.set_enabled(true);
+                    let id = b.hit_id();
+                    b.render_content_into(&mut canvas, 0., 0., ctx.text, None, None, id);
+                    b.stamp_hit_into(&mut chrome.hit_test_map, buf_w, buf_h, id);
                 }
                 let ax = x0 + status_w + gap;
                 let a_label = tr(match phase {

@@ -441,6 +441,7 @@ Ringing in, ringing out and talking share one layout: the avatar square at the t
 
 - **Who is shown:** each party appears once it is in the wave. Ringing out shows only our avatar; ringing in shows only theirs, with the relationship-coloured living circle breathing around it; answered, both, each with its level ring.
 - **Bottom row:** ringing in, Reject (silent) · **Wave back** · Decline (tells them). Ringing out and talking, ‹ Contact (minimise) · **End wave** · the route (Android). The thumb that answers is already on End wave.
+- **Minimised:** ‹ Contact (or Escape, Android's back) lands on the peer's conversation with the wave running behind a compact bar at the top of every screen: the status chip, a beam's live thumbnail at its left, and Hang up. The rest of the app is live underneath: back to the list, into anyone else's conversation, a pigeon sent, a file dropped. A tap on the chip or the thumbnail brings the full panel back wherever the person is; a wave ending while minimised leaves them on the screen they were on (looking at the panel, it lands them in the wave's conversation, where the recording appears).
 - **Gone until they work:** + Handle, Beam toggle, Beam back.
 - Placing a wave opens this screen at once; there is no intermediate screen or top bar.
 
