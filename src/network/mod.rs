@@ -11,7 +11,6 @@ pub mod message_package;
 pub mod pairing_beacon;
 pub mod pairing_nfc;
 pub mod peer_release;
-#[cfg(not(any(target_os = "android", target_os = "ferros")))]
 pub mod pt;
 pub mod rank;
 pub mod pigeon;
@@ -31,6 +30,5 @@ pub use clutch_jobs::{
     ClutchCeremonyResult, ClutchKemDecapResult, ClutchKemEncapResult, ClutchKeygenResult,
 };
 pub use handle_query::{HandleQuery, QueryResult};
-#[cfg(not(any(target_os = "android", target_os = "ferros")))]
 pub use pt::PTManager;
 pub use status::{StatusChecker, StatusUpdate};

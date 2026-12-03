@@ -1856,7 +1856,8 @@ impl PhotonApp {
             crate::platform::audio::play_end_sweep();
         }
         // A beam: offered as one, or this device beaming, read before the camera is retired below; a kept beam video marks the row too (the video keep).
-        let was_beam = self.active_wave.as_ref().is_some_and(|c| c.beam || c.beam_tx.is_some()) || self.beam_ticket.is_some();
+        // A beam is a wave that carried video: ours sent (beam_tx) or theirs offered (beam). The spool ticket says nothing (Save beam video arms one for every wave, and a plain wave read as "a beam with Jeff", 2026-12-03).
+        let was_beam = self.active_wave.as_ref().is_some_and(|c| c.beam || c.beam_tx.is_some());
         // The engine thread outlives `stop()` by the fill drain (engine.rs: the peer hands back the windows we lost); the keep joins it before reading the spool.
         if let Some(w) = self.active_wave.as_mut() {
             // The sender's join (capture thread + AVCaptureSession stopRunning) and a camera still opening finish on a worker, never here.

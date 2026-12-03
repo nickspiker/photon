@@ -1059,6 +1059,24 @@ class PhotonActivity : AppCompatActivity(), SurfaceHolder.Callback, Choreographe
         }
     }
 
+    /** Once per run, after a ring that Android 14+ kept off the lock screen (the Service's fullScreenDenied): the system page with the one switch, "Allow full-screen notifications", for this app. Nothing stored: a run that never rings never asks, and a switch already on is never asked for. */
+    private var askedFullScreenRing = false
+    private fun askFullScreenRingOnce() {
+        if (Build.VERSION.SDK_INT < 34 || askedFullScreenRing) return
+        val svc = PhotonConnectionService.live ?: return
+        if (!svc.fullScreenDenied) return
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.canUseFullScreenIntent()) {
+            svc.fullScreenDenied = false
+            return
+        }
+        askedFullScreenRing = true
+        try {
+            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).setData(android.net.Uri.parse("package:$packageName")))
+            PhotonLog.i(TAG, "wave: full-screen notifications are off for Photon — opened the system switch (a ring cannot reach the lock screen until it is on)")
+        } catch (e: Exception) { PhotonLog.w(TAG, "wave: could not open the full-screen notification switch", e) }
+    }
+
     /** Show over the lock screen and turn the screen on while a wave rings or runs; back to normal when it ends (the Service clears it from stopWaveAudio). API 27+; older devices keep the window-flag path unset and simply ring behind the lock. */
     fun setWaveLockScreenFlags(on: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -1095,6 +1113,7 @@ class PhotonActivity : AppCompatActivity(), SurfaceHolder.Callback, Choreographe
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) micRefused = false
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cameraRefused = false
         reportGrants()
+        askFullScreenRingOnce()
         setWaveKeepScreenOn(PhotonConnectionService.live?.waveAudioRunning == true)
         if (!networkCallbackRegistered) {
             try {

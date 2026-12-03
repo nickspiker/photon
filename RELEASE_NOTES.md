@@ -6,6 +6,10 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **Echo on a phone whose own voice processing lets the far voice thru.** When the connect sweep shows the phone's canceller leaving most of the speaker in the mic, Photon now ducks and lowers the far voice itself instead of trusting the phone. A growing echo on a Samsung loudspeaker was this.
+- **Every wave starts on the best route.** Wired, then Bluetooth, then the earpiece, then the loudspeaker; a beam takes the loudspeaker before the earpiece. A route you pick during a wave lasts that wave.
+- **Rings on the lock screen (Android 14 and up).** If Android has full-screen notifications switched off for Photon, a ring cannot reach the lock screen; Photon now opens that switch for you the next time you are in the app.
+- **A wave with Save beam video on no longer shows as a beam.**
 - **Windows forgets your session when the computer restarts, like every other platform.** Before, a Windows restart came back already signed in whatever the auto-attest setting said. Sleep and hibernate still bring you back where you were.
 - **A photon to a friend you can only reach thru the relay is confirmed right away.** The confirmation used to try the dead direct path first; it now comes back the way the message went.
 - **Photon refuses to start over data it cannot read.** If this computer's security chip stops answering, you see the red storage warning instead of an empty contact list written over the real one.

@@ -790,10 +790,16 @@ pub fn set_duck_coupling(coupling: f32) {
             crate::logf!("WAVE: sweep coupling {:.4} under the phone's voice processing; the live check's duck stands (the canceller leaked this wave)", coupling);
             return;
         }
-        // The sweep still measures (the number says what the vendor's canceller left of the chirp), but the duck and the loss stay down: the canceller is the vendor's.
-        DUCK_DEPTH_Q32.store(0, Ordering::Relaxed);
-        RX_LOSS_Q32.store(crate::wave::qgain::UNITY, Ordering::Relaxed);
-        crate::logf!("WAVE: duck depth 0‰, receive loss 1000‰ — the phone's voice processing owns echo (sweep coupling {:.4})", coupling);
+        // The sweep's number says what the vendor's canceller LEFT of the chirp: a route it cleaned (under the duck's threshold) is the vendor's to own, and the duck and the loss stay down; a route it did not (Jeff's S25 Ultra on its loudspeaker, 2026-12-03: 0.30 left of the chirp at 7 percent volume, the AGC behind it then lifting the far voice back to the plan level whenever he was silent, a loop gain past one and a growing echo at any volume) gets the duck and the receive loss exactly as a route with no processing would, because the processing is not doing the job.
+        if coupling <= DUCK_COUPLING_FULL {
+            DUCK_DEPTH_Q32.store(0, Ordering::Relaxed);
+            RX_LOSS_Q32.store(crate::wave::qgain::UNITY, Ordering::Relaxed);
+            crate::logf!("WAVE: duck depth 0‰, receive loss 1000‰ — the phone's voice processing owns echo (sweep coupling {:.4}, under the duck's {:.4})", coupling, DUCK_COUPLING_FULL);
+            return;
+        }
+        crate::logf!("WAVE: the phone's voice processing left {:.4} of the sweep on this route (the duck's threshold is {:.4}) — Photon's duck and receive loss apply as on a route with no processing", coupling, DUCK_COUPLING_FULL);
+        DSP_LEAK_SEEN.store(true, Ordering::Relaxed);
+        apply_coupling(coupling);
         return;
     }
     apply_coupling(coupling);
@@ -2176,9 +2182,7 @@ mod android {
             return true;
         }
         clear_queues();
-        // The wave starts on the user's own pick when that device is here (Kotlin's routeWaveAudio).
-        // The wave_service_* calls log their own failures.
-        crate::platform::jni_android::wave_service_str("setPreferredRoute", &super::picked_route().unwrap_or_default());
+        // Every wave starts on Kotlin's route ladder (routeWaveAudio: wired, Bluetooth, earpiece, loudspeaker; a beam swaps the last two), never on a remembered pick (Nick 2026-12-03); the pill's pick lasts its wave. The wave_service_* calls log their own failures.
         crate::platform::jni_android::wave_service_void("startWaveAudio");
         if crate::platform::audio_aaudio::start() {
             true

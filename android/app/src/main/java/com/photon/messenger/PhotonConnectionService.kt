@@ -896,6 +896,8 @@ class PhotonConnectionService : Service() {
         nm.notify(WAVE_NOTIFICATION_ID, notification)
         // Android 14+ gates full-screen intents behind a user-grantable special access; when it's denied the FSI is silently stripped and the wave is just a shade entry. Log the truth so a field pull names it (the fix is Settings → Apps → Photon → "full-screen notifications").
         val fsi = if (Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true
+        // Remembered for the screen: the next time the person is in the app it opens the one switch that lets a ring reach the lock screen (Jeff's S25 Ultra, 2026-12-03: every ring was a shade entry and the lock screen stayed black).
+        fullScreenDenied = !fsi
         PhotonLog.i(TAG, "wave notification posted (channel=$WAVE_CHANNEL_ID fullScreenIntent=${if (fsi) "granted" else "DENIED - shade only"})")
         startRingLoop(wav, gapMs)
         vibrateChirp(timings, amplitudes, repeat = true)
@@ -1241,6 +1243,8 @@ class PhotonConnectionService : Service() {
     /** The route the user last picked on this device (Rust hands it over before every start; "" = none): the wave starts there when it is available. */
     @Volatile private var preferredRoute = ""
     fun setPreferredRoute(id: String) { preferredRoute = id }
+    /** A ring was posted while Android 14+ withheld full-screen notifications from Photon: the screen asks for the switch once per run (PhotonActivity.askFullScreenRingOnce). */
+    @Volatile var fullScreenDenied = false
 
     /** A communication device's route id — the same names the route mirror uses. */
     private fun routeIdOf(d: android.media.AudioDeviceInfo): String = when (d.type) {
@@ -1265,27 +1269,33 @@ class PhotonConnectionService : Service() {
         val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
         try {
             if (on) {
-                // THE EARPIECE IS THE DEFAULT (Nick 2026-10-01: "default to earpiece unless the user has chosen or chooses otherwise or the hardware bringup fails, that's it"). The user's own pick first, when that device is here; otherwise the built-in earpiece; the loudspeaker only when there is no earpiece to route or the platform refuses it. A connected headset is one tap away on the route pill, never assumed.
+                // EVERY WAVE STARTS ON THE SAME LADDER (Nick 2026-12-03: "it should always go back to wired > BT > headset > loudspeaker for every start of a wave; for a beam we would swap the last two"): a pick made with the route pill lasts the wave it was made in and no longer (preferredRoute is cleared at stop), so a wave never opens on last week's loudspeaker. A wave: wired, Bluetooth, the earpiece, the loudspeaker. A beam: wired, Bluetooth, the loudspeaker, the earpiece (the phone is held to be looked at, not to the ear).
                 val avail = am.availableCommunicationDevices
-                val picked = if (preferredRoute.isNotEmpty()) avail.firstOrNull { routeIdOf(it) == preferredRoute } else null
-                val earpiece = avail.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
-                var routed = false
-                if (picked != null) {
-                    val ok = am.setCommunicationDevice(picked)
-                    earpieceRouted = ok && picked.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-                    routed = ok
-                    PhotonLog.i(TAG, "waveAudio: start route ${picked.productName} (type ${picked.type}) — the user's pick ${if (ok) "set" else "REFUSED"}")
+                val beam = beamWanted || beamRunning
+                val rank = { d: android.media.AudioDeviceInfo ->
+                    when (d.type) {
+                        android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_USB_DEVICE -> 0
+                        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO, android.media.AudioDeviceInfo.TYPE_BLE_HEADSET, android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER -> 1
+                        android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> if (beam) 3 else 2
+                        android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> if (beam) 2 else 3
+                        else -> 4
+                    }
                 }
-                if (!routed && earpiece != null) {
-                    val ok = am.setCommunicationDevice(earpiece)
-                    earpieceRouted = ok
-                    routed = ok
-                    PhotonLog.i(TAG, "waveAudio: start route earpiece (the default) ${if (ok) "set" else "REFUSED"}")
+                var routed = false
+                for (d in avail.sortedBy(rank)) {
+                    if (rank(d) == 4) break
+                    val ok = am.setCommunicationDevice(d)
+                    PhotonLog.i(TAG, "waveAudio: start route ${d.productName} (type ${d.type}, ${if (beam) "beam" else "wave"} ladder) ${if (ok) "set" else "REFUSED, next"}")
+                    if (ok) {
+                        earpieceRouted = d.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                        routed = true
+                        break
+                    }
                 }
                 if (!routed) {
                     am.clearCommunicationDevice()
                     earpieceRouted = false
-                    PhotonLog.i(TAG, "waveAudio: no earpiece could be routed — loudspeaker")
+                    PhotonLog.i(TAG, "waveAudio: no route on the ladder could be set — the system's default")
                 }
             } else {
                 am.clearCommunicationDevice()
@@ -1439,6 +1449,8 @@ class PhotonConnectionService : Service() {
     /** Called from Rust at hangup, after its streams are closed. */
     fun stopWaveAudio() {
         waveAudioRunning = false
+        // The route pill's pick was for this wave alone: the next wave starts on the ladder.
+        preferredRoute = ""
         routeWaveAudio(false)
         leaveCallAudio()
         releaseWaveWifiLock()
