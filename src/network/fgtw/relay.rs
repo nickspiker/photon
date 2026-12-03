@@ -8,6 +8,20 @@ use super::Keypair;
 
 use crate::network::http::SEED_HTTPS as FGTW_URL;
 
+/// The relay's HTTP client, ONE PER OS THREAD and reused (TICKETS bootstrap residue e: a client was built, and a TLS handshake paid, on every relayed frame): reqwest pools connections per client, so the second frame to fgtw.org from a thread rides the first one's warm connection.
+/// Per thread, not process-wide: a pooled connection is driven by the runtime that opened it, and relayed frames leave from two (the status checker's own current-thread runtime and the process-wide one in http.rs), so one shared client could hand a connection to a runtime that no longer drives it after the other thread restarts. A thread's client lives exactly as long as its runtime does.
+/// The ten-second budget is the old per-client one.
+#[cfg(not(target_os = "ferros"))]
+fn relay_client() -> reqwest::Client {
+    thread_local! {
+        static CLIENT: reqwest::Client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .expect("build the relay's reqwest client");
+    }
+    CLIENT.with(|c| c.clone())
+}
+
 /// The most a relayed frame may be, in bytes (security audit NET-09): the ~548 KB CLUTCH offer is the largest thing the relay carries whole, so 1 MiB holds it with room; the pipe socket and the envelope peel both refuse past it.
 pub const RELAY_FRAME_LIMIT: usize = 1 << 20;
 
@@ -177,10 +191,7 @@ async fn relay_send(
     if honour_closed && pipe_known_closed(recipient_pubkey) {
         return Err("relay: recipient offline (frame discarded)".to_string());
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| format!("Failed to create client: {}", e))?;
+    let client = relay_client();
 
     // Build relay VSF
     let vsf_bytes = build_signed_vsf(
