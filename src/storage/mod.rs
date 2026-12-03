@@ -34,8 +34,9 @@ pub fn open_session_vault(
 ) -> Result<std::sync::Arc<FlatStorage>, StorageError> {
     install_device_secret(device_secret);
     let vault = device_vault().ok_or_else(|| StorageError::Vault("device vault unavailable".to_string()))?;
-    vault.set_identity(identity_seed)?;
+    // The salt (a chip round trip) before the identity is set: an identity write between the two would seal under the v0 key and never be re-sealed once the mark is there.
     let (salt, prior_salt) = vault_salt(&vault)?;
+    vault.set_identity(identity_seed)?;
     vault.set_domain_key(kete::derive_domain_key(APP.id, &key_root, &salt))?;
     // The salt this vault sealed under before the chip's (the device-scope bytes of the first conversion): its values open under their key until the pass has re-sealed them.
     if let Some(prior) = prior_salt {
@@ -100,6 +101,12 @@ fn vault_salt(vault: &FlatStorage) -> Result<([u8; 32], Option<[u8; 32]>), Stora
     if let Some(salt) = device {
         return Ok((salt, None));
     }
+    // A vault already sealed under a salt (the conversion's mark is there) that now has neither: the chip stopped answering after the device-scope salt moved into it (a TPM cleared, a Windows reset, the device node's permissions). A salt minted here would open nothing, and the loaders would write empty lists over the sealed ones (the review of 2026-12-02), so the open refuses and the red banner says so; the chip answering again opens the vault as before.
+    if vault.read_device("vault/domain_keys")?.is_some() {
+        crate::log("STORAGE: the vault's salt is unreadable — the security chip does not answer and the device scope holds none; nothing opens until it does");
+        flag_vault_data_lost();
+        return Err(StorageError::Vault("the vault's salt is unreadable: the security chip does not answer and the device scope holds none".to_string()));
+    }
     let mut salt = [0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut salt);
     vault.write_device("vault/salt", &salt)?;
@@ -152,8 +159,16 @@ pub fn spawn_domain_key_conversion(vault: std::sync::Arc<FlatStorage>) {
     let Some(dk) = vault.domain_key() else {
         return;
     };
+    // Once per domain key per process: the resume reaches the rows-loaded edge from two places (launch.rs and the resume thread's finish), and a second walk would decrypt the whole vault again to find everything already sealed.
+    static STARTED: std::sync::Mutex<Option<[u8; 32]>> = std::sync::Mutex::new(None);
+    let mark = blake3::hash(&dk);
+    if let Ok(mut g) = STARTED.lock() {
+        if *g == Some(*mark.as_bytes()) {
+            return;
+        }
+        *g = Some(*mark.as_bytes());
+    }
     let spawned = std::thread::Builder::new().name("vault-rekey".into()).spawn(move || {
-        let mark = blake3::hash(&dk);
         if vault.read_device("vault/domain_keys").ok().flatten().is_some_and(|m| m.as_slice() == mark.as_bytes()) {
             return;
         }
@@ -168,6 +183,14 @@ pub fn spawn_domain_key_conversion(vault: std::sync::Arc<FlatStorage>) {
                     done.unopened,
                     t.elapsed().as_millis()
                 );
+                // The mark says every value is under this key: a value no key here opened (unopened) is not, so the mark waits and the next launch walks again; a pass that opened nothing at all is the red banner, the vault is unreadable here.
+                if done.unopened > 0 {
+                    crate::logf!("STORAGE: {} value(s) opened under no key this device holds — the conversion's mark waits for a walk that opens them all", done.unopened);
+                    if done.resealed == 0 && done.already == 0 {
+                        flag_vault_data_lost();
+                    }
+                    return;
+                }
                 crate::log_err!(vault.write_device("vault/domain_keys", mark.as_bytes()), "STORAGE: the domain-key conversion's mark");
                 // The salt moved into the chip and every value is under its key now: the device-scope salt has nothing left to open and goes.
                 if DEVICE_SALT_RETIRES.swap(false, std::sync::atomic::Ordering::Relaxed) {

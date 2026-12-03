@@ -5064,7 +5064,7 @@ impl PhotonApp {
                     self.show_opening();
                 } else {
                     // No thread: open inline, the old way, rather than never becoming Ready.
-                    let opened = super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(identity_seed, vault_seed, device_secret), &pids, t_boot);
+                    let opened = super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(identity_seed, crate::storage::key_root_for(&identity_seed, &vault_seed), device_secret), &pids, t_boot);
                     self.resume_vault_rx = None;
                     self.finish_resume_load(Some(remembered), opened, t_boot);
                 }
