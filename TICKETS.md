@@ -111,6 +111,7 @@ Last full sweep: 2026-10-06 (every entry re-verified against the code and `git l
 
 ## WATCH — verify from the next log round, no work until then
 
+- The desktop's cloud contacts backup: every start since its re-key logged `Cloud: contacts backup upload (after open) failed: slot_owned` (the worker bound the slot to the first writer's device key; the slot's name is the device secret's, kept across a re-key). Worker 6844c58 (2026-12-02) moves the slot to a current fleet member when the stored owner is no longer one. VERIFY at the next desktop start: no `slot_owned` line, a `blob-rebind` activity entry.
 - `SHADOW SEAM` lines identify remaining stale-era chains blobs worth re-keying (none in the 2026-10-06 desktop day).
 - Status-pass profile lines (`top arms:`): 2026-10-06 desktop logged `status pass 7433ms … top arms: Online 7433ms x1` (15:03:32, during a history-page burst) and a 1733 ms Online pass at 15:43 — the Online arm's record loop (lane wedge heal + stall recovery, status.rs:450+) is the new suspect; HistoryPage/Request and ChainSync remain the standing ones.
 - FSTATE ping-pong should be quiet now that the era wedge heals; if it ever matters again, suppress the weave-seal bump when `woven` re-asserts an unchanged value.

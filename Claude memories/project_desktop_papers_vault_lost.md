@@ -15,3 +15,5 @@ Leviathan itself was recovered by hand: the vault was renamed in place and the c
 
 **Why:** the fallback had no way back to a papers key the fleet already lists.
 **How to apply:** if another desktop reports "add this one?" after a reboot, check the start log for which root it ran on and for any census lines. The original deletion is still open: watch for a census line naming a `.vsf` ring on a desktop.
+
+**2026-12-02 night — a consequence of the re-key found in the desktop log:** every start logged `Cloud: contacts backup upload (after open) failed: slot_owned` — the worker bound the backup slot to the FIRST device key that wrote it, and the slot's name comes from the device secret (kept across the re-key), so the re-keyed desktop could never update its own backup. Worker fix 6844c58 (deployed): the slot moves to a current fleet member when the stored owner key is no longer one; a still-current owner stays refused (a twin install). Verify at the desktop's next start: no `slot_owned` line, a `blob-rebind` entry in the worker's activity log.

@@ -2627,7 +2627,14 @@ impl FluorApp<Px> for PhotonApp {
             Event::KeyboardInput { event: kev, .. } => {
                 // The wave screen takes no typing: keys must not reach the conversation's compose box behind it. Escape (Android's back lands here too) minimises a wave that is ringing out or talking to the compact bar, the same as its ‹ Contact button, so the person is never held on the panel; a ring stays until answered or declined.
                 if self.wave_screen() {
-                    if kev.state == ElementState::Pressed && matches!(kev.logical_key, Key::Named(NamedKey::Escape)) && !ctx.modifiers.shift_key() && matches!(self.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
+                    let escape = kev.state == ElementState::Pressed && matches!(kev.logical_key, Key::Named(NamedKey::Escape));
+                    // The deliberate quit chord reaches the host from here too (the viewer forwards it the same way).
+                    if escape && ctx.modifiers.shift_key() {
+                        self.exit_requested = true;
+                        return EventResponse::Close;
+                    }
+                    // The first press only: a held key's repeats would otherwise walk on thru the conversation's back and out of the app.
+                    if escape && !kev.repeat && matches!(self.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
                         self.minimize_wave_to_contact();
                         ctx.window.request_redraw();
                     }
@@ -3100,7 +3107,7 @@ impl FluorApp<Px> for PhotonApp {
                 .as_ref()
                 .map_or(false, |c| c.phase == crate::wave::WavePhase::Ringing)
             // The wave field ripples with every audio frame while an Active wave owns the screen: the audio is the edge, the display rate is how often it is shown.
-            || (!self.wave_minimized && self.wave_field_watched() && self.active_wave.as_ref().map_or(false, |c| matches!(c.phase, crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)));
+            || (!self.wave_minimized && self.wave_field_watched() && matches!(self.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)));
         // While the proof runs the attest band moves at PROVING_FRAME_EVERY (tick), not at every display frame.
         let proving_anim = matches!(self.state, AppState::Launch(LaunchState::Attesting)) && proving;
         let anim = animating
@@ -3124,10 +3131,7 @@ impl FluorApp<Px> for PhotonApp {
         // Periodic own-chain re-fold (the fleet-membership doorbell) — only where advance_protocol runs it: a Settings page someone is watching.
         let fleet_refold = self.fleet_refold_due_at(now);
         // Live wave timer: an Active wave recomputes its duration each frame, so it needs frames flowing — but only at ~2 Hz (seconds granularity), not the pulse's full rate. A minimized Active wave still ticks so the strip's timer stays honest. Ringing already animates at full rate above.
-        let wave_timer = self
-            .active_wave
-            .as_ref()
-            .map_or(false, |c| c.phase == crate::wave::WavePhase::Active)
+        let wave_timer = (self.wave_phase() == Some(crate::wave::WavePhase::Active))
             .then(|| Instant::now() + std::time::Duration::from_millis(500));
         // The conversation-enter presence probe's verdict deadline (Nick 2026-09-15: "going into a contact should trigger a ping and 1s timeout for offline/no response") — one wake at the deadline, nothing while it isn't armed.
         let probe = self.presence_probe.map(|(_, at)| at + std::time::Duration::from_secs(1));
@@ -3698,8 +3702,8 @@ impl FluorApp<Px> for PhotonApp {
             self.mark_dirty();
             { needs_redraw = true; self.note_redraw(); }
         }
-        // Minimised with a beam flowing: every fourth new picture repaints the scene for the bar's thumbnail (the edge is the picture, not a clock; a quarter of the camera's rate keeps a conversation being typed into from redrawing whole at 30 Hz).
-        if self.wave_minimized && self.active_wave.as_ref().map_or(false, |c| matches!(c.phase, crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
+        // Minimised with a beam flowing: a new picture (every fourth, so a run of them is one repaint) marks the scene for the bar's thumbnail; nothing wakes the tick on a picture, so the 2 Hz wave wake samples this, and the thumbnail moves at most twice a second under someone typing.
+        if self.wave_minimized && matches!(self.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
             let gen = crate::wave::beam_session::PICTURE_GEN.load(std::sync::atomic::Ordering::Relaxed);
             if gen - self.bar_picture_gen >= 1 << 2 {
                 self.bar_picture_gen = gen;
@@ -3707,8 +3711,8 @@ impl FluorApp<Px> for PhotonApp {
                 { needs_redraw = true; self.note_redraw(); }
             }
         }
-        // An ACTIVE wave repaints once a second (field 2026-09-12: the wakeups flowed at 2 Hz but nothing marked the scene, so the timer, the live stats and the path ring froze on their first frame).
-        if self.active_wave.as_ref().map_or(false, |c| matches!(c.phase, crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
+        // An ACTIVE wave, a pair's or a group's, repaints once a second (field 2026-09-12: the wakeups flowed at 2 Hz but nothing marked the scene, so the timer, the live stats and the path ring froze on their first frame).
+        if matches!(self.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
             if self.last_wave_redraw.map_or(true, |t| now.duration_since(t) >= std::time::Duration::from_secs(1)) {
                 self.last_wave_redraw = Some(now);
                 self.mark_dirty();

@@ -398,7 +398,9 @@ impl PhotonApp {
 
     /// THE WAVE SCREEN OWNS THE DEVICE (Nick 2026-09-29, "completely distinct screens"): true while the full-screen wave panel shows — ringing in, ringing out or talking, not minimised. Every conversation-screen path (layout, input, scroll, drops, the chrome title) checks this and stands down; the conversation's DATA (rows, delivery, persistence) keeps flowing.
     pub(super) fn wave_screen(&self) -> bool {
-        !self.wave_minimized && (self.group_wave.is_some() || self.active_wave.as_ref().is_some_and(|c| matches!(c.phase, WavePhase::Ringing | WavePhase::Outgoing | WavePhase::Active)))
+        // A ring always owns the device, whatever `wave_minimized` was left at (a Taken while minimised clears the wave but not the flag; the render paints a ring full-screen regardless, so the input must be modal too, review 2026-12-02).
+        let ringing = self.active_wave.as_ref().is_some_and(|c| c.phase == WavePhase::Ringing);
+        ringing || (!self.wave_minimized && (self.group_wave.is_some() || self.active_wave.as_ref().is_some_and(|c| matches!(c.phase, WavePhase::Outgoing | WavePhase::Active))))
     }
 
     /// The live wave's phase for the wave screen and its buttons, a pair's or a group's.
