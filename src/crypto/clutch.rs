@@ -693,11 +693,41 @@ pub fn generate_mlkem1024_keypair() -> (Vec<u8>, Vec<u8>) {
     )
 }
 
-/// Encapsulate ML-KEM-1024 Returns (ciphertext, 32B shared_secret)
+/// ML-KEM-1024 (FIPS 203, k = 4): the encapsulation key is k·384 bytes of 12-bit coefficients then the 32-byte seed ρ; the decapsulation key holds the encapsulation key at k·384 and its SHA3-256 hash right after it.
+const MLKEM1024_T_BYTES: usize = 4 * 384;
+const MLKEM1024_Q: u16 = 3329;
+
+/// FIPS 203 §7.2 "modulus check", which pqcrypto-mlkem 0.1.1 leaves out (RUSTSEC-2026-0585): every 12-bit coefficient of t̂ is below q, i.e. ByteEncode12(ByteDecode12(ek)) = ek. A key failing it is not a key, and encapsulating against it would derive a shared secret from an out-of-range vector.
+fn mlkem1024_ek_well_formed(ek: &[u8]) -> bool {
+    if ek.len() != MLKEM1024_T_BYTES + 32 {
+        return false;
+    }
+    ek[..MLKEM1024_T_BYTES].chunks_exact(3).all(|c| {
+        let lo = u16::from(c[0]) | (u16::from(c[1] & 0x0F) << 8);
+        let hi = u16::from(c[1] >> 4) | (u16::from(c[2]) << 4);
+        lo < MLKEM1024_Q && hi < MLKEM1024_Q
+    })
+}
+
+/// FIPS 203 §7.3 "hash check", also left out by pqcrypto-mlkem 0.1.1: the decapsulation key carries the encapsulation key and SHA3-256 of it; a mismatch means a corrupted or crafted key, and decapsulating with it would run the implicit-rejection path on wrong material.
+fn mlkem1024_dk_well_formed(dk: &[u8]) -> bool {
+    use sha3::Digest;
+    if dk.len() != 2 * MLKEM1024_T_BYTES + 96 {
+        return false;
+    }
+    let ek = &dk[MLKEM1024_T_BYTES..2 * MLKEM1024_T_BYTES + 32];
+    let h = &dk[2 * MLKEM1024_T_BYTES + 32..2 * MLKEM1024_T_BYTES + 64];
+    sha3::Sha3_256::digest(ek).as_slice() == h
+}
+
+/// Encapsulate ML-KEM-1024 Returns (ciphertext, 32B shared_secret). None for a key that fails the FIPS 203 input checks.
 pub fn mlkem1024_encapsulate(their_public_key: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     use pqcrypto_mlkem::mlkem1024;
     use pqcrypto_traits::kem::{Ciphertext, PublicKey, SharedSecret};
 
+    if !mlkem1024_ek_well_formed(their_public_key) {
+        return None;
+    }
     let pk = <mlkem1024::PublicKey as PublicKey>::from_bytes(their_public_key).ok()?;
     let (ss, ct) = mlkem1024::encapsulate(&pk);
 
@@ -712,11 +742,62 @@ pub fn mlkem1024_decapsulate(our_secret_key: &[u8], ciphertext: &[u8]) -> Option
     use pqcrypto_mlkem::mlkem1024;
     use pqcrypto_traits::kem::{Ciphertext, SecretKey, SharedSecret};
 
+    if !mlkem1024_dk_well_formed(our_secret_key) {
+        return None;
+    }
     let sk = <mlkem1024::SecretKey as SecretKey>::from_bytes(our_secret_key).ok()?;
     let ct = <mlkem1024::Ciphertext as Ciphertext>::from_bytes(ciphertext).ok()?;
     let ss = mlkem1024::decapsulate(&ct, &sk);
 
     Some(SharedSecret::as_bytes(&ss).to_vec())
+}
+
+#[cfg(test)]
+mod mlkem_input_checks {
+    use super::*;
+
+    #[test]
+    fn a_fresh_keypair_passes_both_checks_and_round_trips() {
+        let (sk, pk) = generate_mlkem1024_keypair();
+        assert!(mlkem1024_ek_well_formed(&pk));
+        assert!(mlkem1024_dk_well_formed(&sk));
+        let (ct, ss_a) = mlkem1024_encapsulate(&pk).expect("a well-formed key encapsulates");
+        let ss_b = mlkem1024_decapsulate(&sk, &ct).expect("a well-formed key decapsulates");
+        assert_eq!(ss_a, ss_b);
+    }
+
+    #[test]
+    fn a_coefficient_at_or_past_q_is_refused() {
+        let (_, mut pk) = generate_mlkem1024_keypair();
+        // The first coefficient set to 0xFFF: ByteDecode12 reads 4095, which ByteEncode12 would never have written.
+        pk[0] = 0xFF;
+        pk[1] |= 0x0F;
+        assert!(!mlkem1024_ek_well_formed(&pk));
+        assert!(mlkem1024_encapsulate(&pk).is_none());
+        // Exactly q in the high coefficient of the last group of t̂ is refused too; q − 1 passes.
+        let (_, mut pk) = generate_mlkem1024_keypair();
+        let last = MLKEM1024_T_BYTES - 3;
+        let put_hi = |pk: &mut Vec<u8>, v: u16| {
+            pk[last + 1] = (pk[last + 1] & 0x0F) | (((v & 0x0F) as u8) << 4);
+            pk[last + 2] = (v >> 4) as u8;
+        };
+        put_hi(&mut pk, MLKEM1024_Q);
+        assert!(!mlkem1024_ek_well_formed(&pk));
+        put_hi(&mut pk, MLKEM1024_Q - 1);
+        assert!(mlkem1024_ek_well_formed(&pk));
+    }
+
+    #[test]
+    fn a_decapsulation_key_whose_hash_does_not_match_is_refused() {
+        let (mut sk, pk) = generate_mlkem1024_keypair();
+        let (ct, _) = mlkem1024_encapsulate(&pk).unwrap();
+        // One bit of the embedded encapsulation key flipped: the stored hash no longer matches it.
+        sk[MLKEM1024_T_BYTES + 7] ^= 1;
+        assert!(!mlkem1024_dk_well_formed(&sk));
+        assert!(mlkem1024_decapsulate(&sk, &ct).is_none());
+        // The wrong length is refused before any hashing.
+        assert!(!mlkem1024_dk_well_formed(&sk[..sk.len() - 1]));
+    }
 }
 
 /// Generate Streamlined NTRU Prime 761 keypair Returns (secret_key, public_key). A deliberately DIFFERENT lattice: NTRU Prime's field has no subfields and no ring homomorphisms, so the structural shortcuts people worry about in NTRU/ML-KEM do not apply to it.
