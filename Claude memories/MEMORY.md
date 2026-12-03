@@ -127,7 +127,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [avatar encryption wall](project_avatar_encryption_wall.md) · [VSF canonical signing](project_vsf_canonical_signing.md) — ONE scheme · [nunc clock check](project_nunc_clock_check.md)
 - [theme Rec.2020](project_theme_rec2020.md) · [Android IME model](project_android_ime_model.md) · [level plan](project_level_plan_reaim.md) · [in-call learner](project_incall_learner.md)
 - [Eagle units](project_eagle_units_first_principles.md) · [numeral forms](project_numeral_forms.md) · [DMS age](project_dms_age.md) · [dozenal datetime](project_dozenal_datetime.md)
-- [session dies with the kernel](project_session_dies_with_kernel.md) — DOCTRINE 2026-12-03: hibernate keeps it, reboot ends it; Windows fix = volatile registry boot secret + sealed capsule, UNBUILT
+- [session dies with the kernel](project_session_dies_with_kernel.md) — DOCTRINE 2026-12-03: hibernate keeps it, reboot ends it; Windows fix BUILT 2026-12-03 (tohu winboot), field test pending
 - [one button renderer](project_button_one_renderer.md) · [one textbox registry](project_textbox_one_registry.md) · [font bundle](project_font_bundle.md)
 
 ## Shipped arcs

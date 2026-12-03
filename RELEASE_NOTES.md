@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **Windows forgets your session when the computer restarts, like every other platform.** Before, a Windows restart came back already signed in whatever the auto-attest setting said. Sleep and hibernate still bring you back where you were.
 - **A photon to a friend you can only reach thru the relay is confirmed right away.** The confirmation used to try the dead direct path first; it now comes back the way the message went.
 - **Photon refuses to start over data it cannot read.** If this computer's security chip stops answering, you see the red storage warning instead of an empty contact list written over the real one.
 - **Library security fixes.** Three libraries Photon builds on moved to releases with their reported flaws fixed, and the post-quantum key exchange now checks every key it is handed the way the standard requires.
