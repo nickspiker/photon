@@ -52,6 +52,34 @@ static CURRENT_PROXY: std::sync::Mutex<
     Option<std::sync::Arc<dyn fluor::host::WakeSender<crate::ui::PhotonEvent>>>,
 > = std::sync::Mutex::new(None);
 
+/// A command document waiting for the pump, with the connection its reply goes back on (docs/headless-cli.md). The accept thread only reads and queues; the pump thread — the one that owns `PhotonApp` — executes and writes the reply.
+#[cfg(unix)]
+pub struct PendingCommand {
+    pub request: Vec<u8>,
+    pub stream: std::os::unix::net::UnixStream,
+}
+
+#[cfg(unix)]
+static COMMANDS: std::sync::Mutex<std::collections::VecDeque<PendingCommand>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Set by the headless pump (and only it): a full-UI instance has nothing draining the queue, so it refuses command documents instead of letting a client wait on a reply that never comes.
+static COMMANDS_SERVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The pump announces it will drain [`take_commands`].
+pub fn serve_commands() {
+    COMMANDS_SERVED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Everything queued since the last call, oldest first.
+#[cfg(unix)]
+pub fn take_commands() -> Vec<PendingCommand> {
+    COMMANDS.lock().unwrap().drain(..).collect()
+}
+
+/// A command document is a COMPLETE VSF file (its `RÅ<` magic); the legacy `show`/`yield` handoff words never start with it.
+#[cfg(unix)]
+const COMMAND_MAX: u64 = 1 << 20;
+
 pub fn spawn_accept_thread(
     proxy: std::sync::Arc<dyn fluor::host::WakeSender<crate::ui::PhotonEvent>>,
 ) {
@@ -84,9 +112,21 @@ pub fn spawn_accept_thread(
                     if !crate::log_err!(s.set_read_timeout(Some(std::time::Duration::from_millis(500))), "CONTROL: read deadline set") {
                         continue;
                     }
-                    let mut buf = [0u8; 16];
-                    let n = s.read(&mut buf).unwrap_or(0);
-                    handle(&buf[..n]);
+                    // The handoff words are tiny and a command document is bigger: read to EOF under a hard cap (clients half-close after writing), then dispatch on the first bytes.
+                    let mut buf = Vec::new();
+                    crate::log_err!(std::io::Read::take(&mut s, COMMAND_MAX).read_to_end(&mut buf), "CONTROL: read request");
+                    if buf.starts_with("R\u{c5}<".as_bytes()) {
+                        if COMMANDS_SERVED.load(std::sync::atomic::Ordering::Relaxed) {
+                            crate::log_err!(s.set_write_timeout(Some(std::time::Duration::from_secs(5))), "CONTROL: write deadline set");
+                            COMMANDS.lock().unwrap().push_back(PendingCommand { request: buf, stream: s });
+                            // Any variant is a pure wake to the pump.
+                            if let Some(proxy) = CURRENT_PROXY.lock().unwrap().clone() {
+                                crate::log_err!(proxy.send(crate::ui::PhotonEvent::NetworkUpdate), "CONTROL: waking the pump for a command");
+                            }
+                        }
+                        continue;
+                    }
+                    handle(&buf);
                 }
             }
             ControlListener::Tcp(l) => {
@@ -146,5 +186,23 @@ pub fn request_show(data_dir: &std::path::Path) -> bool {
             return s.write_all(b"show\n").is_ok();
         }
         false
+    }
+}
+
+/// CLI side (docs/headless-cli.md): send one command document to the daemon for `data_dir` and return its reply document. `None` = nobody answered (no daemon, or a full-UI instance that does not serve commands).
+#[cfg(unix)]
+pub fn request_command(data_dir: &std::path::Path, request: &[u8], wait: std::time::Duration) -> Option<Vec<u8>> {
+    let mut s = std::os::unix::net::UnixStream::connect(socket_path(data_dir)).ok()?;
+    s.set_read_timeout(Some(wait)).ok()?;
+    s.set_write_timeout(Some(std::time::Duration::from_secs(5))).ok()?;
+    s.write_all(request).ok()?;
+    // Half-close: the daemon reads to EOF.
+    s.shutdown(std::net::Shutdown::Write).ok()?;
+    let mut reply = Vec::new();
+    s.read_to_end(&mut reply).ok()?;
+    if reply.is_empty() {
+        None
+    } else {
+        Some(reply)
     }
 }

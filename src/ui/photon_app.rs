@@ -82,6 +82,7 @@ mod manage;
 /// The headless lifeline pump (docs/headless-lifeline.md) — pub so main.rs can enter it instead of fluor's run_app.
 #[cfg(all(unix, not(target_os = "android")))]
 pub mod lifeline;
+pub mod headless_api;
 mod messaging;
 mod music_play;
 mod peers;

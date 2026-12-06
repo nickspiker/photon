@@ -42,6 +42,11 @@ name = "test-device-key"
 path = "src/bin/test-device-key.rs"
 
 # Decoder for the structured VSF log (photon.log.vsf) — prints eagle-time + level + message per record.
+# Command-line client for the headless daemon (`photon --lifeline`) — docs/headless-cli.md.
+[[bin]]
+name = "photon-cli"
+path = "src/bin/photon-cli.rs"
+
 [[bin]]
 name = "photonlog"
 path = "src/bin/photonlog.rs"
