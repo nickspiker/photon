@@ -19,7 +19,7 @@ Request fields: `verb` (uint, see `headless_api::verb`), optional `to` (contact 
 | `status` | attested?, contact count, what the launch screen is waiting for |
 | `contacts` | `index name clutch online/offline [(your device)] [N unread]`; clutch is `keying`, `keying (proof)` or `keyed` |
 | `messages <contact> [n]` | newest `n` (default 20) non-deleted rows; `me ✓:` = ours and acknowledged, `them:` = theirs |
-| `send <contact> <text…>` | queue a message; says so if the key exchange is not finished |
+| `send <contact> <text…>` | queue a message. Founds the pair conversation first if there is none (adding a friend creates only the bond; the GUI founds it on a Message tap). Says so if the key exchange is not finished |
 | `contact-add <handle>` | search the handle and add it |
 | `login <handle>` | existing handle: resume. New handle: parks at the Confirm interstitial |
 | `confirm <handle>` | type the handle the second time to claim it. **Permanent.** |
@@ -47,7 +47,7 @@ photon-cli messages 0
 
 - **One identity per login session.** tohu keeps the session in `$XDG_RUNTIME_DIR/tohu`; two daemons under one user must have different `XDG_RUNTIME_DIR`s or the second resumes as the first.
 - **One party per host.** Photon listens on 4383 (fallback 3546); two instances on one host collide and peers address the wrong one.
-- **Logs** for all daemons of a user share `/tmp/photon-<user>/photon.log.vsf`; decode with `photonlog`.
+- **Logs** for all daemons of a user share `/tmp/photon-<user>/photon.log.vsf`; decode with `photonlog`. The file is written in blocks and only reliably complete after a clean stop (send `yield` to the socket); a SIGTERM'd daemon also loses its tohu session and needs `login` again.
 - Unix only (unix socket). Windows has no `serve_commands` path.
 
 ## Not done
