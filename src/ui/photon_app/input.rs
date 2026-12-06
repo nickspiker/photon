@@ -263,6 +263,11 @@ impl PhotonApp {
             Some(tb) => tb.chars.iter().collect(),
             None => return,
         };
+        self.submit_add_friend_text(handle);
+    }
+
+    /// The add path proper, over the handle as a string: the GUI hands it the contacts textbox, the headless daemon (headless_api.rs) the typed command. The outcome lands as `ready_toast` (refused at once) or, when the search answers, `search_status`.
+    pub(super) fn submit_add_friend_text(&mut self, handle: String) {
         if handle.is_empty() {
             return;
         }

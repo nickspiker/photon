@@ -16,6 +16,8 @@ pub mod verb {
     pub const LOGIN: u64 = 5;
     /// Claim a brand-new handle: the SECOND entry of it (`text`), the deliberate act the permanence interstitial asks for.
     pub const CONFIRM: u64 = 6;
+    /// Add a contact by handle (`text`). Consent is MUTUAL: a stranger's knock is kept only as an unresolvable token, so the key exchange starts once BOTH sides have added each other.
+    pub const CONTACT_ADD: u64 = 7;
 }
 
 const CMD_SECTION: &str = "cmd";
@@ -103,6 +105,7 @@ impl PhotonApp {
             Some(verb::SEND) => self.cmd_send(to.as_deref(), cmd.text("text").as_deref()),
             Some(verb::LOGIN) => self.cmd_login(cmd.text("text"), false),
             Some(verb::CONFIRM) => self.cmd_login(cmd.text("text"), true),
+            Some(verb::CONTACT_ADD) => self.cmd_contact_add(cmd.text("text")),
             _ => refuse("unknown verb"),
         }
     }
@@ -123,8 +126,29 @@ impl PhotonApp {
     }
 
     fn cmd_status(&self) -> Vec<u8> {
-        let msg = format!("{}; attested: {}, contacts: {}", self.launch_words(), if tohu::session().is_some() { "yes" } else { "no" }, self.contacts.len());
+        let mut msg = format!("{}; attested: {}, contacts: {}", self.launch_words(), if tohu::session().is_some() { "yes" } else { "no" }, self.contacts.len());
+        // The last add's verdict (found / not found / error) is the search status line the GUI would draw.
+        if let Some((words, _)) = self.search_status.as_ref() {
+            msg.push_str(&format!("; last add: {words}"));
+        }
         reply_doc(true, &msg, Vec::new())
+    }
+
+    fn cmd_contact_add(&mut self, handle: Option<String>) -> Vec<u8> {
+        let Some(handle) = handle.filter(|h| !h.is_empty()) else {
+            return refuse("no handle given");
+        };
+        if matches!(self.state, AppState::Launch(_)) {
+            return refuse("not logged in yet");
+        }
+        self.ready_toast = None;
+        self.search_status = None;
+        self.submit_add_friend_text(handle);
+        // A refusal (already a contact, your own handle) is a toast set at once; otherwise the search is in flight and its answer shows in `status`.
+        match self.ready_toast.take() {
+            Some(t) => refuse(&t),
+            None => reply_doc(true, "searching — see photon-cli status for the answer, then photon-cli contacts", Vec::new()),
+        }
     }
 
     /// LOGIN and CONFIRM share the launch flow's one submit path; they differ only in which state they are allowed from, so a claim of a new handle can never happen by a single login press.
