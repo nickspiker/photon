@@ -8,13 +8,40 @@ use std::time::Duration;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: photon-cli <command>\n  status                      is the daemon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  messages <contact> [count]  the newest messages with a contact (default 20)\n  send <contact> <text...>    send a message\n  contact-add <handle>        add a contact; the other side must add you back before keys are exchanged\n  login <handle>              attest a handle (an existing account resumes; a new one asks for confirm)\n  confirm <handle>            claim a NEW handle: type it a second time. PERMANENT\n<contact> is a list index or the contact's name. PHOTON_DATA_DIR selects the daemon."
+        "usage: photon-cli <command>\n  status                      is the daemon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  messages <contact> [count]  the newest messages with a contact (default 20)\n  send <contact> <text...>    send a message\n  contact-add <handle>        add a contact; the other side must add you back before keys are exchanged\n  login <handle>              attest a handle (an existing account resumes; a new one asks for confirm)\n  confirm <handle>            claim a NEW handle: type it a second time. PERMANENT\n  stop                        stop the daemon cleanly (keeps the login session; the handle and vault are untouched)\n<contact> is a list index or the contact's name. PHOTON_DATA_DIR selects the daemon."
     );
     std::process::exit(2)
 }
 
+/// `stop`: the lifeline's own yield handshake. Only a lifeline answers a command, so a full-UI photon (which would merely surface on a yield) is refused rather than poked.
+fn stop() -> ! {
+    let dir = photon_messenger::storage::photon_config_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let probe = build_request(verb::STATUS, None, None, None).unwrap_or_default();
+    if photon_messenger::platform::control::request_command(&dir, &probe, Duration::from_secs(5)).is_none() {
+        eprintln!("photon-cli: no lifeline daemon answered for {} — nothing to stop", dir.display());
+        std::process::exit(1)
+    }
+    if !photon_messenger::platform::control::request_yield(&dir) {
+        eprintln!("photon-cli: the daemon did not take the stop request");
+        std::process::exit(1)
+    }
+    // The socket goes with the process; wait for the daemon to let go of it.
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(250));
+        if photon_messenger::platform::control::request_command(&dir, &probe, Duration::from_secs(1)).is_none() {
+            println!("stopped");
+            std::process::exit(0)
+        }
+    }
+    eprintln!("photon-cli: asked the daemon to stop, but it is still answering");
+    std::process::exit(1)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 1 && args[0] == "stop" {
+        stop();
+    }
     let (request, wait) = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["status"] => (build_request(verb::STATUS, None, None, None), 5),
         ["contacts"] => (build_request(verb::CONTACTS, None, None, None), 5),

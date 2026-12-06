@@ -23,6 +23,7 @@ Request fields: `verb` (uint, see `headless_api::verb`), optional `to` (contact 
 | `contact-add <handle>` | search the handle and add it |
 | `login <handle>` | existing handle: resume. New handle: parks at the Confirm interstitial |
 | `confirm <handle>` | type the handle the second time to claim it. **Permanent.** |
+| `stop` | stop the daemon cleanly (the lifeline's `yield` handshake). Keeps the login session; the handle and vault are untouched. Refuses if no lifeline answers, so it never pokes a full-UI photon |
 
 `<contact>` is a list index or a case-insensitive exact name (published name or voca pseudonym). Handles are never stored at rest, so they cannot be used to address an existing contact.
 
@@ -45,7 +46,7 @@ photon-cli messages 0
 
 ## Stopping
 
-There is no `stop` command yet. A clean stop is the control socket's `yield` message (what a full-UI launch sends); it keeps the login session. SIGTERM loses the session and the unflushed log.
+`photon-cli stop`. It is the control socket's `yield` message (what a full-UI launch sends), so the login session survives and the next `photon --lifeline` resumes by itself. SIGTERM loses the session and the unflushed log; avoid it.
 
 ## Verified
 
@@ -55,7 +56,7 @@ Two live pairs on the real network (2026-12-06): alice↔bob (existing conversat
 
 - **One identity per login session.** tohu keeps the session in `$XDG_RUNTIME_DIR/tohu`; two daemons under one user must have different `XDG_RUNTIME_DIR`s or the second resumes as the first.
 - **One party per host.** Photon listens on 4383 (fallback 3546); two instances on one host collide and peers address the wrong one.
-- **Logs** for all daemons of a user share `/tmp/photon-<user>/photon.log.vsf`; decode with `photonlog`. The file is written in blocks and only reliably complete after a clean stop (send `yield` to the socket); a SIGTERM'd daemon also loses its tohu session and needs `login` again.
+- **Logs** for all daemons of a user share `/tmp/photon-<user>/photon.log.vsf`; decode with `photonlog`. The file is written in blocks and only reliably complete after a clean stop (`photon-cli stop`); a SIGTERM'd daemon also loses its tohu session and needs `login` again.
 - Unix only (unix socket). Windows has no `serve_commands` path.
 
 ## Not done
