@@ -43,6 +43,14 @@ photon-cli messages 0
 
 `PHOTON_DATA_DIR` selects the daemon (development builds, `--features development`). Release builds only ever talk to the one daemon for the user.
 
+## Stopping
+
+There is no `stop` command yet. A clean stop is the control socket's `yield` message (what a full-UI launch sends); it keeps the login session. SIGTERM loses the session and the unflushed log.
+
+## Verified
+
+Two live pairs on the real network (2026-12-06): alice↔bob (existing conversation) and carol↔alice, carol↔mallory (friendships made with `contact-add`, conversations founded by the first `send`). Messages flow both ways with delivered ticks, including rows queued before the conversation existed. Not verified: Windows, a release build, more than one device per identity.
+
 ## Constraints for testing two parties
 
 - **One identity per login session.** tohu keeps the session in `$XDG_RUNTIME_DIR/tohu`; two daemons under one user must have different `XDG_RUNTIME_DIR`s or the second resumes as the first.
