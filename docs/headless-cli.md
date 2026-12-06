@@ -1,0 +1,56 @@
+# Headless CLI
+
+`photon --lifeline` runs Photon with no display (see `headless-lifeline.md`). `photon-cli` drives that daemon from a shell: attest a handle, add contacts, read and send messages. The CLI holds no keys and no state; the daemon is the only thing that touches the vault.
+
+## Transport
+
+Each command is one complete VSF document written to the daemon's control socket (`$XDG_RUNTIME_DIR/photon/…sock`, the same socket `show`/`yield` use). The client half-closes its write side; the daemon answers with one complete VSF document and closes. No text protocol, no framing beyond EOF.
+
+The control accept loop tells the two protocols apart by the VSF magic (`R\u{c5}<`). Anything else still goes to the legacy `show`/`yield` handler. Commands are only queued when a lifeline loop has called `control::serve_commands()`; a full-UI Photon leaves them unserved, and the client reports "no daemon answered".
+
+Requests are queued (`control::take_commands`) and executed on the pump thread in `PhotonApp::serve_headless_commands`, so every command sees the same state as the GUI would, and never races it. Requests are capped at 1 MiB.
+
+Request fields: `verb` (uint, see `headless_api::verb`), optional `to` (contact index or name), `text` (human words only: a handle or message body), `count` (uint). Reply: `ok` (bool), `msg` (human text), plus zero or more `contact` / `row` sections.
+
+## Commands
+
+| command | effect |
+|---|---|
+| `status` | attested?, contact count, what the launch screen is waiting for |
+| `contacts` | `index name clutch online/offline [(your device)] [N unread]`; clutch is `keying`, `keying (proof)` or `keyed` |
+| `messages <contact> [n]` | newest `n` (default 20) non-deleted rows; `me ✓:` = ours and acknowledged, `them:` = theirs |
+| `send <contact> <text…>` | queue a message; says so if the key exchange is not finished |
+| `contact-add <handle>` | search the handle and add it |
+| `login <handle>` | existing handle: resume. New handle: parks at the Confirm interstitial |
+| `confirm <handle>` | type the handle the second time to claim it. **Permanent.** |
+
+`<contact>` is a list index or a case-insensitive exact name (published name or voca pseudonym). Handles are never stored at rest, so they cannot be used to address an existing contact.
+
+## Contacts are mutual
+
+There is no "approve". A stranger who adds you is only an unresolvable token on your side; you cannot see who it is. Keys are exchanged (CLUTCH) only once **both** sides have added each other. So "accepting" someone means `contact-add`ing them back. After a one-sided add the contact shows under its pseudonym as `keying`/`offline`; after both sides add, it goes `keyed`/`online` in roughly 10–20 s.
+
+## Running it
+
+```
+photon --lifeline &            # daemon; auto-resumes an attested session if there is one
+photon-cli login some-handle   # first run on this machine / identity
+photon-cli contact-add friend-handle
+photon-cli contacts
+photon-cli send friend-handle-or-index hello
+photon-cli messages 0
+```
+
+`PHOTON_DATA_DIR` selects the daemon (development builds, `--features development`). Release builds only ever talk to the one daemon for the user.
+
+## Constraints for testing two parties
+
+- **One identity per login session.** tohu keeps the session in `$XDG_RUNTIME_DIR/tohu`; two daemons under one user must have different `XDG_RUNTIME_DIR`s or the second resumes as the first.
+- **One party per host.** Photon listens on 4383 (fallback 3546); two instances on one host collide and peers address the wrong one.
+- **Logs** for all daemons of a user share `/tmp/photon-<user>/photon.log.vsf`; decode with `photonlog`.
+- Unix only (unix socket). Windows has no `serve_commands` path.
+
+## Not done
+
+- Joining an existing handle from a new device (the `KnownHandle` launch state).
+- Waiting/notification for incoming messages (poll `contacts` for the unread count).
