@@ -12,6 +12,10 @@ pub mod verb {
     pub const CONTACTS: u64 = 2;
     pub const MESSAGES: u64 = 3;
     pub const SEND: u64 = 4;
+    /// Attest this handle (`text`): the probe, then either a resume, the permanence interstitial, or a refusal. Never answers with the handle.
+    pub const LOGIN: u64 = 5;
+    /// Claim a brand-new handle: the SECOND entry of it (`text`), the deliberate act the permanence interstitial asks for.
+    pub const CONFIRM: u64 = 6;
 }
 
 const CMD_SECTION: &str = "cmd";
@@ -97,19 +101,47 @@ impl PhotonApp {
             Some(verb::CONTACTS) => self.cmd_contacts(),
             Some(verb::MESSAGES) => self.cmd_messages(to.as_deref(), cmd.uint("count").unwrap_or(20)),
             Some(verb::SEND) => self.cmd_send(to.as_deref(), cmd.text("text").as_deref()),
+            Some(verb::LOGIN) => self.cmd_login(cmd.text("text"), false),
+            Some(verb::CONFIRM) => self.cmd_login(cmd.text("text"), true),
             _ => refuse("unknown verb"),
         }
     }
 
+    /// Where the launch flow stands, in words for a person at a terminal.
+    fn launch_words(&self) -> String {
+        match &self.state {
+            AppState::Launch(LaunchState::Fresh) => "waiting for a handle (photon-cli login)".into(),
+            AppState::Launch(LaunchState::Confirm) => "this handle is NEW and claiming it is permanent — repeat it with photon-cli confirm to claim it".into(),
+            AppState::Launch(LaunchState::KnownHandle) => "this handle has a fleet and this device is not in it — joining a device is not available from the CLI yet".into(),
+            AppState::Launch(LaunchState::Attesting) => "attesting…".into(),
+            AppState::Launch(LaunchState::Error(e)) => format!("refused: {e}"),
+            AppState::Launch(LaunchState::Locked) => "this device is fleet-locked".into(),
+            AppState::Launch(LaunchState::Opening) => "opening the vault…".into(),
+            AppState::Launch(LaunchState::WaitingForIdentity) => "waiting for an identity service".into(),
+            _ => "ready".into(),
+        }
+    }
+
     fn cmd_status(&self) -> Vec<u8> {
-        let ready = !matches!(self.state, AppState::Launch(_));
-        let msg = format!(
-            "attested: {}, ready: {}, contacts: {}",
-            if tohu::session().is_some() { "yes" } else { "no" },
-            if ready { "yes" } else { "no" },
-            self.contacts.len()
-        );
+        let msg = format!("{}; attested: {}, contacts: {}", self.launch_words(), if tohu::session().is_some() { "yes" } else { "no" }, self.contacts.len());
         reply_doc(true, &msg, Vec::new())
+    }
+
+    /// LOGIN and CONFIRM share the launch flow's one submit path; they differ only in which state they are allowed from, so a claim of a new handle can never happen by a single login press.
+    fn cmd_login(&mut self, handle: Option<String>, confirm: bool) -> Vec<u8> {
+        let Some(handle) = handle.filter(|h| !h.is_empty()) else {
+            return refuse("no handle given");
+        };
+        let confirming = matches!(self.state, AppState::Launch(LaunchState::Confirm));
+        match (&self.state, confirm, confirming) {
+            (AppState::Launch(_), true, false) => return refuse("nothing to confirm — log in first"),
+            (AppState::Launch(_), false, true) => return refuse("a new handle is waiting for its confirmation — use photon-cli confirm, or restart the daemon to cancel"),
+            (AppState::Launch(LaunchState::Attesting | LaunchState::Locked | LaunchState::Opening | LaunchState::WaitingForIdentity), ..) => return refuse(&self.launch_words()),
+            (AppState::Launch(_), ..) => {}
+            _ => return refuse("already logged in"),
+        }
+        self.submit_handle_text(handle);
+        reply_doc(true, &self.launch_words(), Vec::new())
     }
 
     fn cmd_contacts(&self) -> Vec<u8> {

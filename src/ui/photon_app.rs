@@ -2326,6 +2326,8 @@ pub struct PhotonApp {
     probed_session: Option<tohu::SessionIdentity>,
     /// Canonical spelling of the handle `probed_session` was derived from — the confirm press fires the stashed roots ONLY when the box still canonicalizes to this, so stale roots can never attest a different identity than the one on screen.
     probed_handle: Option<String>,
+    /// The handle a HEADLESS login (headless_api.rs) is probing, in RAM from the command until the probe answers: there is no textbox to hold it. Taken at the top of the probe result — the string's job ends at the proof, exactly as the widget buffer's does.
+    headless_handle: Option<String>,
     /// MINTING RETYPE (the owner via the ferros session, 2026-10-27: "upon minting an identity to have the user type it again … you only do that once"): the first entry of a handle the probe found fresh, as typed — the box clears for the second entry, and a mismatch or a cancel puts this back to fix. Never masked: a handle is not a password.
     mint_first_entry: Option<String>,
     /// Text waiting to go back into the launch box (it needs the text renderer, which the next render has).
@@ -3661,6 +3663,7 @@ impl PhotonApp {
             attest_roots: None,
             probed_session: None,
             probed_handle: None,
+            headless_handle: None,
             mint_first_entry: None,
             launch_refill: None,
             add_join_status: String::new(),

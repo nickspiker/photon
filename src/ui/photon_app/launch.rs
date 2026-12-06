@@ -10,18 +10,31 @@ impl PhotonApp {
                 return;
             }
         }
+        let handle: String = match self.textbox.as_ref() {
+            Some(tb) => tb.chars.iter().collect(),
+            None => return,
+        };
+        self.submit_handle_text(handle);
+    }
+
+    /// The submit path proper, over the handle as a string. The GUI hands it the textbox contents; the headless daemon (headless_api.rs) hands it the typed command, and with no textbox to hold it parks it in `headless_handle` until the probe answers.
+    pub(super) fn submit_handle_text(&mut self, handle: String) {
+        if let AppState::Launch(s) = &self.state {
+            if !s.can_edit_handle() {
+                return;
+            }
+        }
         // A handle typed again on the join screen is a fresh look-up, never a send (owner, 2026-11-22: it used to re-submit the join with no press): the join ends here, and the probe below asks the question again if the identity has a fleet.
         if self.launch_add_mode {
             self.launch_add_mode = false;
             self.end_join_flow();
             self.add_join_status.clear();
         }
-        let handle: String = match self.textbox.as_ref() {
-            Some(tb) => tb.chars.iter().collect(),
-            None => return,
-        };
         if handle.is_empty() {
             return;
+        }
+        if self.textbox.is_none() {
+            self.headless_handle = Some(handle.clone());
         }
         // ONE IDENTITY PER DEVICE (docs/lifecycle.md D2) is decided in the probe worker now, AFTER the memory-hard proof — the cheap pre-proof compare that used to live here made the binding marker a fast offline handle oracle (2026-08-23 ticket). The wrong-handle refusal arrives as ProbeOutcome::DeviceBusy below; the right handle pays nothing it wasn't already paying to resume.
         // A press FROM the Confirm interstitial is the deliberate second act: the handle typed a SECOND time (the box cleared for it — minting is the one moment it is entered twice, never masked: a handle is not a password) must canonicalize to the first, and only then do the roots the probe already derived claim it — no second proof, no permanence warning re-shown. GUARD: the stashed roots fire ONLY for the handle they were derived from, so stale roots can never attest a different identity than the one on screen.
@@ -77,6 +90,8 @@ impl PhotonApp {
         match result {
             QueryResult::Probe { outcome, session } => {
                 use crate::network::handle_query::ProbeOutcome;
+                // A headless login's handle leaves RAM here unless the Fresh branch below carries it on to the Confirm retype.
+                let typed = self.headless_handle.take();
                 // The attest three-way branch, chosen from the network probe (see submit_handle). A probe result arriving while already in-app is stale (we navigated on) — ignore it.
                 if in_app {
                     return;
@@ -85,7 +100,10 @@ impl PhotonApp {
                     ProbeOutcome::Fresh => {
                         // Genuine fresh claim — NOW show the permanence warning, stashing the probed roots (and the canonical handle they belong to) so the confirm press claims without re-deriving the proof.
                         // MINTING RETYPE: the box clears for the handle a second time (a typo in the first is never simply copied), and the confirm press compares the two; the first entry is kept to come back on a mismatch or a cancel.
-                        let first: String = self.textbox.as_ref().map(|tb| tb.chars.iter().collect()).unwrap_or_default();
+                        let first: String = match self.textbox.as_ref() {
+                    Some(tb) => tb.chars.iter().collect(),
+                    None => typed.unwrap_or_default(),
+                };
                         self.probed_session = Some(session);
                         self.probed_handle = Some(crate::types::Handle::canonical(&first));
                         self.mint_first_entry = Some(first);
