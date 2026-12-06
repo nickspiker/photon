@@ -49,8 +49,10 @@ impl PhotonApp {
     /// THE HEADLESS TICK (field 2026-10-13, Brittany: "never closed Photon" yet offline for days): what a screenless app needs each beat — finish the session resume (the vault opens on a worker and its completion was polled only by the draw tick, so an app with no screen never finished attesting) and pump the protocol. The Android service drives this whether or not a screen exists.
     pub fn headless_tick(&mut self, now: Instant) -> bool {
         let resumed = self.poll_resume_vault();
+        // The stored rows land a conversation at a time AFTER Ready (rows_load.rs); until they do, receive/ACK frames, persists and the held-row flush all park. Only the draw tick drained them, so a headless pump never delivered or acknowledged anything on a resumed session.
+        let landed = self.drain_rows_landed();
         self.advance_headless_serial();
-        let advanced = self.advance_protocol(now) || resumed;
+        let advanced = self.advance_protocol(now) || resumed || landed;
         // Whatever this left unrendered, the next draw tick owes a frame for (see `scene_owed`).
         if self.scene_dirty {
             self.scene_owed = true;

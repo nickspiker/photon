@@ -127,6 +127,7 @@ impl PhotonApp {
 
     fn cmd_status(&self) -> Vec<u8> {
         let mut msg = format!("{}; attested: {}, contacts: {}", self.launch_words(), if tohu::session().is_some() { "yes" } else { "no" }, self.contacts.len());
+        msg.push_str(&format!("; unsent: {}", self.pending_sends.len()));
         // The last add's verdict (found / not found / error) is the search status line the GUI would draw.
         if let Some((words, _)) = self.search_status.as_ref() {
             msg.push_str(&format!("; last add: {words}"));
@@ -247,11 +248,15 @@ impl PhotonApp {
         if matches!(self.state, AppState::Launch(_)) {
             return refuse("not attested yet");
         }
+        // A new friend has only the bond (docs/conversations.md D8, "adding a friend creates the bond only"): the pair conversation is founded when someone taps Message. A send IS that tap — without it the row stays held forever for lack of a conversation chain. Founding waits for the bond itself if the key exchange is still running (found_when_bonded).
+        if self.contacts[ci].friendship_id.is_none() && !self.contacts[ci].is_sibling {
+            self.found_pair_conversation(ci);
+        }
         let Some(id) = self.our_party_id(&self.contacts[ci]).map(|us| self.contacts[ci].conversation(&us).id()) else {
             return refuse("not attested yet");
         };
         let name = self.contacts[ci].display_name();
-        let key_ready = self.contacts[ci].clutch_state == crate::types::ClutchState::Complete;
+        let key_ready = self.contacts[ci].clutch_state == crate::types::ClutchState::Complete && self.contacts[ci].friendship_id.is_some();
         if !self.send_row(id, text, None, None) {
             return refuse("the send was refused");
         }
