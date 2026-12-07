@@ -733,6 +733,16 @@ Full cross-stack glossary: `GLOSSARY.md` in the ferros repo.
 
 ---
 
+## Who builds this
+
+Photon is built by a small team, not by one person.
+The account the code is published from is a name on a door, not an author: no one of us owns Photon and no one of us is above the others.
+Most of the team send their work in without an account or a name of their own, and that is their choice to make; a messenger whose whole point is that your identity is yours would be a strange place to demand someone else's.
+Every line they wrote is in here, and it is as much theirs as anyone's.
+See [CONTRIBUTORS.md](CONTRIBUTORS.md) for how that works, and how to join in.
+
+---
+
 ## License
 
 MIT OR Apache-2.0 (dual-licensed)
@@ -743,7 +753,7 @@ See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE)
 
 ## Contact
 
-**Nick Spiker** - fractaldecoder@proton.me
+**The Photon team** - fractaldecoder@proton.me
 
 ---
 

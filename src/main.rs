@@ -199,15 +199,15 @@ fn main() {
 
     // Startup message
     photon_messenger::log("Photon Messenger - Distilled to what messaging actually requires, for true data sovereignty");
-    photon_messenger::log("by Nick Spiker <fractaldecoder@proton.me>");
+    photon_messenger::log("by the Photon team <fractaldecoder@proton.me>");
     photon_messenger::log("");
     photon_messenger::log(
-        "I built this to give you the best damn secure messaging experience possible.",
+        "We built this to give you the best damn secure messaging experience possible.",
     );
     photon_messenger::log("Your data belongs to you—no servers, no tracking, no compromises.");
     photon_messenger::log("");
-    photon_messenger::log("Found a bug? Have feedback? Email me: fractaldecoder@proton.me");
-    photon_messenger::log("(Photon messenger coming soon—for now there's only ~3 of us!)");
+    photon_messenger::log("Found a bug? Have feedback? Email us: fractaldecoder@proton.me");
+    photon_messenger::log("(Photon messenger coming soon—for now there are only a few of us!)");
     photon_messenger::log("");
 
     // Route the `log` crate (fluor and friends) into the VSF sink — no stdout fork; read it live with `photonlog -f`.

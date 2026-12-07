@@ -2,7 +2,7 @@
 name = "photon-messenger"
 version = "0.162.1"
 edition = "2021"
-authors = ["Nick Spiker <fractaldecoder@proton.me>"]
+authors = ["The Photon team <fractaldecoder@proton.me>"]
 license = "MIT OR Apache-2.0"
 description = "Decentralized messenger with rolling-chain encryption"
 repository = "https://github.com/nickspiker/photon"
