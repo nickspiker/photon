@@ -80,6 +80,21 @@ fn refuse(msg: &str) -> Vec<u8> {
     reply_doc(false, msg, Vec::new())
 }
 
+/// A request document, read: the typed fields of its `cmd` section.
+struct Request {
+    verb: Option<u64>,
+    to: Option<String>,
+    text: Option<String>,
+    count: Option<u64>,
+}
+
+/// Verify and read a request. The refusal is the words the client is shown.
+fn decode_request(request: &[u8]) -> Result<Request, &'static str> {
+    let sections = crate::storage::record::verified_sections(request, None).map_err(|_| "request is not a verified VSF document")?;
+    let cmd = sections.iter().find(|s| s.name == CMD_SECTION).map(Rec).ok_or("request has no cmd section")?;
+    Ok(Request { verb: cmd.uint("verb"), to: cmd.text("to"), text: cmd.text("text"), count: cmd.uint("count") })
+}
+
 impl PhotonApp {
     /// Drain and answer every queued command. Called by the headless pump each beat, on the thread that owns the app.
     pub fn serve_headless_commands(&mut self) {
@@ -91,21 +106,19 @@ impl PhotonApp {
     }
 
     fn run_headless_command(&mut self, request: &[u8]) -> Vec<u8> {
-        let Ok(sections) = crate::storage::record::verified_sections(request, None) else {
-            return refuse("request is not a verified VSF document");
+        let req = match decode_request(request) {
+            Ok(r) => r,
+            Err(why) => return refuse(why),
         };
-        let Some(cmd) = sections.iter().find(|s| s.name == CMD_SECTION).map(Rec) else {
-            return refuse("request has no cmd section");
-        };
-        let to = cmd.text("to");
-        match cmd.uint("verb") {
+        let to = req.to;
+        match req.verb {
             Some(verb::STATUS) => self.cmd_status(),
             Some(verb::CONTACTS) => self.cmd_contacts(),
-            Some(verb::MESSAGES) => self.cmd_messages(to.as_deref(), cmd.uint("count").unwrap_or(20)),
-            Some(verb::SEND) => self.cmd_send(to.as_deref(), cmd.text("text").as_deref()),
-            Some(verb::LOGIN) => self.cmd_login(cmd.text("text"), false),
-            Some(verb::CONFIRM) => self.cmd_login(cmd.text("text"), true),
-            Some(verb::CONTACT_ADD) => self.cmd_contact_add(cmd.text("text")),
+            Some(verb::MESSAGES) => self.cmd_messages(to.as_deref(), req.count.unwrap_or(20)),
+            Some(verb::SEND) => self.cmd_send(to.as_deref(), req.text.as_deref()),
+            Some(verb::LOGIN) => self.cmd_login(req.text, false),
+            Some(verb::CONFIRM) => self.cmd_login(req.text, true),
+            Some(verb::CONTACT_ADD) => self.cmd_contact_add(req.text),
             _ => refuse("unknown verb"),
         }
     }
@@ -262,5 +275,117 @@ impl PhotonApp {
         }
         // The row is kept and goes out when the key exchange completes; say so rather than imply delivery.
         reply_doc(true, &if key_ready { format!("sent to {name}") } else { format!("queued for {name} — the key exchange is not finished yet") }, Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_round_trips_every_field() {
+        let doc = build_request(verb::SEND, Some("bob"), Some("hello there"), Some(7)).unwrap();
+        let r = decode_request(&doc).unwrap();
+        assert_eq!(r.verb, Some(verb::SEND));
+        assert_eq!(r.to.as_deref(), Some("bob"));
+        assert_eq!(r.text.as_deref(), Some("hello there"));
+        assert_eq!(r.count, Some(7));
+    }
+
+    #[test]
+    fn absent_fields_stay_absent() {
+        let r = decode_request(&build_request(verb::STATUS, None, None, None).unwrap()).unwrap();
+        assert_eq!(r.verb, Some(verb::STATUS));
+        assert!(r.to.is_none() && r.text.is_none() && r.count.is_none());
+    }
+
+    #[test]
+    fn a_request_is_a_complete_vsf_file() {
+        // The control socket tells a command from the legacy `show`/`yield` words by this magic.
+        let doc = build_request(verb::CONTACTS, None, None, None).unwrap();
+        assert!(doc.starts_with("R\u{c5}<".as_bytes()));
+    }
+
+    #[test]
+    fn text_survives_unicode_and_length() {
+        let body = format!("naïve ✓ {}", "x".repeat(5000));
+        let r = decode_request(&build_request(verb::SEND, Some("0"), Some(&body), None).unwrap()).unwrap();
+        assert_eq!(r.text.as_deref(), Some(body.as_str()));
+    }
+
+    #[test]
+    fn garbage_and_foreign_documents_are_refused_with_words() {
+        assert_eq!(decode_request(b"yield").err(), Some("request is not a verified VSF document"));
+        assert_eq!(decode_request(b"").err(), Some("request is not a verified VSF document"));
+        let mut truncated = build_request(verb::STATUS, None, None, None).unwrap();
+        truncated.truncate(truncated.len() / 2);
+        assert!(decode_request(&truncated).is_err());
+        // A reply handed in as a request has no cmd section.
+        assert_eq!(decode_request(&reply_doc(true, "hi", Vec::new())).err(), Some("request has no cmd section"));
+    }
+
+    #[test]
+    fn a_corrupted_request_never_panics_the_decoder() {
+        let doc = build_request(verb::SEND, Some("bob"), Some("hello"), None).unwrap();
+        // Flip each byte in turn: the verified read may refuse or the field may change, but it must never panic.
+        for i in 0..doc.len() {
+            let mut bad = doc.clone();
+            bad[i] ^= 0xff;
+            let _ = decode_request(&bad);
+        }
+    }
+
+    #[test]
+    fn an_unknown_verb_decodes_but_matches_no_command() {
+        let r = decode_request(&build_request(999, None, None, None).unwrap()).unwrap();
+        assert_eq!(r.verb, Some(999));
+        let known = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::LOGIN, verb::CONFIRM, verb::CONTACT_ADD];
+        assert!(!known.contains(&999));
+    }
+
+    #[test]
+    fn verb_numbers_are_unique_and_stable() {
+        // The numbers are the wire contract (docs/headless-cli.md): changing one changes what a command means.
+        let v = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::LOGIN, verb::CONFIRM, verb::CONTACT_ADD];
+        assert_eq!(v, [1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn a_reply_round_trips_ok_message_and_items() {
+        let items = vec![
+            (CONTACT_SECTION, vec![f("index", uint(0)), f("name", VsfType::x("bob".to_string())), f("clutch", uint(2)), f("online", uint(1)), f("sibling", uint(0)), f("unread", uint(3))]),
+            (ROW_SECTION, vec![f("out", uint(1)), f("delivered", uint(0)), f("text", VsfType::x("hi".to_string()))]),
+        ];
+        let reply = parse_reply(&reply_doc(true, "done", items)).unwrap();
+        assert!(reply.ok);
+        assert_eq!(reply.msg, "done");
+        assert_eq!(reply.items.len(), 2);
+        let c = Rec(&reply.items[0]);
+        assert_eq!(reply.items[0].name, CONTACT_SECTION);
+        assert_eq!(c.text("name").as_deref(), Some("bob"));
+        assert_eq!((c.uint("clutch"), c.uint("online"), c.uint("unread")), (Some(2), Some(1), Some(3)));
+        let r = Rec(&reply.items[1]);
+        assert_eq!((r.uint("out"), r.uint("delivered"), r.text("text").as_deref()), (Some(1), Some(0), Some("hi")));
+    }
+
+    #[test]
+    fn a_refusal_is_not_ok_and_carries_its_reason() {
+        let reply = parse_reply(&refuse("That's you")).unwrap();
+        assert!(!reply.ok);
+        assert_eq!(reply.msg, "That's you");
+        assert!(reply.items.is_empty());
+    }
+
+    #[test]
+    fn an_empty_message_is_omitted_not_sent_blank() {
+        let reply = parse_reply(&reply_doc(true, "", Vec::new())).unwrap();
+        assert!(reply.ok);
+        assert_eq!(reply.msg, "");
+    }
+
+    #[test]
+    fn parse_reply_rejects_what_is_not_a_reply() {
+        assert!(parse_reply(b"nonsense").is_err());
+        assert!(parse_reply(&build_request(verb::STATUS, None, None, None).unwrap()).is_err());
     }
 }
