@@ -481,7 +481,7 @@ impl PhotonApp {
                 _ => super::ConnTier::Wan,
             }),
             Some(_) => super::ring_colour_of(super::ConnTier::Relay),
-            None => pi.map(|i| super::ring_tier_colour(&self.contacts[i], true)).unwrap_or(super::ring_colour_of(super::ConnTier::Relay)),
+            None => pi.map(|i| super::ring_tier_colour(&self.core.contacts[i], true)).unwrap_or(super::ring_colour_of(super::ConnTier::Relay)),
         }
     }
 

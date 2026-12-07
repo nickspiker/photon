@@ -150,7 +150,7 @@ impl GroupWave {
 
 impl PhotonApp {
     fn our_device(&self) -> Option<[u8; 32]> {
-        self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())
+        self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())
     }
 
     /// Place a wave in the open molecule (roster index `gi`): the offer rides the group's lane to every standing member, and its lane key is captured at the send commit.
@@ -159,7 +159,7 @@ impl PhotonApp {
             crate::log("WAVE: already in a wave");
             return;
         }
-        let Some((gid, _)) = self.molecule_rosters.get(gi).cloned() else {
+        let Some((gid, _)) = self.core.molecule_rosters.get(gi).cloned() else {
             return;
         };
         let Some(device) = self.our_device() else {
@@ -230,11 +230,11 @@ impl PhotonApp {
     /// THE GROUP EXPRESS COPY (docs/group-waves.md): the same signal as a sealed datagram under the group's express key, signed by our device, to every other member's devices — straight to each device's addresses and over the relay, so a ring, a join or a leave beats the group's lane as a pair's does. Every signal also seals under the retired era (a member one cutover behind still opens it).
     /// `to` names one device instead of every member's: the roll call answers only the newcomer.
     pub(super) fn send_group_express(&self, gid: MoleculeId, sig: &WaveSignal, ts: i64, lane_key: Option<[u8; 32]>, to: Option<[u8; 32]>) {
-        let Some(kp) = self.device_keypair.clone() else {
+        let Some(kp) = self.core.device_keypair.clone() else {
             return;
         };
         let fid = crate::types::FriendshipId::from_bytes(gid.0);
-        let Some((_, chains)) = self.friendship_chains.iter().find(|(id, c)| *id == fid && c.molecule) else {
+        let Some((_, chains)) = self.core.friendship_chains.iter().find(|(id, c)| *id == fid && c.molecule) else {
             return;
         };
         let mut keys: Vec<[u8; 32]> = Vec::with_capacity(2);
@@ -252,12 +252,12 @@ impl PhotonApp {
             return;
         }
         let us = self.own_party_id();
-        let Some((_, roster)) = self.molecule_rosters.iter().find(|(g, _)| *g == gid) else {
+        let Some((_, roster)) = self.core.molecule_rosters.iter().find(|(g, _)| *g == gid) else {
             return;
         };
         let devices: Vec<[u8; 32]> = match to {
             Some(dev) => vec![dev],
-            None => roster.standing().into_iter().filter(|p| Some(*p) != us).flat_map(|p| super::molecules::member_devices(&self.contacts, &self.molecule_peers, &p)).collect(),
+            None => roster.standing().into_iter().filter(|p| Some(*p) != us).flat_map(|p| super::molecules::member_devices(&self.core.contacts, &self.molecule_peers, &p)).collect(),
         };
         // PEER TO PEER ONLY (Nick 2026-11-01: "Relay peer-peer only, no thru fgtw.org and only if no direct path"): express goes straight to each device's own addresses and never thru the fgtw.org relay. A device with no address here still gets the signal on the group's lane row (which rides the relay pipe only when no member path exists), and a member already in the wave hands a join or a leave on to the others (hand_on_targets).
         let mut direct = 0usize;
@@ -308,7 +308,7 @@ impl PhotonApp {
     /// An express frame no pair opened, tried against every molecule we stand in (current era, then retired): the signing device names the member, who need not be our contact, and the signal goes where the group's lane row would send it. `false` = no group opened it.
     pub(super) fn open_group_express_frame(&mut self, bytes: &[u8], nonce: [u8; crate::wave::signal::EXPRESS_NONCE_LEN]) -> bool {
         let mut opened: Option<(MoleculeId, (i64, Option<[u8; 32]>, WaveSignal, bool, [u8; 32]))> = None;
-        for (fid, chains) in self.friendship_chains.iter().filter(|(_, c)| c.molecule) {
+        for (fid, chains) in self.core.friendship_chains.iter().filter(|(_, c)| c.molecule) {
             let mut keys: Vec<[u8; 32]> = Vec::with_capacity(2);
             if let (Some(root), Some(hk)) = (chains.lane_root(), chains.history_key()) {
                 keys.push(crate::wave::signal::group_express_key(root, hk));
@@ -338,7 +338,7 @@ impl PhotonApp {
         }
         self.express_seen.push(nonce);
         // The group key proves the sender stands in the group's era; the device signature proves which device — and the roster must still say that device's person stands.
-        let Some((party, ci)) = super::molecules::group_member_of(&self.contacts, &self.molecule_peers, &self.molecule_rosters, &gid, &device) else {
+        let Some((party, ci)) = super::molecules::group_member_of(&self.core.contacts, &self.molecule_peers, &self.core.molecule_rosters, &gid, &device) else {
             // A member we never friended whose fold we do not hold yet (it lives in RAM, so a restart forgets it): the signal waits for the fold, which is asked for now.
             crate::logf!("WAVE: group express {} signed by {}, which no member fold names yet — held for the folds being fetched", sig.kind(), crate::fp(&device));
             if self.group_signals_parked.len() >= PARKED_SIGNALS_KEPT {
@@ -386,7 +386,7 @@ impl PhotonApp {
         }
         let parked = std::mem::take(&mut self.group_signals_parked);
         for p in parked {
-            match super::molecules::group_member_of(&self.contacts, &self.molecule_peers, &self.molecule_rosters, &p.gid, &p.device) {
+            match super::molecules::group_member_of(&self.core.contacts, &self.molecule_peers, &self.core.molecule_rosters, &p.gid, &p.device) {
                 Some((party, ci)) => {
                     crate::logf!("WAVE: held group express {} from {} (device {}) taken now that its fold landed (id {})", p.sig.kind(), crate::fp(&party), crate::fp(&p.device), hex::encode(&p.sig.wave_id()[..4]));
                     self.take_group_signal(p.gid, party, ci, p.device, p.sig, p.lane_key, p.ts, &p.raw);
@@ -497,10 +497,10 @@ impl PhotonApp {
         if self.active_wave.is_some() || self.group_wave.is_some() {
             return false;
         }
-        let Some(gid) = self.molecule_rosters.get(gi).map(|(g, _)| *g) else {
+        let Some(gid) = self.core.molecule_rosters.get(gi).map(|(g, _)| *g) else {
             return false;
         };
-        self.live_group_waves.iter().find(|l| l.gid == gid).is_some_and(|l| l.joined.iter().any(|m| self.contacts.iter().any(|c| !c.is_sibling && c.handle_hash == m.party && c.is_online)))
+        self.live_group_waves.iter().find(|l| l.gid == gid).is_some_and(|l| l.joined.iter().any(|m| self.core.contacts.iter().any(|c| !c.is_sibling && c.handle_hash == m.party && c.is_online)))
     }
 
     /// Join the group's running wave (late, or again after leaving): the record becomes this device's group wave and the ordinary join runs — a fresh nonce, so every link's secret is fresh too.
@@ -509,7 +509,7 @@ impl PhotonApp {
             crate::log("WAVE: already in a wave");
             return;
         }
-        let Some(gid) = self.molecule_rosters.get(gi).map(|(g, _)| *g) else {
+        let Some(gid) = self.core.molecule_rosters.get(gi).map(|(g, _)| *g) else {
             return;
         };
         let Some(pos) = self.live_group_waves.iter().position(|l| l.gid == gid) else {
@@ -557,7 +557,7 @@ impl PhotonApp {
 
     /// A wave row in a molecule (docs/group-waves.md): `party` the sending member, `ci` their contact when we friended them (a member is a person, not a contact), `device` the device that signed the frame.
     pub(super) fn on_group_wave_signal(&mut self, gid: MoleculeId, party: [u8; 32], ci: Option<usize>, device: [u8; 32], sig: WaveSignal, rx_lane_key: Option<[u8; 32]>, row_ts: i64) {
-        if ci.is_some_and(|ci| self.contacts.get(ci).is_none_or(|c| c.is_sibling)) {
+        if ci.is_some_and(|ci| self.core.contacts.get(ci).is_none_or(|c| c.is_sibling)) {
             match sig {
                 // Our own other device joining the wave we are in, by express: the hand-off (one stream per person).
                 WaveSignal::Answer { wave_id, .. } => self.hand_off_group_wave(wave_id, Some(device), row_ts),
@@ -1054,7 +1054,7 @@ impl PhotonApp {
 
     /// Where one member device can be reached, best first: a friend's candidates as a 1:1 wave gathers them; a member we never friended from the phonebook — the self-signed record the device published or pushed us (docs/group-waves.md: a member is a person, not a contact).
     pub(super) fn device_addresses(&self, device: &[u8; 32]) -> Vec<std::net::SocketAddr> {
-        if let Some(c) = self.contacts.iter().find(|c| !c.is_sibling && c.knows_device(device)) {
+        if let Some(c) = self.core.contacts.iter().find(|c| !c.is_sibling && c.knows_device(device)) {
             return crate::network::traverse::gather::gather_device_candidates(c, device).sorted().into_iter().map(|x| x.addr).collect();
         }
         let Some(store) = self.core.peer_store.as_ref() else {
@@ -1185,10 +1185,10 @@ impl PhotonApp {
             }
         }
         for m in &w.joined {
-            let ci = self.contacts.iter().position(|c| !c.is_sibling && c.handle_hash == m.party);
+            let ci = self.core.contacts.iter().position(|c| !c.is_sibling && c.handle_hash == m.party);
             let slot = w.links.iter().find(|l| l.device == m.device).map(|l| l.slot);
             let name = match ci {
-                Some(i) => self.contacts[i].display_name(),
+                Some(i) => self.core.contacts[i].display_name(),
                 None => self.member_granted_name(&w.gid, &m.party),
             };
             out.push(RollFace { device: m.device, us: false, party: m.party, ci, slot, name });
@@ -1205,13 +1205,13 @@ impl PhotonApp {
                 continue;
             }
             let px = if face.us {
-                let proof = self.session.as_ref().map(|s| s.handle_proof).unwrap_or_default();
+                let proof = self.core.session.as_ref().map(|s| s.handle_proof).unwrap_or_default();
                 match self.device_avatar_pixels.as_ref() {
                     Some(base) => crate::ui::avatar_render::update_avatar_scaled(base, crate::ui::avatar::AVATAR_SIZE, diameter),
                     None => gradient_avatar_rgb(proof_gradient_seed(&proof), diameter),
                 }
             } else {
-                match face.ci.map(|i| &self.contacts[i]) {
+                match face.ci.map(|i| &self.core.contacts[i]) {
                     Some(c) => match c.avatar_pixels.as_ref() {
                         Some(base) => crate::ui::avatar_render::update_avatar_scaled(base, crate::ui::avatar::AVATAR_SIZE, diameter),
                         None => gradient_avatar_rgb(proof_gradient_seed(&c.handle_proof), diameter),
@@ -1320,14 +1320,14 @@ impl PhotonApp {
     /// The wave screen's name for a group wave: the molecule's title.
     pub(super) fn group_wave_title(&self) -> Option<String> {
         let w = self.group_wave.as_ref()?;
-        self.molecule_rosters.iter().find(|(g, _)| *g == w.gid).map(|(_, r)| r.display_title())
+        self.core.molecule_rosters.iter().find(|(g, _)| *g == w.gid).map(|(_, r)| r.display_title())
     }
 
     /// The contact the wave screen shows for a group wave: the first other device's person (the origin while ringing).
     pub(super) fn group_wave_face(&self) -> Option<usize> {
         let w = self.group_wave.as_ref()?;
         let party = w.links.first().and_then(|l| w.joined.iter().find(|m| m.device == l.device)).or_else(|| w.joined.first())?.party;
-        self.contacts.iter().position(|c| !c.is_sibling && c.handle_hash == party)
+        self.core.contacts.iter().position(|c| !c.is_sibling && c.handle_hash == party)
     }
 }
 

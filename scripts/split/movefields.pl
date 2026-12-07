@@ -10,7 +10,7 @@ for my $n (@names) {
         my ($doc, $ty) = ($1, $2);
         if ($ty =~ /,$/ && $ty !~ /^(Option<|std::sync::mpsc::Sender<\()$/) { $decls .= "$doc    pub(super) $n: $ty\n"; }
         else { die "unexpected one-line shape for $n: $ty"; }
-    } elsif ($src =~ s{((?:^    ///[^\n]*\n)*)^    \Q$n\E: ([^\n]*\n(?:^        [^\n]*\n|^    [^>\n][^\n]*\n)*?^    >,\n)}{}m) {
+    } elsif ($src =~ s{((?:^    ///[^\n]*\n)*)^    \Q$n\E: ([^\n]*\n(?:^        [^\n]*\n)*?^    \)?>,\n)}{}m) {
         $decls .= "$1    pub(super) $n: $2";
     } else { die "no declaration found for $n"; }
     # initialiser: `            name: …,` on one line

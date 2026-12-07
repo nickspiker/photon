@@ -368,7 +368,7 @@ impl PhotonApp {
                 }
                 Some(false) => {
                     if self.attach_auto_fetched.insert(hh) {
-                        if let Some(ci) = self.contacts.iter().position(|c| c.handle_hash == peer) {
+                        if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == peer) {
                             crate::logf!("attach: head {}… not on this device — fetching it", hex::encode(&hh[..4]));
                             self.attach_fetch(ci, &hh);
                         }
@@ -389,7 +389,7 @@ impl PhotonApp {
             self.head_pending.remove(&hh);
             match head {
                 Some(h) => {
-                    for conv in self.conversations.iter_mut() {
+                    for conv in self.core.conversations.iter_mut() {
                         for m in conv.messages.iter_mut().filter(|m| m.file.as_ref().and_then(|f| f.head) == Some(hh)) {
                             m.hydrate(hh, &h);
                             // Our own sniff of bytes that already landed outranks the head's claim (a program dressed as a picture reads as a program).
@@ -448,7 +448,7 @@ impl PhotonApp {
                 // The original itself is missing: the fleet replication sweep fetches it; the picture follows once it lands.
                 continue;
             } else if self.attach_auto_fetched.insert(hash) {
-                if let Some(ci) = self.contacts.iter().position(|c| c.handle_hash == peer) {
+                if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == peer) {
                     self.attach_fetch(ci, &hash);
                 }
             }

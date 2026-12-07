@@ -237,7 +237,7 @@ impl PhotonApp {
         if let Some(gid) = self.found_atom_alone(&title, from_genesis) {
             // The friends picked while naming are invited as it is founded (Nick 2026-10-27: "so that way they can invite people when they create, not just on the settings screen after") — each joins by their own consent, as from the Bonds page.
             for party in std::mem::take(&mut self.atom_picks) {
-                if let Some(ci) = self.contacts.iter().position(|c| c.handle_hash == party && !c.is_sibling) {
+                if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == party && !c.is_sibling) {
                     self.send_bond_offer(gid, ci);
                 }
             }
@@ -246,7 +246,7 @@ impl PhotonApp {
                 tb.clear();
             }
             self.change_focus(None);
-            if let Some(gi) = self.molecule_rosters.len().checked_sub(1) { // WHY/PROOF: there may be no group yet — then there is nothing to open, not a wrapped index
+            if let Some(gi) = self.core.molecule_rosters.len().checked_sub(1) { // WHY/PROOF: there may be no group yet — then there is nothing to open, not a wrapped index
                 self.open_molecule_conversation(gi);
                 self.state = AppState::Conversation;
                 self.conv_topbar_off = 0.0;
@@ -257,7 +257,7 @@ impl PhotonApp {
         }
     }
 
-    /// Submit the contacts-page textbox contents as an FGTW handle search. Called from Enter in `contacts_textbox` and from clicking `contacts_plus_btn`. Bails on empty input, on no `HandleQuery` available (init failure path), and on a search for the user's own attested handle (would just find their own device — no point). Successful Found results land in `tick()`'s drain loop and append to `self.contacts`. Persistence + UI transition into a search-in-flight visual state (the rotating-hourglass plus button) ride in subsequent slices.
+    /// Submit the contacts-page textbox contents as an FGTW handle search. Called from Enter in `contacts_textbox` and from clicking `contacts_plus_btn`. Bails on empty input, on no `HandleQuery` available (init failure path), and on a search for the user's own attested handle (would just find their own device — no point). Successful Found results land in `tick()`'s drain loop and append to `self.core.contacts`. Persistence + UI transition into a search-in-flight visual state (the rotating-hourglass plus button) ride in subsequent slices.
     pub(super) fn submit_add_friend(&mut self) {
         let handle: String = match self.contacts_textbox.as_ref() {
             Some(tb) => tb.chars.iter().collect(),
@@ -275,14 +275,14 @@ impl PhotonApp {
         let typed_pid = crate::crypto::clutch::identity_party_id(
             &crate::types::Handle::to_identity_seed(&handle),
         );
-        if self.contacts.iter().any(|c| c.handle_hash == typed_pid) {
+        if self.core.contacts.iter().any(|c| c.handle_hash == typed_pid) {
             crate::log("add-friend: handle already in contacts");
             // Feedback instead of a silent no-op — the whole reason the search "looked broken". Callers request the redraw.
             self.ready_toast = Some(tr(Msg::AlreadyInContacts).into_owned());
             return;
         }
         // OUR OWN HANDLE: we are no contact of ours ("I should be able to unfriend myself"), and our atoms are found under Atoms like any other — the add box says so instead of a silent no-op.
-        let is_self = self.session.as_ref().map_or(false, |s| {
+        let is_self = self.core.session.as_ref().map_or(false, |s| {
             crate::storage::contacts::derive_identity_seed(&handle) == s.identity_seed
         });
         if is_self {
@@ -314,7 +314,7 @@ impl PhotonApp {
             return;
         }
 
-        if let Some(hq) = self.handle_query.as_ref() {
+        if let Some(hq) = self.core.handle_query.as_ref() {
             crate::log("add-friend: searching FGTW");
             hq.search(handle);
             // Enter the search-in-flight visual state: rotating hourglass over the plus button, last result cleared. Defocus the textbox so further typing doesn't mutate the handle being searched.
@@ -957,7 +957,7 @@ impl PhotonApp {
     /// Runs on a detached thread: two HTTPS round trips must not stall a wipe the user just confirmed, and the outcome changes nothing locally. Every failure is logged and swallowed.
     /// `done_tx` is dropped when the thread is done, which is bounded because each request carries its own 30 s deadline; the process ends only after every such sender is gone (see `wipe_exit_tick`), or the v0 blob would be stranded.
     pub(super) fn sweep_contacts_backup_blobs(&self, done_tx: std::sync::mpsc::Sender<()>) {
-        let (Some(session), Some(keypair)) = (self.session.as_ref(), self.device_keypair.as_ref())
+        let (Some(session), Some(keypair)) = (self.core.session.as_ref(), self.core.device_keypair.as_ref())
         else {
             return; // nothing attested — no identity seed, so no blob was ever written; `done_tx` drops here
         };
@@ -966,7 +966,7 @@ impl PhotonApp {
         let kp = keypair.clone();
 
         // The fleet key is cached in the vault; absent (never joined / fan-out never landed) means no v1 blob was ever written.
-        let fleet_key: Option<[u8; 32]> = self.storage.as_ref().and_then(|s| {
+        let fleet_key: Option<[u8; 32]> = self.core.storage.as_ref().and_then(|s| {
             s.read_addr(&crate::storage::vault_key("fleet_key", &session.identity_seed))
                 .ok()
                 .flatten()
@@ -1058,10 +1058,10 @@ impl PhotonApp {
         }
         drop(done_tx);
         tohu::clear_session();
-        self.session = None;
-        self.private_s = crate::crypto::blind::PrivateS::None; // zeroized on overwrite
-        self.contacts.clear();
-        self.friendship_chains.clear();
+        self.core.session = None;
+        self.core.private_s = crate::crypto::blind::PrivateS::None; // zeroized on overwrite
+        self.core.contacts.clear();
+        self.core.friendship_chains.clear();
         if let Ok(mut pks) = self.contact_pubkeys.lock() {
             pks.clear();
         }
@@ -1069,10 +1069,10 @@ impl PhotonApp {
         if let Ok(mut keys) = self.pong_seal_keys.lock() {
             keys.clear();
         }
-        self.storage = None; // the engine behind it is retired; a fresh vault opens at the next attest
+        self.core.storage = None; // the engine behind it is retired; a fresh vault opens at the next attest
         // EVERY identity-flavoured RAM slot dies here (observed: one identity's avatar surfaced under a different identity after a wipe — the in-place reset only cleared what it knew about, and the settings cache kept feeding the OLD identity's avatar pin + name into the new session's pongs and wall sync).
         // The process ends once the disk half and the contacts backup sweep are done (wipe_exit_tick), but the network and the ticks run until then, so the list must be COMPLETE.
-        self.fleet_settings = None; // the big one: cached profile.avatar_pin / profile.name of the OLD identity
+        self.core.fleet_settings = None; // the big one: cached profile.avatar_pin / profile.name of the OLD identity
         if let Ok(mut g) = self.fleet_key_ram.lock() {
             *g = None; // the OLD identity's fleet key must not serve the next session's pages
         }
@@ -1094,11 +1094,11 @@ impl PhotonApp {
         self.forget_drafts();
         self.ready_toast = None;
         // THE RESURRECTION CLASS (field 2026-08-25, Android): the wipe deleted the vault and the FGTW backup, then the un-cleared RAM re-persisted everything — `conversations` still held every message row (a stuck un-ACK'd note came back with its attempt counter intact) and the next roster push re-uploaded the roster the wipe had just deleted. Until the process ends, this in-place list IS the wipe: every identity-flavoured slot below must die or the identity survives the seconds before the exit.
-        self.conversations.clear();
+        self.core.conversations.clear();
         // A row load still running belongs to the identity just wiped: its landings would hydrate nothing, and what it holds must never replay.
         self.rows_load = None;
         self.chat_replay_queue.clear();
-        self.pending_sends.clear();
+        self.core.pending_sends.clear();
         self.send_encrypt_busy.clear();
         if let Ok(mut sr) = self.sync_records.lock() {
             sr.clear(); // pong testimony of the OLD identity's rows
@@ -1143,7 +1143,7 @@ impl PhotonApp {
         self.orb_key = None;
         self.orb_had_avatar = false;
         // Fleet plane: epochs, claims, spine machinery, roster cycle — all keyed to the old fleet.
-        self.fleet_epoch = None;
+        self.core.fleet_epoch = None;
         self.fleet_epoch_prev = None;
         self.fleet_focus_claim = None;
         self.fleet_attention = None;
@@ -1390,14 +1390,14 @@ impl PhotonApp {
                 // Nuke the local VAULT only — wipes every .vsf in the Photon app dirs (contacts, CLUTCH slots, ephemeral keypairs, friendship chains; also catches old-path strays and derivation-change orphans). Deliberately does NOT touch the tohu session: the identity_seed/vault_seed/handle_proof stay in memory + cache, so you remain attested on Ready with a freshly-empty vault. To clear the identity itself, use []u (de-attest). Only fires in development builds.
                 let count = Self::dev_wipe_vault_files("[]n");
                 // Drop the in-memory vault state so the UI reflects the wipe immediately. Keep the session: the old engine is retired, so the session gets a fresh vault under the same identity and the app stays usable without a relaunch.
-                self.storage = match (self.session.as_ref(), self.device_keypair.as_ref()) {
+                self.core.storage = match (self.core.session.as_ref(), self.core.device_keypair.as_ref()) {
                     (Some(s), Some(kp)) => crate::storage::open_session_vault(s.identity_seed, crate::storage::session_key_root(s), *kp.secret.as_bytes())
                         .map_err(|e| crate::logf!("[]n the fresh vault did not open: {}", e))
                         .ok(),
                     _ => None,
                 };
-                self.contacts.clear();
-                self.friendship_chains.clear();
+                self.core.contacts.clear();
+                self.core.friendship_chains.clear();
                 if let Ok(mut pks) = self.contact_pubkeys.lock() {
                     pks.clear();
                 }
@@ -1406,7 +1406,7 @@ impl PhotonApp {
                     keys.clear();
                 }
                 // Drop S too (zeroized) — the reset-recovery E2E is exactly "[]n then reconstitute from a friend's blind"; keeping it in RAM would fake the recovery.
-                self.private_s = crate::crypto::blind::PrivateS::None;
+                self.core.private_s = crate::crypto::blind::PrivateS::None;
                 crate::logf!(
                     "[]n nuked {} vault file(s); session kept (still attested)",
                     count
@@ -1415,8 +1415,8 @@ impl PhotonApp {
             'u' => {
                 // De-attest — clear the tohu session (identity_seed/vault_seed/handle_proof) and drop back to the attest screen, leaving the vault on disk intact. The identity is deterministic from the handle, so re-typing it re-derives the same roots. Mirror of []n: []u forgets WHO you are, []n forgets WHAT you've stored. Only fires in development builds.
                 tohu::clear_session();
-                self.session = None;
-                self.private_s = crate::crypto::blind::PrivateS::None; // zeroized on overwrite — no identity, no S
+                self.core.session = None;
+                self.core.private_s = crate::crypto::blind::PrivateS::None; // zeroized on overwrite — no identity, no S
                 self.pending_broadcast_signal = -1; // Android: drop the sticky session broadcast.
                 self.state = self.not_signed_in_screen();
                 self.clear_handle_for_reproof();

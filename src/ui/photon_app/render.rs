@@ -105,8 +105,9 @@ impl PhotonApp {
             return String::new();
         }
         // Nodes, not people (Nick 2026-11-29: "it need not say 7 peers, it need say 16 nodes, or however many devices answer"): every device the phonebook has heard from within its freshness window, our siblings included, this device not.
-        let own_device = self.device_keypair.as_ref().map(|kp| kp.public.to_bytes());
+        let own_device = self.core.device_keypair.as_ref().map(|kp| kp.public.to_bytes());
         let n = self
+            .core
             .handle_query
             .as_ref()
             .and_then(|hq| hq.get_transport())
@@ -226,17 +227,17 @@ impl PhotonApp {
         let conv_rail = self.conversation_rail();
         let conv_pair_person = self.pair_person();
         let conv_hdr: Option<super::ConvHeader> = self.conv_header();
-        let active_gid: Option<crate::types::molecule::MoleculeId> = active_gi.map(|gi| self.molecule_rosters[gi].0);
+        let active_gid: Option<crate::types::molecule::MoleculeId> = active_gi.map(|gi| self.core.molecule_rosters[gi].0);
         // Where a roster-backed conversation stands (Joining, CatchingUp, Standing, Left) — the status line under its header reads it, as a pair's reads its CLUTCH step.
-        let active_phase: Option<crate::storage::molecule::MoleculePhase> = active_gid.map(|g| self.molecule_locals.iter().find(|(lg, _)| *lg == g).map(|(_, l)| l.phase).unwrap_or_default());
+        let active_phase: Option<crate::storage::molecule::MoleculePhase> = active_gid.map(|g| self.core.molecule_locals.iter().find(|(lg, _)| *lg == g).map(|(_, l)| l.phase).unwrap_or_default());
         // A member's name grant by party id, for the author line above each incoming group row ("Pending…" until their fold names them).
         let molecule_names: Vec<([u8; 32], String)> = active_gi
-            .map(|gi| self.molecule_rosters[gi].1.members.values().map(|m| (m.party, if m.name.is_empty() { tr(Msg::PendingMember).into_owned() } else { m.name.clone() })).collect())
+            .map(|gi| self.core.molecule_rosters[gi].1.members.values().map(|m| (m.party, if m.name.is_empty() { tr(Msg::PendingMember).into_owned() } else { m.name.clone() })).collect())
             .unwrap_or_default();
         // THE DELIVERY RING (Nick 2026-10-25: "equal segments per identity, consistent for 1 or 1000"), snapshotted pre-chrome: the conversation's people in join order, and the stamps of our rows that have not left this device yet.
         let ring_us: [u8; 32] = self.own_party_id().unwrap_or([0u8; 32]);
         let ring_parties: Vec<[u8; 32]> = match (active_gi, self.active_conversation) {
-            (Some(gi), _) => self.molecule_rosters[gi].1.join_order(),
+            (Some(gi), _) => self.core.molecule_rosters[gi].1.join_order(),
             (None, Some(id)) => {
                 let mut v = self.members_of(id);
                 v.sort_unstable();
@@ -249,12 +250,12 @@ impl PhotonApp {
         let compose_ready = self.compose_ready();
         // Prompt-gate snapshot (same pre-chrome discipline): bridge command in flight → the send arrow dims and submit refuses.
         let bridge_held = active_ci.map_or(false, |ci| {
-            self.contacts.get(ci).map_or(false, |c| c.is_sibling)
+            self.core.contacts.get(ci).map_or(false, |c| c.is_sibling)
                 && self.bridge_inflight_target(ci).is_some()
         });
         // The ranked reaction strip, same pre-chrome discipline (reads fleet settings thru &self). Cheap: a prefix scan of the settings map.
         let ranked_reactions = self.ranked_reactions();
-        // Title-bar text by screen, computed BEFORE the chrome borrow (peer count reads `self.handle_query` / `self.session`). Launch/attest shows the "← Network" affordance; once attested (Ready) it shows the peer count — distinct identities in the store EXCLUDING our own: peers are PEOPLE, so the FGTW seed is not a peer (the old `+1` when online) and neither are our own fleet siblings (their records ride the same store for direct routing). `set_title` only re-rasterizes chrome when the string actually changes, so this is cheap to recompute each frame.
+        // Title-bar text by screen, computed BEFORE the chrome borrow (peer count reads `self.core.handle_query` / `self.core.session`). Launch/attest shows the "← Network" affordance; once attested (Ready) it shows the peer count — distinct identities in the store EXCLUDING our own: peers are PEOPLE, so the FGTW seed is not a peer (the old `+1` when online) and neither are our own fleet siblings (their records ride the same store for direct routing). `set_title` only re-rasterizes chrome when the string actually changes, so this is cheap to recompute each frame.
         let title_text: String = if crate::ui::safe_circle().is_some() {
             // A safe circle's orb (ferros) hangs at the top centre with the console's circles either side: no title beside it, and each screen names itself under the orb.
             String::new()
@@ -299,14 +300,14 @@ impl PhotonApp {
             let name_w = (rl.rows.x1 as f32 - text_x - avatar_r * 0.5 - pick_room).max(row_h as f32);
             let text_size = row_h as f32 * 0.5;
             let wrap_style = TextStyle::new(text_size, 0).weight(700).font("Oxanium");
-            let seed = self.session.as_ref().map(|se| se.identity_seed);
-            let mut lines_by_ci: Vec<Vec<String>> = Vec::with_capacity(self.contacts.len());
-            for c in &self.contacts {
+            let seed = self.core.session.as_ref().map(|se| se.identity_seed);
+            let mut lines_by_ci: Vec<Vec<String>> = Vec::with_capacity(self.core.contacts.len());
+            for c in &self.core.contacts {
                 if c.is_sibling {
                     lines_by_ci.push(Vec::new());
                     continue;
                 }
-                let name = super::contact_visible_name(c, seed.as_ref(), self.fleet_settings.as_ref());
+                let name = super::contact_visible_name(c, seed.as_ref(), self.core.fleet_settings.as_ref());
                 let mut lines = wrap_text_lines(ctx.text, &name, &wrap_style, name_w);
                 if lines.is_empty() {
                     lines.push(String::new());
@@ -314,14 +315,15 @@ impl PhotonApp {
                 lines_by_ci.push(lines);
             }
             // GROUP rows (docs/molecules.md §10.5) wrap their shared title the same way; the filter matches on the title.
-            let mut lines_by_gi: Vec<Vec<String>> = Vec::with_capacity(self.molecule_rosters.len());
-            for (gid, roster) in &self.molecule_rosters {
+            let mut lines_by_gi: Vec<Vec<String>> = Vec::with_capacity(self.core.molecule_rosters.len());
+            for (gid, roster) in &self.core.molecule_rosters {
                 let mut lines = wrap_text_lines(ctx.text, &roster.display_title(), &wrap_style, name_w);
                 if lines.is_empty() {
                     lines.push(String::new());
                 }
                 // The SPONSOR'S VIEW of its open invites (Nick 2026-10-24): who was offered and has not joined yet, under the title — the atom moves to Molecules the moment one joins.
                 let waiting: Vec<String> = self
+                    .core
                     .molecule_locals
                     .iter()
                     .find(|(g, _)| g == gid)
@@ -329,8 +331,8 @@ impl PhotonApp {
                         l.offered
                             .iter()
                             .filter(|(p, _)| !roster.is_standing(p))
-                            .filter_map(|(p, _)| self.contacts.iter().find(|c| c.handle_hash == *p && !c.is_sibling))
-                            .map(|c| super::contact_visible_name(c, seed.as_ref(), self.fleet_settings.as_ref()))
+                            .filter_map(|(p, _)| self.core.contacts.iter().find(|c| c.handle_hash == *p && !c.is_sibling))
+                            .map(|c| super::contact_visible_name(c, seed.as_ref(), self.core.fleet_settings.as_ref()))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -340,25 +342,25 @@ impl PhotonApp {
                 lines_by_gi.push(lines);
             }
             // INVITATION rows (docs/conversations.md): who offers us which conversation and how many stand in it, then one line for the Bind and Decline pills. An answered offer has no row.
-            let mut lines_by_oi: Vec<Vec<String>> = Vec::with_capacity(self.bond_offers.len());
-            for o in &self.bond_offers {
+            let mut lines_by_oi: Vec<Vec<String>> = Vec::with_capacity(self.core.bond_offers.len());
+            for o in &self.core.bond_offers {
                 if o.accepted {
                     lines_by_oi.push(Vec::new());
                     continue;
                 }
-                let sponsor = self.contacts.iter().find(|c| c.handle_hash == o.sponsor && !c.is_sibling).map(|c| super::contact_visible_name(c, seed.as_ref(), self.fleet_settings.as_ref())).unwrap_or_else(|| tr(Msg::MemberPendingName).into_owned());
+                let sponsor = self.core.contacts.iter().find(|c| c.handle_hash == o.sponsor && !c.is_sibling).map(|c| super::contact_visible_name(c, seed.as_ref(), self.core.fleet_settings.as_ref())).unwrap_or_else(|| tr(Msg::MemberPendingName).into_owned());
                 let mut lines = wrap_text_lines(ctx.text, &tr(Msg::BondOfferLine { sponsor: &sponsor, title: &o.snapshot.display_title(), n: &crate::fmt_mag(o.snapshot.standing().len() as u64) }), &wrap_style, name_w);
                 lines.push(String::new());
                 lines_by_oi.push(lines);
             }
             // THE MEMBER PICKER'S OWN ROW (Nick 2026-10-27): our name, at the top of the list while naming a new atom.
-            let own_name = self.fleet_settings.as_ref().and_then(|fs| fs.effective("profile.name")).and_then(crate::storage::fleet_settings::as_text).filter(|n| !n.is_empty()).unwrap_or_else(|| tr(Msg::PendingMember).into_owned());
+            let own_name = self.core.fleet_settings.as_ref().and_then(|fs| fs.effective("profile.name")).and_then(crate::storage::fleet_settings::as_text).filter(|n| !n.is_empty()).unwrap_or_else(|| tr(Msg::PendingMember).into_owned());
             let mut me_lines = wrap_text_lines(ctx.text, &own_name, &wrap_style, name_w);
             if me_lines.is_empty() {
                 me_lines.push(String::new());
             }
             // An Invitations view with nothing left in it (the last one answered) falls back to All.
-            if self.ready_filter == ReadyFilter::Invitations && !self.bond_offers.iter().any(|o| !o.accepted) {
+            if self.ready_filter == ReadyFilter::Invitations && !self.core.bond_offers.iter().any(|o| !o.accepted) {
                 self.ready_filter = ReadyFilter::All;
             }
             // While naming a new atom the list is the member picker: us, then the people — no conversations, no invitations.
@@ -368,6 +370,7 @@ impl PhotonApp {
             let strip_h: isize = if self.ready_strip_h > 0.0 { self.ready_strip_h.ceil() as isize } else { row_h };
             let block_h: isize = strip_h
                 + self
+                    .core
                     .contacts
                     .iter()
                     .enumerate()
@@ -379,6 +382,7 @@ impl PhotonApp {
                     .map(|(ci, _)| contact_row_height(row_h, lines_by_ci[ci].len()))
                     .sum::<isize>()
                 + self
+                    .core
                     .molecule_rosters
                     .iter()
                     .enumerate()
@@ -464,7 +468,7 @@ impl PhotonApp {
             self.update_widget_layout(ctx);
         }
 
-        // Capture the settings page set BEFORE the chrome mutable-borrow — it returns &'static data (reads only self.session), so the local outlives the borrow and the render loop can't re-borrow self.
+        // Capture the settings page set BEFORE the chrome mutable-borrow — it returns &'static data (reads only self.core.session), so the local outlives the borrow and the render loop can't re-borrow self.
         let settings_pages = self.settings_pages();
         // Same hoist for the IME inset (Android keyboard height): read it before the chrome borrow so the conversation block can use it without re-borrowing self.
         let ime_lift = self.ime_lift();
@@ -473,7 +477,7 @@ impl PhotonApp {
         // The orb's unread dot (every platform, owner 2026-11-20): any conversation but the one open waits unread.
         // The title arc (ferros): the pages this screen goes round and the open one, read before the chrome borrow.
         let title_arc = if self.title_arc_screen() { self.title_arc_pages() } else { None };
-        let orb_dot = self.conversations.iter().any(|v| v.unread_count > 0 && Some(v.id()) != self.active_conversation);
+        let orb_dot = self.core.conversations.iter().any(|v| v.unread_count > 0 && Some(v.id()) != self.active_conversation);
         // The launch form's lift: the keyboard, plus the permanence warning under the button while it shows (input.rs `launch_lift_below`).
         let launch_lift = ime_lift + self.launch_lift_below(buf_w, buf_h, ctx.viewport.ru);
         // Same hoist for the Fleet page's locked set (treat-as-stolen rows): the row loop can't re-borrow self.
@@ -489,14 +493,14 @@ impl PhotonApp {
         let group_joinable = active_gi.is_some_and(|gi| self.live_group_wave_joinable(gi));
         let wave_pill_show = self
             .active_contact()
-            .and_then(|ci| self.contacts.get(ci))
+            .and_then(|ci| self.core.contacts.get(ci))
             .map_or(false, |c| !c.is_sibling && c.friendship_id.is_some())
             || molecule_wave.is_some_and(|(show, _)| show);
         // No calibration gate on placing a wave (the doctrine retired 2026-09-07): every wave opens with the v-chirp probe, so the route is measured before any voice connects.
         // A WAVE NEEDS A DIRECT PATH (Nick 2026-09-17, the Jon waves: three connected, none carried a packet — relay media does not exist yet): online over the relay alone shows the pill dimmed and labelled "no direct path" instead of placing a wave that connects into silence. The punch pulse keeps trying behind it; the label flips back to Wave the moment a path validates.
         let wave_pill_no_path = self
             .active_contact()
-            .and_then(|ci| self.contacts.get(ci))
+            .and_then(|ci| self.core.contacts.get(ci))
             .map_or(false, |c| {
                 !c.is_sibling && c.is_online && (c.chain_woven || c.friendship_id.is_some()) && !c.validated_path.is_some_and(|(a, _)| a != crate::network::status::RELAY_ADDR)
             })
@@ -504,7 +508,7 @@ impl PhotonApp {
             || (molecule_wave.is_some_and(|(_, on)| on) && !active_gi.is_some_and(|gi| self.molecule_direct_path(gi)));
         let wave_pill_enabled = self
             .active_contact()
-            .and_then(|ci| self.contacts.get(ci))
+            .and_then(|ci| self.core.contacts.get(ci))
             .map_or(false, |c| {
                 !c.is_sibling && c.is_online && (c.chain_woven || c.friendship_id.is_some())
             })
@@ -516,10 +520,11 @@ impl PhotonApp {
         let wave_overlay: Option<(crate::wave::WavePhase, String, bool, Option<usize>, i64)> =
             self.active_wave.as_ref().map(|c| {
                 let pi = self
+                    .core
                     .contacts
                     .iter()
                     .position(|k| k.handle_hash == c.peer_handle_hash);
-                let peer = pi.map(|i| &self.contacts[i]);
+                let peer = pi.map(|i| &self.core.contacts[i]);
                 let name = peer.map(|k| k.display_name()).unwrap_or_else(|| "?".into());
                 // LIVE direct-path check, recomputed every frame: relay-only media does not exist yet, so a wave with no validated direct path may sit Active-and-silent — the bar says so, and the warning self-clears the instant a punch validates (the engine bootstraps from the peer's first authenticated packet). No stored flag to go stale.
                 let direct = peer.map_or(false, |k| k.validated_path.is_some());
@@ -569,15 +574,15 @@ impl PhotonApp {
             }
             let viewing = self
                 .active_contact()
-                .and_then(|ci| self.contacts.get(ci))
+                .and_then(|ci| self.core.contacts.get(ci))
                 .is_some_and(|c| c.handle_hash == chip_peer);
             if !viewing {
                 return None;
             }
             match dev {
                 Some(pk) => {
-                    let seed = self.session.as_ref()?.identity_seed;
-                    let name = super::machine_name(&pk, &seed, self.fleet_settings.as_ref());
+                    let seed = self.core.session.as_ref()?.identity_seed;
+                    let name = super::machine_name(&pk, &seed, self.core.fleet_settings.as_ref());
                     Some(tr(Msg::WaveChipElsewhere(&name)).into_owned())
                 }
                 None => Some(tr(Msg::WaveChipElsewhereUnknown).into_owned()),
@@ -743,9 +748,9 @@ impl PhotonApp {
                         Some(base) => crate::ui::avatar_render::update_avatar_scaled(base, crate::ui::avatar::AVATAR_SIZE, diameter),
                         None => gradient_avatar_rgb(proof_gradient_seed(proof), diameter),
                     };
-                    let c = &self.contacts[*pi];
+                    let c = &self.core.contacts[*pi];
                     let theirs = scaled(c.avatar_pixels.as_ref(), &c.handle_proof);
-                    let our_proof = self.session.as_ref().map(|s| s.handle_proof).unwrap_or_default();
+                    let our_proof = self.core.session.as_ref().map(|s| s.handle_proof).unwrap_or_default();
                     let ours = scaled(self.device_avatar_pixels.as_ref(), &our_proof);
                     self.wave_field_avatars = Some((diameter, theirs, ours));
                 }
@@ -1047,7 +1052,7 @@ impl PhotonApp {
                 let w = buf_w as f32;
                 let colour = pi
                     .and_then(|i| {
-                        let c = &self.contacts[i];
+                        let c = &self.core.contacts[i];
                         own_pid.map(|us| {
                             party_colour(&relationship_digest(
                                 &c.handle_hash,
@@ -1128,7 +1133,7 @@ impl PhotonApp {
                 // The living circle — ONLY while Ringing (Active sits calm): one perfect circle BEHIND the avatar (paint order per Nick: avatar, circle, text/buttons, background — later paints compose under earlier, so the avatar covers it and it washes over the text where it reaches). Digest-keyed waveforms move it, a spin decouples the offsets from the axes, a fourth scales it, a fifth breathes its opacity (ui::ring_rim); relationship colour, same as the name. Pure function of (digest, now) — the wake_at tick keeps frames coming while Ringing.
                 if matches!(phase, crate::wave::WavePhase::Ringing) {
                     if let Some(digest) = pi.and_then(|i| {
-                        let c = &self.contacts[i];
+                        let c = &self.core.contacts[i];
                         own_pid.map(|us| {
                             relationship_digest(
                                 &c.handle_hash,
@@ -2072,6 +2077,7 @@ impl PhotonApp {
             } else {
                 // Default unset avatar: our deterministic per-identity gradient (public proof) instead of a flat grey disk.
                 let seed = self
+                    .core
                     .session
                     .as_ref()
                     .map(|s| proof_gradient_seed(&s.handle_proof))
@@ -2301,14 +2307,14 @@ impl PhotonApp {
                 .then_some(ReadyRow::Me)
                 .into_iter()
                 // Everyone under All, people alone under People (docs/conversations.md D8, revised 2026-10-29); fleet siblings are infrastructure, never listed.
-                .chain(self.contacts.iter().enumerate().filter(|(_, c)| super::ready_admits_contact(rf, c, &us_pid) && (filter.is_empty() || c.display_name().to_lowercase().contains(&filter) || typed_party == Some(c.handle_hash))).map(|(i, _)| ReadyRow::Contact(i)))
+                .chain(self.core.contacts.iter().enumerate().filter(|(_, c)| super::ready_admits_contact(rf, c, &us_pid) && (filter.is_empty() || c.display_name().to_lowercase().contains(&filter) || typed_party == Some(c.handle_hash))).map(|(i, _)| ReadyRow::Contact(i)))
                 // ATOM and MOLECULE rows (docs/molecules.md §10.5): one list with the friends, sorted by the same key, narrowed by the strip.
                 .chain(
-                    self.molecule_rosters
+                    self.core.molecule_rosters
                         .iter()
                         .enumerate()
                         // A molecule we LEFT is off the list (its records stay on disk, read-only). Read the field, not the method: the chrome borrow is live here.
-                        .filter(|(_, (g, r))| !self.atom_naming && !self.molecule_locals.iter().any(|(lg, l)| lg == g && l.phase == crate::storage::molecule::MoleculePhase::Left) && super::ready_admits_group(rf, r.standing().len()) && (filter.is_empty() || r.display_title().to_lowercase().contains(&filter)))
+                        .filter(|(_, (g, r))| !self.atom_naming && !self.core.molecule_locals.iter().any(|(lg, l)| lg == g && l.phase == crate::storage::molecule::MoleculePhase::Left) && super::ready_admits_group(rf, r.standing().len()) && (filter.is_empty() || r.display_title().to_lowercase().contains(&filter)))
                         .map(|(gi, _)| ReadyRow::Group(gi)),
                 )
                 // INVITATIONS (docs/conversations.md): every open offer, under All and alone under Invitations — the pre-pass sized exactly these.
@@ -2321,10 +2327,10 @@ impl PhotonApp {
                 let conv = match *row {
                     // Our own row heads the member picker.
                     ReadyRow::Me => return (0u8, std::cmp::Reverse(i64::MAX)),
-                    ReadyRow::Contact(ci) => dm_conversation(&self.conversations, &our_handle_hash, &self.contacts[ci]),
-                    ReadyRow::Group(gi) => self.conversations.iter().find(|v| v.id().as_bytes() == &self.molecule_rosters[gi].0 .0),
+                    ReadyRow::Contact(ci) => dm_conversation(&self.core.conversations, &our_handle_hash, &self.core.contacts[ci]),
+                    ReadyRow::Group(gi) => self.core.conversations.iter().find(|v| v.id().as_bytes() == &self.core.molecule_rosters[gi].0 .0),
                     // An invitation waits on us: it sits above everything, newest offer first.
-                    ReadyRow::Offer(oi) => return (0u8, std::cmp::Reverse(self.bond_offers.get(oi).map_or(i64::MIN, |o| o.row_osc))),
+                    ReadyRow::Offer(oi) => return (0u8, std::cmp::Reverse(self.core.bond_offers.get(oi).map_or(i64::MIN, |o| o.row_osc))),
                 };
                 let last_activity = conv
                     .map(|v| v.messages.as_slice())
@@ -2371,7 +2377,7 @@ impl PhotonApp {
                 let strip_top = rows.y0 as f32 - blind;
                 let strip = fluor::region::Region::new(rows.x0 as f32, strip_top + row_h as f32 * 0.1, (rows.x1 - rows.x0) as f32, row_h as f32 * 0.8);
                 // Each pill carries its hit slot: 0 the filter, 1 New atom.
-                let open_invites = self.bond_offers.iter().filter(|o| !o.accepted).count();
+                let open_invites = self.core.bond_offers.iter().filter(|o| !o.accepted).count();
                 // TWO BUTTONS (Nick 2026-10-25): the filter, which names the view it shows and cycles All → People → Atoms → Molecules (→ Invitations while any wait, with their count), and New atom.
                 let filter_label: std::borrow::Cow<'static, str> = match self.ready_filter {
                     ReadyFilter::All if open_invites > 0 => format!("{} \u{00b7} {} {}", tr(Msg::FilterAll), open_invites, tr(Msg::FilterInvitations)).into(),
@@ -2422,13 +2428,13 @@ impl PhotonApp {
             for row in matching.iter() {
                 // One row, two sources: a contact (the cached scaled avatar, the relationship colour, the presence tier) or a group (the members' gradient pie, the group's own colour, the best tier over its members' rows). Everything below reads the view, never a contact index, so a group row paints thru the identical geometry.
                 let rctx = ReadyCtx {
-                    contacts: &self.contacts,
-                    conversations: &self.conversations,
+                    contacts: &self.core.contacts,
+                    conversations: &self.core.conversations,
                     contact_row_lines: &self.contact_row_lines,
-                    molecule_rosters: &self.molecule_rosters,
-                    molecule_locals: &self.molecule_locals,
+                    molecule_rosters: &self.core.molecule_rosters,
+                    molecule_locals: &self.core.molecule_locals,
                     molecule_row_lines: &self.molecule_row_lines,
-                    bond_offers: &self.bond_offers,
+                    bond_offers: &self.core.bond_offers,
                     offer_row_lines: &self.offer_row_lines,
                     contact_hit_base: self.contact_hit_base,
                     molecule_hit_base: self.molecule_hit_base,
@@ -2439,7 +2445,7 @@ impl PhotonApp {
                     ReadyRow::Contact(ci) => RowView::of_contact(&rctx, ci, &our_handle_hash),
                     ReadyRow::Group(gi) => RowView::of_group(&rctx, gi, &our_handle_hash),
                     ReadyRow::Offer(oi) => RowView::of_offer(&rctx, oi, &our_handle_hash),
-                    ReadyRow::Me => RowView::of_me(&self.me_row_lines, self.session.as_ref().map_or([0u8; 32], |s| s.handle_proof)),
+                    ReadyRow::Me => RowView::of_me(&self.me_row_lines, self.core.session.as_ref().map_or([0u8; 32], |s| s.handle_proof)),
                 };
                 let view = RowView { unread: view.unread && !(people_view && matches!(*row, ReadyRow::Contact(_))), ..view };
                 let name_lines: Vec<String> = view.name_lines.clone();
@@ -2454,8 +2460,8 @@ impl PhotonApp {
                 // Kept for the next presence change (`ring_rects`), for every row on the screen, a memmove's carried rows too: a ring that changed alone is drawn again in this box.
                 // The box reaches the stroke's outer edge, the hover's wider stroke, and a ring thickness more for the antialiasing; a float cast stops at 0 (a row partly above the frame), and `damage_rect` cuts the far edges at the frame.
                 let ring_key = match *row {
-                    ReadyRow::Contact(ci) => Some(RingKey::Contact(self.contacts[ci].id)),
-                    ReadyRow::Group(gi) => Some(RingKey::Group(self.molecule_rosters[gi].0)),
+                    ReadyRow::Contact(ci) => Some(RingKey::Contact(self.core.contacts[ci].id)),
+                    ReadyRow::Group(gi) => Some(RingKey::Group(self.core.molecule_rosters[gi].0)),
                     ReadyRow::Me | ReadyRow::Offer(_) => None,
                 };
                 if let Some(key) = ring_key {
@@ -2483,19 +2489,19 @@ impl PhotonApp {
 
                 // Build/refresh a contact's scaled-avatar cache at the row diameter (a group's pie is computed per frame — a few thousand pixels, no cache).
                 if let ReadyRow::Contact(ci) = *row {
-                    let has_avatar = self.contacts[ci].avatar_pixels.is_some();
+                    let has_avatar = self.core.contacts[ci].avatar_pixels.is_some();
                     if has_avatar
-                        && (self.contacts[ci].avatar_scaled.is_none()
-                            || self.contacts[ci].avatar_scaled_diameter != diam)
+                        && (self.core.contacts[ci].avatar_scaled.is_none()
+                            || self.core.contacts[ci].avatar_scaled_diameter != diam)
                     {
-                        let base = self.contacts[ci].avatar_pixels.as_ref().unwrap();
+                        let base = self.core.contacts[ci].avatar_pixels.as_ref().unwrap();
                         let scaled = crate::ui::avatar_render::update_avatar_scaled(
                             base,
                             crate::ui::avatar::AVATAR_SIZE,
                             diam,
                         );
-                        self.contacts[ci].avatar_scaled = Some(scaled);
-                        self.contacts[ci].avatar_scaled_diameter = diam;
+                        self.core.contacts[ci].avatar_scaled = Some(scaled);
+                        self.core.contacts[ci].avatar_scaled_diameter = diam;
                     }
                 }
 
@@ -2522,13 +2528,13 @@ impl PhotonApp {
                     (ReadyRow::Me, None) if self.own_avatar_row.is_some() => {
                         crate::ui::avatar_render::draw_avatar(&mut canvas, avatar_cx, cy, avatar_r, &self.own_avatar_row.as_ref().unwrap().1, diam, Some(rows_clip));
                     }
-                    (ReadyRow::Contact(ci), None) if self.contacts[ci].avatar_scaled.is_some() => {
+                    (ReadyRow::Contact(ci), None) if self.core.contacts[ci].avatar_scaled.is_some() => {
                         crate::ui::avatar_render::draw_avatar(
                             &mut canvas,
                             avatar_cx,
                             cy,
                             avatar_r,
-                            self.contacts[ci].avatar_scaled.as_ref().unwrap(),
+                            self.core.contacts[ci].avatar_scaled.as_ref().unwrap(),
                             diam,
                             Some(rows_clip),
                         );
@@ -2593,7 +2599,7 @@ impl PhotonApp {
                 if self.atom_naming {
                     let picked = match *row {
                         ReadyRow::Me => Some(true),
-                        ReadyRow::Contact(ci) => Some(self.atom_picks.contains(&self.contacts[ci].handle_hash)),
+                        ReadyRow::Contact(ci) => Some(self.atom_picks.contains(&self.core.contacts[ci].handle_hash)),
                         _ => None,
                     };
                     if let Some(checked) = picked {
@@ -2673,41 +2679,41 @@ impl PhotonApp {
             if conv_hdr.is_some() {
                 // Our pid keys the colours below — a keyed colour, not a self-check. "Is this only me" is the participant count.
                 let our_hh = own_pid.unwrap_or([0u8; 32]);
-                let seed_ref = self.session.as_ref().map(|se| se.identity_seed);
+                let seed_ref = self.core.session.as_ref().map(|se| se.identity_seed);
                 // The person a Person page shows, as a contact row when they are one of ours.
                 let person = if let ConversationPage::Person(p) = page { Some(p) } else { None };
                 // The rail for this conversation (a two-person one: About · In numbers), the same list the tap handler reads.
                 let rail_pages = &conv_rail;
                 // This page is the person of a two-person conversation (the panel IS theirs): the conversation's own actions live on it.
                 let own_pair_page = person.is_some() && person == conv_pair_person;
-                let person_ci = person.and_then(|p| self.contacts.iter().position(|c| c.handle_hash == p && !c.is_sibling));
+                let person_ci = person.and_then(|p| self.core.contacts.iter().position(|c| c.handle_hash == p && !c.is_sibling));
                 // Avatar cache at the Person-page diameter, rebuilt BEFORE the immutable borrows below.
                 let avatar_r = layout.unit * 2.0;
                 let diam = (avatar_r * 2.0) as usize;
                 if let Some(ci) = person_ci {
-                    if self.contacts[ci].avatar_pixels.is_some() && (self.contacts[ci].avatar_scaled.is_none() || self.contacts[ci].avatar_scaled_diameter != diam) {
-                        let scaled = crate::ui::avatar_render::update_avatar_scaled(self.contacts[ci].avatar_pixels.as_ref().unwrap(), crate::ui::avatar::AVATAR_SIZE, diam);
-                        self.contacts[ci].avatar_scaled = Some(scaled);
-                        self.contacts[ci].avatar_scaled_diameter = diam;
+                    if self.core.contacts[ci].avatar_pixels.is_some() && (self.core.contacts[ci].avatar_scaled.is_none() || self.core.contacts[ci].avatar_scaled_diameter != diam) {
+                        let scaled = crate::ui::avatar_render::update_avatar_scaled(self.core.contacts[ci].avatar_pixels.as_ref().unwrap(), crate::ui::avatar::AVATAR_SIZE, diam);
+                        self.core.contacts[ci].avatar_scaled = Some(scaled);
+                        self.core.contacts[ci].avatar_scaled_diameter = diam;
                     }
                 }
                 // The group's picture at the same diameter (group_avatar.rs), scaled BEFORE the immutable borrows below.
-                let group_face = active_gi.and_then(|gi| self.molecule_rosters[gi].1.avatar_image());
+                let group_face = active_gi.and_then(|gi| self.core.molecule_rosters[gi].1.avatar_image());
                 if let Some(h) = group_face.as_ref() {
                     super::group_avatar::scale(&mut self.group_faces, h, diam);
                 }
                 // The roster, when the conversation carries one.
                 let roster_src = active_gi.map(|gi| {
-                    let (gid, roster) = &self.molecule_rosters[gi];
-                    let local = self.molecule_locals.iter().find(|(g, _)| g == gid).map(|(_, l)| l);
+                    let (gid, roster) = &self.core.molecule_rosters[gi];
+                    let local = self.core.molecule_locals.iter().find(|(g, _)| g == gid).map(|(_, l)| l);
                     (*gid, roster, local.map(|l| l.phase).unwrap_or_default(), local.is_some_and(|l| l.muted), local.map(|l| l.offered.iter().map(|(p, _)| *p).collect::<Vec<_>>()).unwrap_or_default())
                 });
                 let pair_ci = if roster_src.is_none() { active_ci } else { None };
-                let pair_is_sibling = pair_ci.is_some_and(|ci| self.contacts[ci].is_sibling);
+                let pair_is_sibling = pair_ci.is_some_and(|ci| self.core.contacts[ci].is_sibling);
                 // Only us in it: the general rule on an empty remote set, never a self-check.
                 let remote = match (&roster_src, pair_ci) {
                     (Some((_, r, ..)), _) => r.standing().iter().filter(|p| **p != our_hh).count(),
-                    (None, Some(ci)) => self.contacts[ci].remote_count(&our_hh),
+                    (None, Some(ci)) => self.core.contacts[ci].remote_count(&our_hh),
                     _ => 0,
                 };
 
@@ -2717,7 +2723,7 @@ impl PhotonApp {
                     if *party == our_hh {
                         tr(Msg::YouLabel).into_owned()
                     } else if let Some(ci) = ci {
-                        super::contact_visible_name(&self.contacts[ci], seed_ref.as_ref(), self.fleet_settings.as_ref())
+                        super::contact_visible_name(&self.core.contacts[ci], seed_ref.as_ref(), self.core.fleet_settings.as_ref())
                     } else if granted.is_empty() {
                         tr(Msg::MemberPendingName).into_owned()
                     } else {
@@ -2729,7 +2735,7 @@ impl PhotonApp {
                         let mut standing_members: Vec<&crate::types::molecule::MemberRecord> = roster.members.values().filter(|m| roster.is_standing(&m.party)).collect();
                         standing_members.sort_unstable_by_key(|m| (m.party != our_hh, m.signed_osc));
                         for m in standing_members {
-                            let ci = self.contacts.iter().position(|c| c.handle_hash == m.party && !c.is_sibling);
+                            let ci = self.core.contacts.iter().position(|c| c.handle_hash == m.party && !c.is_sibling);
                             let kind = if m.party == our_hh { super::BondKind::You } else { super::BondKind::Member };
                             bonds.push(super::BondRow { party: m.party, ci, kind, name: member_name(&m.party, ci, &m.name) });
                         }
@@ -2737,7 +2743,7 @@ impl PhotonApp {
                     (None, Some(ci)) => {
                         bonds.push(super::BondRow { party: our_hh, ci: None, kind: super::BondKind::You, name: member_name(&our_hh, None, "") });
                         if remote > 0 && !pair_is_sibling {
-                            let them = self.contacts[ci].handle_hash;
+                            let them = self.core.contacts[ci].handle_hash;
                             bonds.push(super::BondRow { party: them, ci: Some(ci), kind: super::BondKind::Member, name: member_name(&them, Some(ci), "") });
                         }
                     }
@@ -2746,12 +2752,12 @@ impl PhotonApp {
                 let first_outside = bonds.len();
                 if !pair_is_sibling {
                     let offered: &[[u8; 32]] = roster_src.as_ref().map_or(&[], |(.., o)| o.as_slice());
-                    for (ci, c) in self.contacts.iter().enumerate() {
+                    for (ci, c) in self.core.contacts.iter().enumerate() {
                         if c.is_sibling || c.friendship_id.is_none() || c.remote_count(&our_hh) == 0 || bonds.iter().any(|b| b.party == c.handle_hash) {
                             continue;
                         }
                         let kind = if offered.contains(&c.handle_hash) { super::BondKind::Invited } else { super::BondKind::Friend };
-                        bonds.push(super::BondRow { party: c.handle_hash, ci: Some(ci), kind, name: super::contact_visible_name(c, seed_ref.as_ref(), self.fleet_settings.as_ref()) });
+                        bonds.push(super::BondRow { party: c.handle_hash, ci: Some(ci), kind, name: super::contact_visible_name(c, seed_ref.as_ref(), self.core.fleet_settings.as_ref()) });
                     }
                     bonds[first_outside..].sort_by_key(|b| b.kind != super::BondKind::Invited);
                 }
@@ -2761,8 +2767,8 @@ impl PhotonApp {
                 let (title, name_colour) = match (&roster_src, pair_ci) {
                     (Some((gid, roster, ..)), _) => (roster.display_title(), party_colour(&molecule_digest(gid, &our_hh))),
                     (None, Some(ci)) => {
-                        let c = &self.contacts[ci];
-                        (super::contact_visible_name(c, seed_ref.as_ref(), self.fleet_settings.as_ref()), if remote == 0 { self_colour() } else { party_colour(&relationship_digest(&c.handle_hash, &our_hh)) })
+                        let c = &self.core.contacts[ci];
+                        (super::contact_visible_name(c, seed_ref.as_ref(), self.core.fleet_settings.as_ref()), if remote == 0 { self_colour() } else { party_colour(&relationship_digest(&c.handle_hash, &our_hh)) })
                     }
                     _ => (String::new(), *theme::CONTACT_NAME_COLOUR),
                 };
@@ -2835,10 +2841,10 @@ impl PhotonApp {
                 let rows: Vec<fluor::region::Region> = std::iter::repeat(fluor::region::Region::new(0., 0., 0., 0.)).take(skip).chain(rows_n(layout.content_scrolled(n, settings_content_scroll), n)).collect();
                 let pill = |r: fluor::region::Region, frac: f32| fluor::region::Region::new(r.x + r.w * 0.1, r.y, r.w * frac, r.h * 0.9);
                 let btn = self.conv_panel_btn_base;
-                let conv = self.active_conversation.and_then(|id| self.conversations.iter().find(|v| v.id() == id));
+                let conv = self.active_conversation.and_then(|id| self.core.conversations.iter().find(|v| v.id() == id));
                 let era = match (&roster_src, pair_ci) {
-                    (Some((gid, ..)), _) => self.friendship_chains.iter().find(|(id, _)| id.as_bytes() == &gid.0).map(|(_, c)| c.era_index),
-                    (None, Some(ci)) => self.contacts[ci].friendship_id.and_then(|fid| self.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| c.era_index)),
+                    (Some((gid, ..)), _) => self.core.friendship_chains.iter().find(|(id, _)| id.as_bytes() == &gid.0).map(|(_, c)| c.era_index),
+                    (None, Some(ci)) => self.core.contacts[ci].friendship_id.and_then(|fid| self.core.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| c.era_index)),
                     _ => None,
                 };
                 // Display doctrine (matches clutch_status_detail): dozenal is the acclimation surface for VERSION + REPUTATION only — counters stay in current mixed arabic units for now.
@@ -2881,11 +2887,11 @@ impl PhotonApp {
                             let ar = r.h * 0.36;
                             let acx = r.x + r.h * 0.55;
                             let acy = r.center_y();
-                            let own = b.ci.and_then(|ci| self.contacts[ci].avatar_scaled.as_ref().map(|a| (a, self.contacts[ci].avatar_scaled_diameter)));
+                            let own = b.ci.and_then(|ci| self.core.contacts[ci].avatar_scaled.as_ref().map(|a| (a, self.core.contacts[ci].avatar_scaled_diameter)));
                             match own {
                                 Some((a, d)) => crate::ui::avatar_render::draw_avatar(&mut canvas, acx, acy, ar, a, d, None),
                                 None => {
-                                    let seed = b.ci.map_or_else(|| super::proof_gradient_seed(&b.party), |ci| super::proof_gradient_seed(&self.contacts[ci].handle_proof));
+                                    let seed = b.ci.map_or_else(|| super::proof_gradient_seed(&b.party), |ci| super::proof_gradient_seed(&self.core.contacts[ci].handle_proof));
                                     super::draw_gradient_avatar(&mut canvas, acx, acy, ar, seed, None);
                                 }
                             }
@@ -2945,13 +2951,13 @@ impl PhotonApp {
                                 _ => era_note(tr(Msg::ChainWoven)),
                             },
                             (None, Some(ci)) => {
-                                let contact = &self.contacts[ci];
+                                let contact = &self.core.contacts[ci];
                                 if remote == 0 {
                                     tr(Msg::SelfNoChain).into_owned()
                                 } else if contact.chain_woven {
                                     era_note(tr(Msg::ChainWoven))
                                 } else {
-                                    contact_status_line(contact, self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()), self.session.as_ref().map(|se| &se.identity_seed), self.contacts.iter().any(|s| s.is_sibling), self.fleet_settings.as_ref()).replace('\n', " \u{00b7} ")
+                                    contact_status_line(contact, self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()), self.core.session.as_ref().map(|se| &se.identity_seed), self.core.contacts.iter().any(|s| s.is_sibling), self.core.fleet_settings.as_ref()).replace('\n', " \u{00b7} ")
                                 }
                             }
                             _ => String::new(),
@@ -2962,7 +2968,7 @@ impl PhotonApp {
                         let (connection_line, connection_colour, path_shown) = if remote == 0 {
                             (tr(Msg::AlwaysReachableSelf).into_owned(), *theme::LABEL_COLOUR, false)
                         } else if members_total == 1 && others.len() == 1 {
-                            let contact = &self.contacts[others[0]];
+                            let contact = &self.core.contacts[others[0]];
                             if contact.is_online {
                                 let shown = super::path_tier_shown(contact, true);
                                 (match super::tier_label(shown).as_deref() { Some(w) => tr(Msg::OnlineVia(w)), None => tr(Msg::Online) }.into_owned(), super::shown_tier_colour(shown).unwrap_or(*theme::LABEL_COLOUR), true)
@@ -2970,7 +2976,7 @@ impl PhotonApp {
                                 (tr(Msg::Offline).into_owned(), *theme::LABEL_COLOUR, false)
                             }
                         } else {
-                            let online = others.iter().filter(|ci| self.contacts[**ci].is_online).count();
+                            let online = others.iter().filter(|ci| self.core.contacts[**ci].is_online).count();
                             (tr(Msg::MembersOnline { online, total: members_total }).into_owned(), *theme::LABEL_COLOUR, false)
                         };
                         // These rows should CONVERGE across your fleet devices — two devices showing different numbers here IS the sync bug, made visible.
@@ -3066,7 +3072,7 @@ impl PhotonApp {
                         // Avatar block spans the first 5 rows: presence-tier ring under the picture, centred in the column.
                         let block = fluor::region::Region::new(rows[0].x, rows[0].y, rows[0].w, rows[0].h * 5.0);
                         let (cx, cy) = (block.center_x(), block.center_y());
-                        let contact = person_ci.map(|ci| &self.contacts[ci]);
+                        let contact = person_ci.map(|ci| &self.core.contacts[ci]);
                         let peer = self.molecule_peers.iter().find(|p| p.party == party);
                         let granted = roster_src.as_ref().and_then(|(_, r, ..)| r.members.get(&party)).map(|m| m.name.clone()).unwrap_or_default();
                         match contact.and_then(|c| c.avatar_scaled.as_ref()) {
@@ -3081,7 +3087,7 @@ impl PhotonApp {
                         }
                         if let Some(c) = contact.filter(|_| skip == 0) {
                             // +1 keeps the presence ring visible at small avatar sizes (see the contacts-row `ring_thickness`).
-                            paint::draw_circle(&mut canvas, cx, cy, avatar_r + super::ring_thickness(avatar_r), row_ring_tier_in(&self.contacts, c, true), Some(content_clip));
+                            paint::draw_circle(&mut canvas, cx, cy, avatar_r + super::ring_thickness(avatar_r), row_ring_tier_in(&self.core.contacts, c, true), Some(content_clip));
                         }
                         let name = member_name(&party, person_ci, &granted);
                         settings_line(&mut canvas, ctx.text, rows[5], &name, tspan, *theme::CONTACT_NAME_COLOUR, 600);
@@ -3101,7 +3107,7 @@ impl PhotonApp {
                             Some(c) if c.identity_ended => tr(Msg::IdentityEndedByOwner),
                             Some(c) if c.pinned_genesis != [0u8; 32] => tr(Msg::ContactFleetPinned(c.fleet_members.len().max(1))), // WHY/PROOF: a pinned genesis whose roster has not folded yet still names the one device it was pinned from
                             Some(_) => tr(Msg::IdentityNotFolded),
-                            None if party == our_hh => tr(Msg::ContactFleetPinned(1 + self.contacts.iter().filter(|c| c.is_sibling).count())),
+                            None if party == our_hh => tr(Msg::ContactFleetPinned(1 + self.core.contacts.iter().filter(|c| c.is_sibling).count())),
                             None => match peer {
                                 Some(p) if !p.devices.is_empty() => tr(Msg::ContactFleetPinned(p.devices.len())),
                                 _ => tr(Msg::IdentityNotFolded),
@@ -3218,7 +3224,7 @@ impl PhotonApp {
                                     paint::fill_rect(&mut canvas, bar_x, bar_y, fill_w,bar_h, *theme::PROGRESS_FILL, None, None);
                                     paint::fill_rect(&mut canvas, bar_x, bar_y, bar_w, bar_h, *theme::PROGRESS_TRACK, None, None);
                                 }
-                                let msgs: &[crate::types::ChatMessage] = self.conversations.iter().find(|v| v.id() == open_id).map(|c| c.messages.as_slice()).unwrap_or(&[]);
+                                let msgs: &[crate::types::ChatMessage] = self.core.conversations.iter().find(|v| v.id() == open_id).map(|c| c.messages.as_slice()).unwrap_or(&[]);
                                 if let Some((w, h, px)) = super::viewer::viewer_pixels_of(v, &self.img_cache, msgs) {
                                     // The preview sits BETWEEN the pills and the caption — it no longer slides under either (the pill band above, the progress bar and caption below).
                                     let img_top = py + pill_h * 0.9 + unit * 0.4;
@@ -3276,23 +3282,23 @@ impl PhotonApp {
                         let (_, _, header_r) =
                             ReadyLayout::compute(buf_w, buf_h, ru).avatar_center_radius();
                         let header_diam = (header_r * 2.0) as usize;
-                        if let Some(ci) = hdr.ci.filter(|&ci| ci < self.contacts.len()
-                            && self.contacts[ci].avatar_pixels.is_some()
-                            && (self.contacts[ci].avatar_scaled.is_none()
-                                || self.contacts[ci].avatar_scaled_diameter != header_diam))
+                        if let Some(ci) = hdr.ci.filter(|&ci| ci < self.core.contacts.len()
+                            && self.core.contacts[ci].avatar_pixels.is_some()
+                            && (self.core.contacts[ci].avatar_scaled.is_none()
+                                || self.core.contacts[ci].avatar_scaled_diameter != header_diam))
                         {
-                            let base = self.contacts[ci].avatar_pixels.as_ref().unwrap();
+                            let base = self.core.contacts[ci].avatar_pixels.as_ref().unwrap();
                             let scaled = crate::ui::avatar_render::update_avatar_scaled(
                                 base,
                                 crate::ui::avatar::AVATAR_SIZE,
                                 header_diam,
                             );
-                            self.contacts[ci].avatar_scaled = Some(scaled);
-                            self.contacts[ci].avatar_scaled_diameter = header_diam;
+                            self.core.contacts[ci].avatar_scaled = Some(scaled);
+                            self.core.contacts[ci].avatar_scaled_diameter = header_diam;
                         }
                     }
                     // The person this conversation is with, when it is with one (their picture); everything else reads the header.
-                    let peer: Option<&crate::types::Contact> = hdr.ci.map(|ci| &self.contacts[ci]);
+                    let peer: Option<&crate::types::Contact> = hdr.ci.map(|ci| &self.core.contacts[ci]);
                     // Scale off the SAME span-based harmonic unit the contacts screen uses, so the conversation screen scales identically (aspect-ratio-robust, zoom-aware, no hardcoded pixels) instead of the old crude height-only `buf_h·0.04` with a magic 12px floor.
                     let conv_layout = ReadyLayout::compute(buf_w, buf_h, ru);
                     let unit = conv_layout.unit_height;
@@ -3364,7 +3370,7 @@ impl PhotonApp {
                     let avatar_diam = (avatar_r * 2.0) as usize;
                     let avatar_cx = buf_w as f32 * 0.5;
                     // A group's own picture (group_avatar.rs), scaled here before the closure below borrows; the gradient stays when none is set or read yet.
-                    let group_face = if hdr.roster { self.molecule_rosters.iter().find(|(g, _)| g.0 == *hdr.conv_id.as_bytes()).and_then(|(_, r)| r.avatar_image()) } else { None };
+                    let group_face = if hdr.roster { self.core.molecule_rosters.iter().find(|(g, _)| g.0 == *hdr.conv_id.as_bytes()).and_then(|(_, r)| r.avatar_image()) } else { None };
                     if let Some(h) = group_face.as_ref() {
                         super::group_avatar::scale(&mut self.group_faces, h, avatar_diam);
                     }
@@ -3385,7 +3391,7 @@ impl PhotonApp {
                     };
                     // THE conversation key MUST match how the SEND path keyed it (`our_party_id`): for a SIBLING that is the device-derived sibling pid, NOT our_handle_hash (the identity pid). Using our_handle_hash here made the render look up an EMPTY phantom conversation for every sibling — the send inserted the bubble into the sibling-pid-keyed conversation, the screen painted the identity-keyed one, and a bridge command vanished on send ("BOOP", field 2026-08-21). Friends and self are unaffected: their party id already EQUALS our_handle_hash. Mirrors `our_party_id` exactly, so insert and render read the same object.
                     // The conversation this screen paints — messages, scroll, unread all read from here, never from the contact. Field-precise lookup: the scope below writes disjoint `self` fields while this borrow is live.
-                    let conv: Option<&crate::types::Conversation> = self.conversations.iter().find(|v| v.id() == hdr.conv_id);
+                    let conv: Option<&crate::types::Conversation> = self.core.conversations.iter().find(|v| v.id() == hdr.conv_id);
                     // In-flight = the newest outgoing BridgeCmd with no FINAL output yet (bridge_exit stamped by the replace-in-place). Field-precise mirror of bridge_inflight_target — a &self method call here would collide with the live chrome borrow.
                     let bridge_inflight = hdr.sibling
                         && conv.map_or(false, |v| {
@@ -4122,7 +4128,7 @@ impl PhotonApp {
                                             .iter()
                                             .find(|(q, _)| q == p)
                                             .map(|(_, n)| n.clone())
-                                            .or_else(|| self.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == *p).map(|c| c.display_name()))
+                                            .or_else(|| self.core.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == *p).map(|c| c.display_name()))
                                             .unwrap_or_else(|| tr(Msg::PendingMember).into_owned());
                                         let held = msg.delivered || msg.delivered_to.binary_search(p).is_ok();
                                         detail.push('\n');
@@ -5351,7 +5357,7 @@ impl PhotonApp {
                         } else if let Some(gid) = active_gid {
                             // A GROUP conversation we cannot write in right now: the compose slot says WHY (binding, catching up, left) instead of a box that would swallow text — it used to promise a "next build" that had long shipped (Emma 2026-10-24).
                             let label_y = buf_h as f32 - conv_lift - compose_margin - unit * 0.9;
-                            let why = match self.molecule_locals.iter().find(|(g, _)| g.0 == gid.0).map(|(_, l)| l.phase).unwrap_or_default() {
+                            let why = match self.core.molecule_locals.iter().find(|(g, _)| g.0 == gid.0).map(|(_, l)| l.phase).unwrap_or_default() {
                                 crate::storage::molecule::MoleculePhase::Joining => tr(Msg::JoiningStatus),
                                 crate::storage::molecule::MoleculePhase::Left => tr(Msg::YouLeftNote),
                                 _ => tr(Msg::CatchingUpStatus),
@@ -5547,7 +5553,7 @@ impl PhotonApp {
                 y += gap;
             }
             // Status row, from the machine's view.
-            let (status, typo) = Self::add_status_line(add_view.as_ref(), self.session.as_ref().map(|s| s.identity_seed));
+            let (status, typo) = Self::add_status_line(add_view.as_ref(), self.core.session.as_ref().map(|s| s.identity_seed));
             {
                 let status_colour = if typo {
                     *theme::ERROR_TEXT_COLOUR // live matcher hit: names the diverging word in red
@@ -5975,9 +5981,10 @@ impl PhotonApp {
                     if let Some((leaver, intent, _)) = self.depart.as_ref().and_then(|m| m.asked()) {
                         // `departing_name`, spelled on the fields (`self` is mutably borrowed thru `chrome` here): the name every fleet surface gives the device (machine_name), never a contact row's pseudonym.
                         let name = self
+                            .core
                             .session
                             .as_ref()
-                            .map(|s| super::machine_name(&leaver, &s.identity_seed, self.fleet_settings.as_ref()))
+                            .map(|s| super::machine_name(&leaver, &s.identity_seed, self.core.fleet_settings.as_ref()))
                             .unwrap_or_else(|| tr(fgtw::text::Msg::ADevice).into_owned());
                         flow.line(&mut canvas, ctx.text, &tr(fgtw::text::Msg::DepartRequestLine(&name)), hspan2 * 1.1, *theme::CONTACT_NAME_COLOUR, 600);
                         if intent != 0 {
@@ -6192,7 +6199,7 @@ impl PhotonApp {
                     flow.page_title(&mut canvas, ctx.text, &tr(Msg::PageName(page)), tspan, *theme::CONTACT_NAME_COLOUR, 600);
                     // Before attest the model gives no row and says why (owner, 2026-11-24: "if you cannot attest, there's ZERO reason my shit should get wiped"): nothing on this device can be changed or destroyed without the identity's handle or its fleet's consent.
                     let (intro, rows, names, status) = security_view.as_ref().expect("the Security page's model is gathered whenever the Security page is drawn");
-                    let present = self.session.is_some();
+                    let present = self.core.session.is_some();
                     flow.prose(&mut canvas, ctx.text, &tr(*intro), hspan2, *theme::LABEL_COLOUR, 400);
                     flow.gap(hspan2 * 0.6);
                     // One pill + its hint, flowed. Armed actions turn their hint red + bold — the confirm state IS the explanation.
@@ -6306,7 +6313,7 @@ impl PhotonApp {
                                 flow.prose(&mut canvas, ctx.text, &tr(Msg::ReleaseRowsOnlyHere { rows: &rows, conversations: &conversations }), hspan2 * 0.9, *theme::ERROR_TEXT_COLOUR, 600);
                                 flow.gap(hspan2 * 0.6);
                             }
-                            if let Some(holdings::HoldingsShown { view, waiting, target }) = holdings::view(self.holdings_check.as_ref(), &self.contacts) {
+                            if let Some(holdings::HoldingsShown { view, waiting, target }) = holdings::view(self.holdings_check.as_ref(), &self.core.contacts) {
                                 let at_risk = matches!(view, holdings::HoldingsView::AtRisk { .. });
                                 let (line, colour) = match view {
                                     holdings::HoldingsView::Checking => (tr(Msg::HoldingsChecking).into_owned(), *theme::LABEL_COLOUR),
@@ -7360,7 +7367,7 @@ impl PhotonApp {
                     y = centered_wrapped(&mut canvas, ctx.text, cx, wrap_w, y, &tr(Msg::DefaultHistoryNote), &prose_style, line_h * 0.8, page_clip);
                     y += line_h * 0.3;
                     {
-                        let from_gen = self.fleet_settings.as_ref().and_then(|fs| fs.effective("molecule.history_from_genesis")).and_then(|v| v.as_u64()).map_or(false, |v| v != 0);
+                        let from_gen = self.core.fleet_settings.as_ref().and_then(|fs| fs.effective("molecule.history_from_genesis")).and_then(|v| v.as_u64()).map_or(false, |v| v != 0);
                         let labels = [tr(Msg::HistoryFromJoin), tr(Msg::HistoryFromGenesis)];
                         let pills = [
                             (labels[0].as_ref(), btn_base, true, if from_gen { None } else { Some(*theme::PILL_GREEN) }),
@@ -7372,11 +7379,11 @@ impl PhotonApp {
                     }
                     y += line_h * 0.6;
                     y = centered_wrapped(&mut canvas, ctx.text, cx, wrap_w, y, &tr(Msg::YourMolecules), &head_style, line_h, page_clip);
-                    if self.molecule_rosters.is_empty() {
+                    if self.core.molecule_rosters.is_empty() {
                         y = centered_wrapped(&mut canvas, ctx.text, cx, wrap_w, y, &tr(Msg::NoAtomsYet), &prose_style, line_h * 0.8, page_clip);
                     }
-                    for (gi, (gid, roster)) in self.molecule_rosters.iter().enumerate().take(30) {
-                        let muted = self.molecule_locals.iter().find(|(g, _)| g == gid).map_or(false, |(_, l)| l.muted);
+                    for (gi, (gid, roster)) in self.core.molecule_rosters.iter().enumerate().take(30) {
+                        let muted = self.core.molecule_locals.iter().find(|(g, _)| g == gid).map_or(false, |(_, l)| l.muted);
                         let n = roster.standing().len();
                         let row = fluor::region::Region::new(inset.x, y, inset.w, line_h);
                         ctx.text.draw_text_left(&mut canvas, &format!("{} \u{00b7} {}", roster.display_title(), crate::fmt_num64(n as u64)), row.x + line_h * 0.3, row.center_y(), &TextStyle::new(hspan2 * 0.85, party_colour(&molecule_digest(gid, &own_pid.unwrap_or([0u8; 32])))).weight(500).font("Oxanium"), page_clip, None);
@@ -8217,13 +8224,13 @@ impl PhotonApp {
     /// A Ready row's ring as the row loop would draw it now (`RowView`), or None when the row is gone.
     fn ready_row_ring(&self, key: &RingKey) -> Option<u32> {
         let rctx = ReadyCtx {
-            contacts: &self.contacts,
-            conversations: &self.conversations,
+            contacts: &self.core.contacts,
+            conversations: &self.core.conversations,
             contact_row_lines: &self.contact_row_lines,
-            molecule_rosters: &self.molecule_rosters,
-            molecule_locals: &self.molecule_locals,
+            molecule_rosters: &self.core.molecule_rosters,
+            molecule_locals: &self.core.molecule_locals,
             molecule_row_lines: &self.molecule_row_lines,
-            bond_offers: &self.bond_offers,
+            bond_offers: &self.core.bond_offers,
             offer_row_lines: &self.offer_row_lines,
             contact_hit_base: self.contact_hit_base,
             molecule_hit_base: self.molecule_hit_base,
@@ -8232,7 +8239,7 @@ impl PhotonApp {
         let us = self.own_party_id().unwrap_or([0u8; 32]);
         Some(match key {
             RingKey::Contact(id) => RowView::of_contact(&rctx, self.ci_of(id)?, &us).ring,
-            RingKey::Group(gid) => RowView::of_group(&rctx, self.molecule_rosters.iter().position(|(g, _)| g == gid)?, &us).ring,
+            RingKey::Group(gid) => RowView::of_group(&rctx, self.core.molecule_rosters.iter().position(|(g, _)| g == gid)?, &us).ring,
         })
     }
 

@@ -12,12 +12,12 @@ impl PhotonApp {
         if self.alias_rx.is_some() {
             return;
         }
-        let Some(kp) = self.device_keypair.clone() else {
+        let Some(kp) = self.core.device_keypair.clone() else {
             return;
         };
         let device = kp.public.to_bytes();
         let (tx, rx) = std::sync::mpsc::channel();
-        let spawned = match self.photon_keys.as_ref().filter(|k| k.legacy_seed.is_none()) {
+        let spawned = match self.core.photon_keys.as_ref().filter(|k| k.legacy_seed.is_none()) {
             // ferros: the alias and binding were handed in; only the list is ours to join.
             Some(keys) => {
                 let keys = keys.clone();
@@ -28,7 +28,7 @@ impl PhotonApp {
                 })
             }
             None => {
-                let (Some(session), Some(bundle)) = (self.session.clone(), self.signing_bundle.clone()) else {
+                let (Some(session), Some(bundle)) = (self.core.session.clone(), self.core.signing_bundle.clone()) else {
                     return;
                 };
                 let Some(fleet_key) = crate::storage::device_vault()
@@ -85,12 +85,12 @@ impl PhotonApp {
             self.self_settled = own.clone();
             self.adopt_self(own);
         }
-        if self.photon_keys.is_none() {
+        if self.core.photon_keys.is_none() {
             self.set_photon_keys(ready.keys);
             // The alias is in hand from here: the pong seals for alias siblings switch to the alias's sibling secret, and each alias sibling gets our fleet state again under the alias's state key. A push before this went under the fleet key, which an alias sibling cannot open (the desktop's push to the Pro at its online edge, 2026-11-17).
             self.reseed_contact_pubkeys();
             let fleet = self.fleet_members_held();
-            let alias_sibs: Vec<[u8; 32]> = self.contacts.iter().filter(|c| c.is_sibling && !c.locked_out).filter_map(|c| c.device_key()).filter(|d| self.alias_sibling_root(d, &fleet).is_some()).collect();
+            let alias_sibs: Vec<[u8; 32]> = self.core.contacts.iter().filter(|c| c.is_sibling && !c.locked_out).filter_map(|c| c.device_key()).filter(|d| self.alias_sibling_root(d, &fleet).is_some()).collect();
             for d in alias_sibs {
                 self.fleet_state_push(Some(d));
             }
@@ -144,12 +144,12 @@ impl PhotonApp {
             crate::log("ALIAS: a lock out is already running; this one waits for it");
             return;
         }
-        let (Some(hp), Some(signer), Some(kp)) = (self.our_handle_proof(), self.device_signer(), self.device_keypair.as_ref()) else {
+        let (Some(hp), Some(signer), Some(kp)) = (self.our_handle_proof(), self.device_signer(), self.core.device_keypair.as_ref()) else {
             crate::log("ALIAS: lock out needs our identity and this device's signer; not held yet");
             return;
         };
         // The alias prunes the list; without it yet the chain's lock alone is written, and the settle that brings the alias prunes the list (join_list leaves locked devices out).
-        let keys = self.photon_keys.clone();
+        let keys = self.core.photon_keys.clone();
         let kept = self.alias_kept();
         if self.alias_alone() {
             crate::log("ALIAS: Photon on the alias alone is no member of the chain and cannot lock a device out");
@@ -160,7 +160,7 @@ impl PhotonApp {
         if !self.chain_listed_locked.contains(&pk) {
             self.chain_listed_locked.push(pk);
         }
-        self.alias_pairs.retain(|(d, _)| *d != pk);
+        self.core.alias_pairs.retain(|(d, _)| *d != pk);
         self.alias_chains_owed.retain(|d| *d != pk);
         self.apply_locked_set();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -190,7 +190,7 @@ impl PhotonApp {
         if members.is_empty() {
             return;
         }
-        let unrecorded = self.contacts.iter().filter(|c| c.is_sibling && c.locked_out).filter_map(|c| c.device_key()).find(|d| !members.contains(d) && !self.chain_listed_locked.contains(d));
+        let unrecorded = self.core.contacts.iter().filter(|c| c.is_sibling && c.locked_out).filter_map(|c| c.device_key()).find(|d| !members.contains(d) && !self.chain_listed_locked.contains(d));
         if let Some(d) = unrecorded {
             crate::logf!("ALIAS: {} is locked here but not on our chain; recording it again", crate::fp(&d));
             self.lock_out_alias_device(d);
@@ -212,7 +212,7 @@ impl PhotonApp {
         if self.alias_sign_out_rx.is_some() {
             return;
         }
-        let (Some(keys), Some(kp)) = (self.photon_keys.clone(), self.device_keypair.as_ref()) else {
+        let (Some(keys), Some(kp)) = (self.core.photon_keys.clone(), self.core.device_keypair.as_ref()) else {
             return;
         };
         // The sign out is signed by this device's own key, the one the list names it by.
@@ -266,10 +266,10 @@ impl PhotonApp {
             match r {
                 Ok(()) => {
                     crate::log("ALIAS: signed out; Photon's state on this device is discarded");
-                    self.photon_keys = None;
+                    self.core.photon_keys = None;
                     self.alias_list = None;
                     self.alias_signouts.clear();
-                    self.alias_pairs.clear();
+                    self.core.alias_pairs.clear();
                     self.alias_chains_owed.clear();
                     self.chain_listed_locked.clear();
                     self.lockout_rekey_busy = None;
@@ -317,7 +317,7 @@ impl PhotonApp {
         // The fleet's members as the held chain folds them, never the sibling rows: a locked-out device keeps its row but answers for nothing, and reconciling against the rows dropped it as "left the fold" (1be949c1, 2026-11-14).
         let members = self.fleet_members_held();
         // A member Photon whose chain is not held yet reads no members, and a reconcile then would drop every member sibling: it waits for the fold's own reconcile. This device is always a member, so empty means not held.
-        if members.is_empty() && !self.photon_keys.as_ref().is_some_and(|k| k.legacy_seed.is_none()) {
+        if members.is_empty() && !self.core.photon_keys.as_ref().is_some_and(|k| k.legacy_seed.is_none()) {
             return;
         }
         self.reconcile_fleet_siblings(&members);
@@ -326,8 +326,8 @@ impl PhotonApp {
 
     /// The alias's device list as kept here to each sibling, or `only` that one (owner 2026-11-29: fgtw.org's slot is the mirror): the slot document, which proves itself against the chain, so a device the list names but we never met takes it too.
     pub(super) fn alias_list_push(&self, only: Option<[u8; 32]>, why: &str) {
-        let (Some(kp), Some((binding, list))) = (self.device_keypair.as_ref(), self.alias_list.as_ref()) else { return };
-        let Some(hp) = self.our_handle_proof().or_else(|| self.photon_keys.as_ref().map(|k| k.handle_proof)) else { return };
+        let (Some(kp), Some((binding, list))) = (self.core.device_keypair.as_ref(), self.alias_list.as_ref()) else { return };
+        let Some(hp) = self.our_handle_proof().or_else(|| self.core.photon_keys.as_ref().map(|k| k.handle_proof)) else { return };
         let doc = match fgtw::alias_devices::slot_doc_with(binding, list, &self.alias_signouts, crate::network::time_base::now_osc()) {
             Ok(d) => d,
             Err(e) => {
@@ -336,7 +336,7 @@ impl PhotonApp {
             }
         };
         let Ok(frame) = crate::network::fgtw::protocol::build_alias_list_vsf(&hp, &doc, kp.secret.as_bytes()) else { return };
-        let sibs: Vec<[u8; 32]> = self.contacts.iter().filter(|c| c.is_sibling && !c.locked_out).filter_map(|c| c.device_key()).filter(|d| only.is_none_or(|o| o == *d)).collect();
+        let sibs: Vec<[u8; 32]> = self.core.contacts.iter().filter(|c| c.is_sibling && !c.locked_out).filter_map(|c| c.device_key()).filter(|d| only.is_none_or(|o| o == *d)).collect();
         for d in &sibs {
             self.dispatch_frame_to_sibling(frame.clone(), Some(*d));
         }
@@ -354,7 +354,7 @@ impl PhotonApp {
                 return;
             }
         };
-        let Some(hp) = self.our_handle_proof().or_else(|| self.photon_keys.as_ref().map(|k| k.handle_proof)) else { return };
+        let Some(hp) = self.our_handle_proof().or_else(|| self.core.photon_keys.as_ref().map(|k| k.handle_proof)) else { return };
         let Some(chain) = crate::network::fgtw::fleet::held_chain(&hp) else {
             crate::log("ALIAS: a sibling's device list arrived before our chain is held; its next push lands");
             return;
@@ -382,9 +382,9 @@ impl PhotonApp {
 
     /// The identity space as this device holds it, sealed under the fleet key, to each fleet sibling (a member, which holds that key), or `only` that one: fgtw.org's slot is the mirror (owner 2026-11-29). The vault read and the seal run off the UI thread; the frames come back thru SPACE_FRAMES for the tick to send.
     pub(super) fn space_push(&self, only: Option<[u8; 32]>, why: &str) {
-        let (Some(kp), Some(session), Some(fleet_key)) = (self.device_keypair.clone(), self.session.clone(), self.fleet_key_cached()) else { return };
+        let (Some(kp), Some(session), Some(fleet_key)) = (self.core.device_keypair.clone(), self.core.session.clone(), self.fleet_key_cached()) else { return };
         let fleet = self.fleet_members_held();
-        let sibs: Vec<[u8; 32]> = self.contacts.iter().filter(|c| c.is_sibling && !c.locked_out).filter_map(|c| c.device_key()).filter(|d| only.is_none_or(|o| o == *d) && fleet.contains(d)).collect();
+        let sibs: Vec<[u8; 32]> = self.core.contacts.iter().filter(|c| c.is_sibling && !c.locked_out).filter_map(|c| c.device_key()).filter(|d| only.is_none_or(|o| o == *d) && fleet.contains(d)).collect();
         if sibs.is_empty() {
             return;
         }
@@ -410,7 +410,7 @@ impl PhotonApp {
 
     /// A fleet sibling's identity space: opened under the fleet key and merged into ours off the UI thread; a change runs a settle (SPACE_MOVED), which takes a person key this device lacked or a newer SELF.
     pub(super) fn take_space_push(&mut self, sealed: fgtw::space::Sealed, sender: [u8; 32]) {
-        let (Some(session), Some(fleet_key)) = (self.session.clone(), self.fleet_key_cached()) else { return };
+        let (Some(session), Some(fleet_key)) = (self.core.session.clone(), self.fleet_key_cached()) else { return };
         let wake = self.event_proxy.clone();
         std::thread::spawn(move || {
             match crate::network::fgtw::alias::merge_space(&session.identity_seed, &session.identity_seed, &session.handle_proof, &fleet_key, &sealed) {
@@ -458,7 +458,7 @@ impl PhotonApp {
 
     /// Signed in: a session (the desktop and Android) or PhotonKeys handed in (ferros, which never has a session). Every screen routing that asked `session.is_some()` asks this, or ferros Photon fell to the handle screen on a Back from Settings (2026-11-14).
     pub(super) fn signed_in(&self) -> bool {
-        self.session.is_some() || self.photon_keys.is_some()
+        self.core.session.is_some() || self.core.photon_keys.is_some()
     }
 
     /// Where a Photon not signed in lands: the handle screen, except on ferros, which has none and waits for its keys.
@@ -490,7 +490,7 @@ impl PhotonApp {
 
     /// The devices our fleet's chain holds as members, as this device holds the chain (empty on the alias alone, where Photon holds none).
     pub(super) fn fleet_members_held(&self) -> Vec<[u8; 32]> {
-        if self.photon_keys.as_ref().is_some_and(|k| k.legacy_seed.is_none()) {
+        if self.core.photon_keys.as_ref().is_some_and(|k| k.legacy_seed.is_none()) {
             return Vec::new();
         }
         self.our_handle_proof().and_then(|hp| crate::network::fgtw::fleet::held_chain(&hp)).and_then(|c| c.fold().ok()).unwrap_or_default()
@@ -498,27 +498,27 @@ impl PhotonApp {
 
     /// The secret shared with sibling `device` when it is an alias sibling: a Photon of ours that is not a member of the fleet (a ferros one), or any sibling when this Photon is on the alias alone. Both ends reach the same answer: the ferros end always mixes the alias, and the member end mixes it for a sibling the chain does not hold. None for a sibling that shares the identity seed (both members of the fleet).
     pub(super) fn alias_sibling_root(&self, device: &[u8; 32], fleet: &[[u8; 32]]) -> Option<[u8; 32]> {
-        let keys = self.photon_keys.as_ref()?;
+        let keys = self.core.photon_keys.as_ref()?;
         alias_only_sibling(keys.legacy_seed.is_none(), fleet, device).then(|| keys.sibling_root())
     }
 
     /// The seal for a frame of `purpose` to alias sibling `device` (2026-11-17, the owner: the person's conversations on a ferros Photon, and a way to cut a lost one off): a key from the pair secret our sibling ceremony made with that one device (fanout_pairs, kept in `alias_pairs`), so no fleet key ever reaches an alias sibling, and removing it from the alias's list stops every frame to it. None for a fleet sibling, or an alias sibling whose ceremony has not completed.
     /// The friendship chains themselves do reach it, sealed under this key (the owner 2026-11-18: "friendship keys get copied to every device"); what a removed device keeps of them is said in drive_chain_replication.
     pub(super) fn alias_seal_key(&self, device: &[u8; 32], purpose: &[u8]) -> Option<[u8; 32]> {
-        let (_, pair) = self.alias_pairs.iter().find(|(d, _)| d == device)?;
+        let (_, pair) = self.core.alias_pairs.iter().find(|(d, _)| d == device)?;
         Some(alias_frame_key(pair, purpose))
     }
 
     /// Photon on the alias alone (a ferros one): PhotonKeys handed in, no identity seed, never a member of the fleet.
     /// No friend's device takes a frame from it until contacts accept photons from the alias's device list, so it never starts a friend ceremony or sends a friend anything itself: its sends go thru an alias sibling (f43fba37's forward), even while it holds every friendship's chains.
     pub(super) fn alias_alone(&self) -> bool {
-        self.photon_keys.as_ref().is_some_and(|k| k.legacy_seed.is_none())
+        self.core.photon_keys.as_ref().is_some_and(|k| k.legacy_seed.is_none())
     }
 
     /// Owe alias sibling `device` every friendship's chains, served whole by the next replication pass under its pair key: when its pair secret is first read here, and each time it comes online.
     /// Only a fleet member serves this way; Photon on the alias alone pushes what it advances, and its siblings hold everything already.
     pub(super) fn owe_alias_chains(&mut self, device: [u8; 32]) {
-        if self.alias_alone() || !self.alias_pairs.iter().any(|(d, _)| *d == device) || self.alias_chains_owed.contains(&device) {
+        if self.alias_alone() || !self.core.alias_pairs.iter().any(|(d, _)| *d == device) || self.alias_chains_owed.contains(&device) {
             return;
         }
         self.alias_chains_owed.push(device);
@@ -528,17 +528,18 @@ impl PhotonApp {
     pub(super) fn refresh_alias_pairs(&mut self) {
         let fleet = self.fleet_members_held();
         let devices: Vec<[u8; 32]> = self
+            .core
             .contacts
             .iter()
             .filter(|c| c.is_sibling && !c.locked_out)
             .filter_map(|c| c.device_key())
             .filter(|d| self.alias_sibling_root(d, &fleet).is_some())
             .collect();
-        let (Some(ours), Some(storage)) = (self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()), self.storage.clone()) else {
+        let (Some(ours), Some(storage)) = (self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()), self.core.storage.clone()) else {
             return;
         };
         if devices.is_empty() {
-            self.alias_pairs.clear();
+            self.core.alias_pairs.clear();
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -560,8 +561,8 @@ impl PhotonApp {
         };
         self.alias_pairs_rx = None;
         crate::logf!("ALIAS: {} alias sibling(s) with a pair secret: frames to them seal under it", pairs.len());
-        let fresh: Vec<[u8; 32]> = pairs.iter().map(|(d, _)| *d).filter(|d| !self.alias_pairs.iter().any(|(x, _)| x == d)).collect();
-        self.alias_pairs = pairs;
+        let fresh: Vec<[u8; 32]> = pairs.iter().map(|(d, _)| *d).filter(|d| !self.core.alias_pairs.iter().any(|(x, _)| x == d)).collect();
+        self.core.alias_pairs = pairs;
         // A device whose pair secret is new here could open none of our chains before: it is owed all of them, and our address book, which it cannot ask fgtw.org for.
         for d in fresh.iter().copied() {
             self.owe_alias_chains(d);
@@ -603,14 +604,14 @@ impl PhotonApp {
 
     /// ferros (PHOTON.md step 4): the person came in as PhotonKeys with no identity seed, so there is no handle screen and no FGTW part here: the vault opens under the messenger root, off the UI thread, and the resume lands Photon on its contacts. At init when the keys came before it, or when they come later to a Photon waiting for them (set_photon_keys).
     pub(super) fn open_with_photon_keys(&mut self) {
-        let Some(root) = self.photon_keys.as_ref().filter(|k| k.legacy_seed.is_none()).map(|k| k.messenger_root()) else {
+        let Some(root) = self.core.photon_keys.as_ref().filter(|k| k.legacy_seed.is_none()).map(|k| k.messenger_root()) else {
             return;
         };
-        let Some(kp) = &self.device_keypair else {
+        let Some(kp) = &self.core.device_keypair else {
             return;
         };
         let device_secret = *kp.secret.as_bytes();
-        let hp = self.photon_keys.as_ref().map(|k| k.handle_proof).unwrap_or_default();
+        let hp = self.core.photon_keys.as_ref().map(|k| k.handle_proof).unwrap_or_default();
         let t_boot = std::time::Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
         // The worker reads the contacts and their conversations' summaries too, so the first Ready frame waits on no vault call here (rows_load.rs).

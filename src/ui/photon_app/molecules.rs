@@ -161,7 +161,7 @@ const GROUP_RELAY_BURST: usize = 16;
 impl PhotonApp {
     /// The name a member's own record grants them in a group — what the author line, the ring and the wave screen call someone we never friended.
     pub(super) fn member_granted_name(&self, gid: &MoleculeId, party: &[u8; 32]) -> String {
-        self.molecule_rosters.iter().find(|(g, _)| g == gid).and_then(|(_, r)| r.members.get(party)).map(|m| m.name.clone()).unwrap_or_default()
+        self.core.molecule_rosters.iter().find(|(g, _)| g == gid).and_then(|(_, r)| r.members.get(party)).map(|m| m.name.clone()).unwrap_or_default()
     }
 
     /// Keep a group frame for relaying (once per author device and stamp).
@@ -186,14 +186,14 @@ impl PhotonApp {
         if self.alias_alone() {
             return;
         }
-        if self.device_keypair.as_ref().is_some_and(|k| *k.public.as_bytes() == peer) || self.contacts.iter().any(|c| c.is_sibling && c.knows_device(&peer)) {
+        if self.core.device_keypair.as_ref().is_some_and(|k| *k.public.as_bytes() == peer) || self.core.contacts.iter().any(|c| c.is_sibling && c.knows_device(&peer)) {
             return;
         }
-        let Some(roster) = self.molecule_rosters.iter().find(|(g, _)| *g == gid).map(|(_, r)| r) else {
+        let Some(roster) = self.core.molecule_rosters.iter().find(|(g, _)| *g == gid).map(|(_, r)| r) else {
             return;
         };
         // The device must belong to a standing member: a friend's device thru the contact fold, a never-friended member's thru its folded devices.
-        let route = match self.contacts.iter().find(|c| !c.is_sibling && c.knows_device(&peer) && roster.is_standing(&c.handle_hash)) {
+        let route = match self.core.contacts.iter().find(|c| !c.is_sibling && c.knows_device(&peer) && roster.is_standing(&c.handle_hash)) {
             Some(c) => {
                 let relay_to = if c.relay_device_list().contains(&peer) { vec![peer] } else { Vec::new() };
                 match (c.device_key() == Some(peer)).then(|| c.race_addrs()).flatten() {
@@ -205,7 +205,7 @@ impl PhotonApp {
             None => return,
         };
         let head_of = |lane: &[u8; 32]| heads.iter().find(|(l, _)| l == lane).map_or(0, |(_, t)| *t);
-        let author_here = |dev: &[u8; 32]| self.contacts.iter().any(|c| c.knows_device(dev) && c.is_online);
+        let author_here = |dev: &[u8; 32]| self.core.contacts.iter().any(|c| c.knows_device(dev) && c.is_online);
         let mut owed: Vec<(i64, usize)> = self
             .molecule_frames
             .iter()
@@ -223,7 +223,7 @@ impl PhotonApp {
         }
         owed.sort_unstable();
         owed.truncate(GROUP_RELAY_BURST);
-        let (Some(kp), Some(checker)) = (self.device_keypair.as_ref(), self.status_checker.as_ref()) else {
+        let (Some(kp), Some(checker)) = (self.core.device_keypair.as_ref(), self.core.status_checker.as_ref()) else {
             return;
         };
         let token = gid.token();
@@ -244,7 +244,7 @@ impl PhotonApp {
     /// `ci` is the sender's contact — `None` for a member we never friended (docs/group-waves.md, "a member is a person, not a contact"): inside the group a wrap or records row needs no contact; the rows that ride a friendship always have one.
     pub(super) fn on_molecule_signal(&mut self, ci: Option<usize>, cp: usize, sig: MoleculeSignal, wire: Option<crate::network::message_package::MoleculeWire>, kem: Option<crate::crypto::era::EraKemWire>, ts: i64) {
         let blob = wire.as_ref().and_then(|g| g.blob.clone());
-        let in_group = self.conversations.get(cp).map_or(false, |c| c.is_molecule());
+        let in_group = self.core.conversations.get(cp).map_or(false, |c| c.is_molecule());
         match (sig, in_group, ci) {
             (MoleculeSignal::Offer, false, Some(ci)) => self.park_bond_offer(ci, blob, ts),
             (MoleculeSignal::Join, false, Some(ci)) => self.answer_bind(ci, blob),
@@ -254,7 +254,7 @@ impl PhotonApp {
             (MoleculeSignal::Decline, false, Some(ci)) => self.on_decline(ci, blob),
             (MoleculeSignal::Deliver, false, Some(ci)) => self.on_era_delivery(ci, wire),
             (other, _, _) => {
-                let sender = ci.and_then(|ci| self.contacts.get(ci)).map(|c| crate::fp(&c.handle_proof)).unwrap_or_else(|| "a member".into());
+                let sender = ci.and_then(|ci| self.core.contacts.get(ci)).map(|c| crate::fp(&c.handle_proof)).unwrap_or_else(|| "a member".into());
                 crate::logf!("MOLECULE: {} row from {} landed {} a group conversation — ignored", format!("{other:?}"), sender, if in_group { "inside" } else { "outside" });
             }
         }
@@ -267,15 +267,15 @@ impl PhotonApp {
 
     /// An invitation one of OUR devices received from `ci`, handed over in a sibling page: parked here the same way, silently (the device that received it already rang), and never handed on again.
     pub(super) fn park_fleet_offer(&mut self, ci: usize, blob: Vec<u8>, row_osc: i64) {
-        if self.contacts.get(ci).is_some_and(|c| c.is_sibling) {
+        if self.core.contacts.get(ci).is_some_and(|c| c.is_sibling) {
             return;
         }
         self.park_bond_offer_from(ci, Some(blob), row_osc, true);
     }
 
     fn park_bond_offer_from(&mut self, ci: usize, blob: Option<Vec<u8>>, row_osc: i64, from_fleet: bool) {
-        let sponsor_fp = self.contacts.get(ci).map(|c| crate::fp(&c.handle_proof)).unwrap_or_default();
-        let Some(sponsor) = self.contacts.get(ci).map(|c| c.handle_hash) else {
+        let sponsor_fp = self.core.contacts.get(ci).map(|c| crate::fp(&c.handle_proof)).unwrap_or_default();
+        let Some(sponsor) = self.core.contacts.get(ci).map(|c| c.handle_hash) else {
             return;
         };
         let Some(blob) = blob else {
@@ -303,7 +303,7 @@ impl PhotonApp {
         }
         // Fold every never-friended member now, while the offer waits for its Join, so the snapshot verifies whole the moment it is merged.
         self.fetch_member_folds(&snapshot);
-        if let Some(pos) = self.molecule_rosters.iter().position(|(id, _)| *id == gid) {
+        if let Some(pos) = self.core.molecule_rosters.iter().position(|(id, _)| *id == gid) {
             let mut changed = self.merge_snapshot_into(pos, snapshot, false);
             changed |= self.sync_molecule_conversation(&gid);
             if changed {
@@ -312,12 +312,12 @@ impl PhotonApp {
             crate::logf!("MOLECULE: offer for held group {} from {} merged as records", hex::encode(&gid.0[..4]), sponsor_fp);
             // NOT YET HOLDING THE KEYS: a re-offer is the sponsor saying it never saw our Join (2026-11-17, Jon: joined, saw the members, never any content, while the sponsor re-offered on every return). The Join rides the bond once, and one lost on the way (the sponsor's device asleep, no mailbox) left both sides waiting forever: send it again (bind_offer sends while Joining, a fresh bundle the sponsor wraps to).
             let fid = crate::types::FriendshipId::from_bytes(gid.0);
-            let keys_held = self.friendship_chains.iter().any(|(id, c)| *id == fid && !c.awaiting_root());
-            let we_left = self.molecule_locals.iter().any(|(g, l)| *g == gid && l.phase == MoleculePhase::Left);
+            let keys_held = self.core.friendship_chains.iter().any(|(id, c)| *id == fid && !c.awaiting_root());
+            let we_left = self.core.molecule_locals.iter().any(|(g, l)| *g == gid && l.phase == MoleculePhase::Left);
             if !keys_held && !we_left {
-                if !self.bond_offers.iter().any(|o| o.molecule_id == gid) {
-                    if let Some((_, roster)) = self.molecule_rosters.iter().find(|(g, _)| *g == gid) {
-                        self.bond_offers.push(BondOffer { molecule_id: gid, sponsor, row_osc, snapshot: roster.clone(), accepted: true });
+                if !self.core.bond_offers.iter().any(|o| o.molecule_id == gid) {
+                    if let Some((_, roster)) = self.core.molecule_rosters.iter().find(|(g, _)| *g == gid) {
+                        self.core.bond_offers.push(BondOffer { molecule_id: gid, sponsor, row_osc, snapshot: roster.clone(), accepted: true });
                     }
                 }
                 crate::logf!("MOLECULE: re-offer for {} from {} and its keys are not held here; our Join went missing, sending it again", hex::encode(&gid.0[..4]), sponsor_fp);
@@ -328,11 +328,11 @@ impl PhotonApp {
         let members = snapshot.standing().len();
         let offer = BondOffer { molecule_id: gid, sponsor, row_osc, snapshot, accepted: false };
         // The newest offer row stands: a copy from another of the sponsor's devices, or a sibling's hand-over of one we already parked, changes nothing and never rings twice.
-        let Some(fresh) = crate::storage::molecule::park_offer_into(&mut self.bond_offers, offer.clone()) else {
+        let Some(fresh) = crate::storage::molecule::park_offer_into(&mut self.core.bond_offers, offer.clone()) else {
             crate::logf!("MOLECULE: offer for {} from {} — a newer copy is parked already", hex::encode(&gid.0[..4]), sponsor_fp);
             return;
         };
-        if let Some(storage) = self.storage.as_ref() {
+        if let Some(storage) = self.core.storage.as_ref() {
             if let Err(e) = crate::storage::molecule::park_bond_offer(&offer, storage) {
                 crate::logf!("MOLECULE: offer park failed for {}: {}", hex::encode(&gid.0[..4]), e);
             }
@@ -347,10 +347,10 @@ impl PhotonApp {
 
     /// Hand an invitation to our own devices as a page row carrying its snapshot (`gpl`), under the bond's token: whichever of our devices the sponsor reached, every one of them parks it.
     fn share_offer_with_fleet(&self, ci: usize, blob: &[u8], row_osc: i64) {
-        let Some(sponsor) = self.contacts.get(ci).map(|c| c.handle_hash) else {
+        let Some(sponsor) = self.core.contacts.get(ci).map(|c| c.handle_hash) else {
             return;
         };
-        let Some(token) = self.bond_fid_of(ci).and_then(|b| self.friendship_chains.iter().find(|(id, _)| *id == b)).map(|(_, c)| c.conversation_token) else {
+        let Some(token) = self.bond_fid_of(ci).and_then(|b| self.core.friendship_chains.iter().find(|(id, _)| *id == b)).map(|(_, c)| c.conversation_token) else {
             return;
         };
         let mut msg = crate::types::ChatMessage::control(crate::types::RowControl::Molecule(MoleculeSignal::Offer), false, row_osc);
@@ -362,7 +362,7 @@ impl PhotonApp {
 
     /// An invitation is something a person sent us: it rings and alerts like a photon from them (Nick 2026-10-24: "it didn't ding for the recipients"), with the sponsor's own chirp and their name as the title.
     fn alert_invitation(&mut self, ci: usize, gid: MoleculeId, row_osc: i64, title: &str) {
-        let Some(c) = self.contacts.get(ci) else {
+        let Some(c) = self.core.contacts.get(ci) else {
             return;
         };
         let sender = c.display_name();
@@ -399,23 +399,23 @@ impl PhotonApp {
 
     /// JOIN (§10.1 Offered → Joining, the invitee's act): mint this device's KEM bundle, keep the decapsulation half in a chains blob that holds NO root yet, send our member record + bundle back over the friendship, and wait for the sponsor's wrap. Returns whether the Join went out.
     pub(super) fn bind_offer(&mut self, gid: MoleculeId) -> bool {
-        let Some(offer) = self.bond_offers.iter().find(|o| o.molecule_id == gid).cloned() else {
+        let Some(offer) = self.core.bond_offers.iter().find(|o| o.molecule_id == gid).cloned() else {
             crate::logf!("MOLECULE: join of {} — no parked offer", hex::encode(&gid.0[..4]));
             return false;
         };
         // A sibling already bound and its keys reached us: joining again would replace them with a placeholder and make the sponsor mint the group a needless era.
         let fid = crate::types::FriendshipId::from_bytes(gid.0);
-        if self.friendship_chains.iter().any(|(id, c)| *id == fid && !c.awaiting_root()) {
+        if self.core.friendship_chains.iter().any(|(id, c)| *id == fid && !c.awaiting_root()) {
             crate::logf!("MOLECULE: join of {} — our fleet already holds its keys; nothing to send", hex::encode(&gid.0[..4]));
             self.fleet_holds_molecule(gid);
             return false;
         }
         // Joined = the group's keys are held, which the check above already answers. A held roster or an accepted offer is not joined: the roster arrives with the offer's snapshot, and a Join whose wrap never came (2026-11-17, Jon: "Neither one of his devices is letting him bind") was refused here as "already joined" forever, so a tap must send it again.
-        let Some(ci) = self.contacts.iter().position(|c| c.handle_hash == offer.sponsor && !c.is_sibling) else {
+        let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == offer.sponsor && !c.is_sibling) else {
             crate::logf!("MOLECULE: join of {} — the sponsor is no longer a contact; offer expired", hex::encode(&gid.0[..4]));
             return false;
         };
-        let (Some(our_pid), Some(seed), Some(hp)) = (self.our_party_id(&self.contacts[ci]), self.device_seed(), self.session.as_ref().map(|s| s.handle_proof)) else {
+        let (Some(our_pid), Some(seed), Some(hp)) = (self.our_party_id(&self.core.contacts[ci]), self.device_seed(), self.core.session.as_ref().map(|s| s.handle_proof)) else {
             return false;
         };
         let (name, avatar) = self.own_name_grant();
@@ -428,12 +428,12 @@ impl PhotonApp {
         let fid = crate::types::FriendshipId::from_bytes(gid.0);
         // A Join sent again (a re-offer, from any of the sponsor's devices) keeps the last Join's keys beside the new ones: either Join may be the one answered, and its wrap must still open (two of the sponsor's devices re-offering on one edge sent two Joins, and the second replaced the holder the first answer was sealed to).
         // Only a rootless holder can be here: one holding the group's keys returned above.
-        if let Some((_, held)) = self.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
+        if let Some((_, held)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
             held.push_molecule_kem(eph.export_decaps(era));
         } else {
             let mut holder = crate::types::FriendshipChains::from_molecule_root(gid, &offer.snapshot.standing(), [0u8; 32], [0u8; 32], era, offer.snapshot.genesis.as_ref().map_or([0u8; 32], |g| g.molecule_id.0));
             holder.push_molecule_kem(eph.export_decaps(era));
-            self.friendship_chains.push((fid, holder));
+            self.core.friendship_chains.push((fid, holder));
         }
         let mut ours = Roster::default();
         ours.merge_member(member);
@@ -452,38 +452,38 @@ impl PhotonApp {
             self.set_molecule_local(&gid, |l| l.phase = MoleculePhase::Joining);
             // THE JOINING ROW (docs/molecules.md §10.5, "dashed while Joining"; Emma 2026-10-24: "once bonded, doesn't show up on contact screen"): the group joins our list now, from the offer's snapshot.
             // It used to appear only when the wrap arrived, so a join whose answer was slow (the sponsor's only holding device asleep) left nothing on screen; install_bind_wrap replaces the snapshot and makes it Standing.
-            if !self.conversations.iter().any(|v| v.id() == fid) {
-                self.conversations.push(crate::types::Conversation::new_molecule(gid, offer.snapshot.standing()));
+            if !self.core.conversations.iter().any(|v| v.id() == fid) {
+                self.core.conversations.push(crate::types::Conversation::new_molecule(gid, offer.snapshot.standing()));
             }
-            if !self.molecule_rosters.iter().any(|(g, _)| *g == gid) {
+            if !self.core.molecule_rosters.iter().any(|(g, _)| *g == gid) {
                 // The offer's snapshot enters thru the fold-checked merge like any records: what verifies now is held, what waits on a fold is parked.
-                self.molecule_rosters.push((gid, Roster::default()));
-                let pos = self.molecule_rosters.len() - 1;
+                self.core.molecule_rosters.push((gid, Roster::default()));
+                let pos = self.core.molecule_rosters.len() - 1;
                 self.merge_snapshot_into(pos, offer.snapshot.clone(), false);
                 self.sync_molecule_conversation(&gid);
             }
             self.persist_molecule(&gid);
             self.persist_chains_of(&fid);
-            if let Some(o) = self.bond_offers.iter_mut().find(|o| o.molecule_id == gid) {
+            if let Some(o) = self.core.bond_offers.iter_mut().find(|o| o.molecule_id == gid) {
                 o.accepted = true;
-                if let Some(storage) = self.storage.as_ref() {
+                if let Some(storage) = self.core.storage.as_ref() {
                     crate::log_err!(crate::storage::molecule::save_bond_offer(o, storage), "save an accepted bond offer");
                 }
             }
         }
-        crate::logf!("MOLECULE: join of {} {} to {} — waiting for the wrap", hex::encode(&gid.0[..4]), if sent { "sent" } else { "NOT sent — the next edge retries" }, crate::fp(&self.contacts[ci].handle_proof));
+        crate::logf!("MOLECULE: join of {} {} to {} — waiting for the wrap", hex::encode(&gid.0[..4]), if sent { "sent" } else { "NOT sent — the next edge retries" }, crate::fp(&self.core.contacts[ci].handle_proof));
         sent
     }
 
     /// JOIN (the sponsor's side): verify the invitee's records, vouch for them, post everything into the group, and answer with a wrap of the current era (from-genesis) or of a freshly minted next era (from-join, D5 — the joiner never reads a row from before it stood).
     fn answer_bind(&mut self, ci: usize, blob: Option<Vec<u8>>) {
-        let joiner_fp = self.contacts.get(ci).map(|c| crate::fp(&c.handle_proof)).unwrap_or_default();
+        let joiner_fp = self.core.contacts.get(ci).map(|c| crate::fp(&c.handle_proof)).unwrap_or_default();
         // Photon on the alias alone speaks to no friend yet (transmit_core refuses the wrap), so it vouches and posts nothing either: its fleet siblings answer.
         if self.alias_alone() {
             crate::logf!("MOLECULE: join from {} — Photon on the alias alone answers no Join; a fleet sibling does", joiner_fp);
             return;
         }
-        let Some(joiner) = self.contacts.get(ci).map(|c| c.handle_hash) else {
+        let Some(joiner) = self.core.contacts.get(ci).map(|c| c.handle_hash) else {
             return;
         };
         let Some(blob) = blob else {
@@ -497,13 +497,13 @@ impl PhotonApp {
                 return;
             }
         };
-        let Some(pos) = self.molecule_rosters.iter().position(|(id, _)| *id == gid) else {
+        let Some(pos) = self.core.molecule_rosters.iter().position(|(id, _)| *id == gid) else {
             crate::logf!("MOLECULE: join from {} for {} — we do not hold that group; ignored", joiner_fp, hex::encode(&gid.0[..4]));
             return;
         };
         // ONLY AN INVITED JOIN IS ANSWERED (2026-11-19): a Join is consent to OUR offer, so without an outstanding invite of our fleet's to this person, or their standing already, it is refused (any friend who learned a group's id could otherwise vouch themselves in thru us).
-        let local = self.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l);
-        if !join_admitted(local, &self.molecule_rosters[pos].1, &joiner) {
+        let local = self.core.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l);
+        if !join_admitted(local, &self.core.molecule_rosters[pos].1, &joiner) {
             crate::logf!("MOLECULE: join from {} for {} — no invite of ours to them is open here and they do not stand; refused (a Join that beat our invite record comes again with the next re-offer)", joiner_fp, hex::encode(&gid.0[..4]));
             return;
         }
@@ -511,36 +511,36 @@ impl PhotonApp {
             crate::logf!("MOLECULE: join from {} carries no member record for the sender — ignored", joiner_fp);
             return;
         };
-        if !self.contacts[ci].knows_device(&member.signer_device) || !crate::types::molecule::verify_record(&member.signing_bytes(), &member.signature, &member.signer_device) {
+        if !self.core.contacts[ci].knows_device(&member.signer_device) || !crate::types::molecule::verify_record(&member.signing_bytes(), &member.signature, &member.signer_device) {
             crate::logf!("MOLECULE: join from {} — member record not signed by one of their folded devices; ignored", joiner_fp);
             return;
         }
         let bundles: Vec<crate::types::molecule::BundleRecord> = records
             .bundles
             .values()
-            .filter(|b| b.party == joiner && self.contacts[ci].knows_device(&b.device) && crate::types::molecule::verify_record(&b.signing_bytes(), &b.signature, &b.device))
+            .filter(|b| b.party == joiner && self.core.contacts[ci].knows_device(&b.device) && crate::types::molecule::verify_record(&b.signing_bytes(), &b.signature, &b.device))
             .cloned()
             .collect();
         if bundles.is_empty() {
             crate::logf!("MOLECULE: join from {} carries no verifiable bundle — ignored", joiner_fp);
             return;
         }
-        let (Some(our_pid), Some(seed)) = (self.our_party_id(&self.contacts[ci]), self.device_seed()) else {
+        let (Some(our_pid), Some(seed)) = (self.our_party_id(&self.core.contacts[ci]), self.device_seed()) else {
             return;
         };
-        if !self.molecule_rosters[pos].1.is_standing(&our_pid) {
+        if !self.core.molecule_rosters[pos].1.is_standing(&our_pid) {
             crate::logf!("MOLECULE: join from {} for {} — we are not standing; cannot vouch", joiner_fp, hex::encode(&gid.0[..4]));
             return;
         }
         // ANY DEVICE OF OUR FLEET ANSWERS (Nick 2026-11-18): the Join reaches only the device the joiner's route names, so the old one-device-acts gate dropped it whenever that device was not the one that acts, and nobody answered (Jon, 2026-11-18, waiting on the MacBook's re-offer).
         // Two answers no longer compete: a from-join mint derives its era from the era it is answered in (join_mint_secrets), so every answer in era N hands out the one same N+1.
         // A Join one of our devices already answered (its bundles came back to us in that device's records, the joiner standing) is not answered again: the joiner holds that answer, and a lost one comes back as a fresh Join with a fresh bundle.
-        if join_already_answered(&self.molecule_rosters[pos].1, &joiner, &bundles) {
+        if join_already_answered(&self.core.molecule_rosters[pos].1, &joiner, &bundles) {
             crate::logf!("MOLECULE: join from {} for {} — one of our devices already answered it", joiner_fp, hex::encode(&gid.0[..4]));
             return;
         }
         // ANOTHER DEVICE OF A MEMBER already standing: the party has read every era already, so it takes the current one whole like a from-genesis join — a from-join mint here only forked the era away from that member's other devices.
-        let already_standing = self.molecule_rosters[pos].1.is_standing(&joiner);
+        let already_standing = self.core.molecule_rosters[pos].1.is_standing(&joiner);
         let vouch = crate::types::molecule::vouch_record(our_pid, joiner, false, &seed);
         let mut posted = Roster::default();
         posted.merge_member(member.clone());
@@ -549,7 +549,7 @@ impl PhotonApp {
         }
         posted.merge_vouch(vouch.clone());
         {
-            let roster = &mut self.molecule_rosters[pos].1;
+            let roster = &mut self.core.molecule_rosters[pos].1;
             roster.merge_member(member);
             for b in &bundles {
                 roster.merge_bundle(b.clone());
@@ -558,10 +558,10 @@ impl PhotonApp {
         }
         self.sync_molecule_conversation(&gid);
         self.persist_molecule(&gid);
-        let from_genesis = self.molecule_rosters[pos].1.genesis.as_ref().map_or(false, |g| g.history_from_genesis);
+        let from_genesis = self.core.molecule_rosters[pos].1.genesis.as_ref().map_or(false, |g| g.history_from_genesis);
         // THE BOND RULE (docs/conversations.md §7): an era at or below the conversation's bond_split_era derived a bond, so it is never handed out — a join into such a conversation mints first, whatever its history policy.
         let fid = crate::types::FriendshipId::from_bytes(gid.0);
-        let split_bars = self.friendship_chains.iter().find(|(id, _)| *id == fid).is_some_and(|(_, c)| c.bond_split_era.is_some_and(|s| c.era_index <= s));
+        let split_bars = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).is_some_and(|(_, c)| c.bond_split_era.is_some_and(|s| c.era_index <= s));
         if split_bars {
             crate::logf!("MOLECULE: {} current era derived a bond — the join mints a fresh era first", hex::encode(&gid.0[..4]));
         }
@@ -569,7 +569,7 @@ impl PhotonApp {
         self.queue_molecule_post(MoleculePost { gid, signal: MoleculeSignal::Records, blob: Some(crate::storage::molecule::roster_to_vsf_bytes(&gid, &posted).ok().unwrap_or_default()), wrap: None, kem: None, text: None, queued: self.tick_serial, control: false });
         if (from_genesis || already_standing) && !split_bars {
             // Re-wrap the CURRENT era whole to each of the joiner's devices, over the friendship.
-            let Some((era, lineage, root, hk)) = self.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| Some((c.era_index, c.era_lineage, *c.lane_root()?, *c.history_key()?))) else {
+            let Some((era, lineage, root, hk)) = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| Some((c.era_index, c.era_lineage, *c.lane_root()?, *c.history_key()?))) else {
                 crate::logf!("MOLECULE: {} holds no root here — cannot answer the join", hex::encode(&gid.0[..4]));
                 return;
             };
@@ -595,7 +595,7 @@ impl PhotonApp {
         };
         let wrap = crate::network::message_package::BondWrapWire { recipient_device: bundle.device, bundle_id: bundle.pubkeys().bundle_id(), era, era_lineage: lineage, nonce, sealed };
         // The join answer carries the group's WHOLE current roster: the invitation's snapshot may predate other joins, and the records that named them rode an era the joiner never held (Nick 2026-10-25: his rows went to Emma alone, Brittany unknown to him).
-        let roster = self.molecule_rosters.iter().find(|(g, _)| *g == gid).and_then(|(_, r)| crate::storage::molecule::roster_to_vsf_bytes(&gid, r).ok());
+        let roster = self.core.molecule_rosters.iter().find(|(g, _)| *g == gid).and_then(|(_, r)| crate::storage::molecule::roster_to_vsf_bytes(&gid, r).ok());
         let wire = crate::network::message_package::MoleculeWire { from: our_pid, woven_authors: Vec::new(), blob: roster, wrap: Some(wrap), deliver: None, answer: None };
         let ts = vsf::eagle_time_oscillations();
         let sent = self.bond_transmit_with(ci, ts, Some(&cts), Some(&wire), &crate::types::RowControl::Molecule(MoleculeSignal::Wrap));
@@ -607,14 +607,14 @@ impl PhotonApp {
     pub(super) fn mint_molecule_era(&mut self, gid: MoleculeId, joiner: Option<(usize, Vec<crate::types::molecule::BundleRecord>)>) {
         let fid = crate::types::FriendshipId::from_bytes(gid.0);
         // The joiner holds only the era this mint hands it: our rows reach it once we are on that era too.
-        if let Some(party) = joiner.as_ref().and_then(|(ci, _)| self.contacts.get(*ci)).map(|c| c.handle_hash) {
+        if let Some(party) = joiner.as_ref().and_then(|(ci, _)| self.core.contacts.get(*ci)).map(|c| c.handle_hash) {
             if !self.molecule_era_joiners.contains(&(gid, party)) {
                 self.molecule_era_joiners.push((gid, party));
             }
         }
         // A MINT IS ALREADY IN FLIGHT (its era is pending until the first member's frame on it): a second mint from the same current era would overwrite it and split the group (Brittany 2026-10-25: two joins 12 s apart minted era 1 twice — Nick held the first, Emma and Brittany the second).
         // A joiner takes the pending era whole — it reads nothing from before it, the from-join promise kept; any other mint waits for the cutover.
-        let pending = self.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| c.pending_era().map(|p| (p.era_index, p.lane_root, p.history_key, c.era_lineage)));
+        let pending = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| c.pending_era().map(|p| (p.era_index, p.lane_root, p.history_key, c.era_lineage)));
         if let Some((p_era, p_root, p_hk, lineage)) = pending {
             match (joiner, p_hk) {
                 (Some((ci, bundles)), Some(p_hk)) => {
@@ -638,24 +638,24 @@ impl PhotonApp {
             }
             return;
         }
-        let Some((era, lineage, root, hk)) = self.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| Some((c.era_index, c.era_lineage, *c.lane_root()?, *c.history_key()?))) else {
+        let Some((era, lineage, root, hk)) = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| Some((c.era_index, c.era_lineage, *c.lane_root()?, *c.history_key()?))) else {
             crate::logf!("MOLECULE: {} holds no root here — cannot mint", hex::encode(&gid.0[..4]));
             return;
         };
-        let Some(pos) = self.molecule_rosters.iter().position(|(id, _)| *id == gid) else {
+        let Some(pos) = self.core.molecule_rosters.iter().position(|(id, _)| *id == gid) else {
             return;
         };
         let Some(our_pid) = self.own_party_id() else {
             return;
         };
-        let our_device = self.device_keypair.as_ref().map(|k| *k.public.as_bytes());
+        let our_device = self.core.device_keypair.as_ref().map(|k| *k.public.as_bytes());
         let next = era + 1;
         // A join mint is derived from the era it is answered in, so every device of ours answering any Join in this era mints the same next era; every other mint stays random.
         let (nonce, mut fresh) = mint_secrets(joiner.is_some(), &root, &hk);
         let (next_root, next_hk) = molecule_next_era(&gid, next, &root, &hk, &nonce, &fresh);
         // The wrap set is the standing bundles whose device is still in its owner's fold: a device removed from a member's fleet, or a bundle planted under a party by a device that was never theirs, receives no era from here on.
         // A bundle in the roster whose owner we hold no fold for was merged before records were fold-checked (new ones park until the fold lands), so it still receives rather than stranding that member.
-        let targets: Vec<crate::types::molecule::BundleRecord> = self.molecule_rosters[pos]
+        let targets: Vec<crate::types::molecule::BundleRecord> = self.core.molecule_rosters[pos]
             .1
             .standing_bundles()
             .into_iter()
@@ -670,7 +670,7 @@ impl PhotonApp {
             .collect();
         let mut inside = 0usize;
         // The joiner never held the era these inside wraps ride on, so a wrap to it there is unreadable — it takes the new era whole over the bond below.
-        let joiner_party = joiner.as_ref().and_then(|(ci, _)| self.contacts.get(*ci)).map(|c| c.handle_hash);
+        let joiner_party = joiner.as_ref().and_then(|(ci, _)| self.core.contacts.get(*ci)).map(|c| c.handle_hash);
         for b in &targets {
             if Some(b.device) == our_device || Some(b.party) == joiner_party {
                 continue;
@@ -697,7 +697,7 @@ impl PhotonApp {
         }
         use zeroize::Zeroize;
         fresh.zeroize();
-        if let Some((_, chains)) = self.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
+        if let Some((_, chains)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
             chains.install_pending(crate::types::friendship::PendingEra { era_index: next, lane_root: next_root, history_key: Some(next_hk), tag: crate::crypto::clutch::era_tag(&next_root), resp_osc: None });
         }
         self.persist_chains_of(&fid);
@@ -706,27 +706,27 @@ impl PhotonApp {
 
     /// WRAP over the friendship (the joiner's side, §10.1 Joining → Standing): open it against the bundle we minted at Join, install the era, build chains + conversation + roster from the parked snapshot, and post our records into the group as our first frame.
     fn install_bind_wrap(&mut self, ci: usize, wire: Option<crate::network::message_package::MoleculeWire>, kem: Option<crate::crypto::era::EraKemWire>) {
-        let sponsor_fp = self.contacts.get(ci).map(|c| crate::fp(&c.handle_proof)).unwrap_or_default();
+        let sponsor_fp = self.core.contacts.get(ci).map(|c| crate::fp(&c.handle_proof)).unwrap_or_default();
         let (Some(w), Some(cts)) = (wire.as_ref().and_then(|g| g.wrap.as_ref()), kem.as_ref()) else {
             crate::logf!("MOLECULE: wrap from {} without its typed fields — ignored", sponsor_fp);
             return;
         };
-        let Some(our_device) = self.device_keypair.as_ref().map(|k| *k.public.as_bytes()) else {
+        let Some(our_device) = self.core.device_keypair.as_ref().map(|k| *k.public.as_bytes()) else {
             return;
         };
         if w.recipient_device != our_device {
             return; // for a sibling of ours — it opens its own
         }
         // The wrap does not name its group: it belongs to whichever of this sponsor's offers holds the bundle it was sealed to (Emma 2026-10-24: the FIRST offer from the sponsor was taken — an old one she had left — and the new group's wrap was ignored as "does not open").
-        let sponsor = self.contacts.get(ci).map(|c| c.handle_hash);
-        let offers: Vec<BondOffer> = self.bond_offers.iter().filter(|o| Some(o.sponsor) == sponsor).cloned().collect();
+        let sponsor = self.core.contacts.get(ci).map(|c| c.handle_hash);
+        let offers: Vec<BondOffer> = self.core.bond_offers.iter().filter(|o| Some(o.sponsor) == sponsor).cloned().collect();
         if offers.is_empty() {
             crate::logf!("MOLECULE: wrap from {} but no parked offer from them — ignored", sponsor_fp);
             return;
         }
         let opened = offers.into_iter().find_map(|offer| {
             let fid = crate::types::FriendshipId::from_bytes(offer.molecule_id.0);
-            let secret = self.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| c.molecule_kems().iter().rev().find_map(|k| crate::crypto::era::unwrap_from_bundle(k, &w.bundle_id, cts, &our_device, w.era, &w.nonce, &w.sealed)))?;
+            let secret = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| c.molecule_kems().iter().rev().find_map(|k| crate::crypto::era::unwrap_from_bundle(k, &w.bundle_id, cts, &our_device, w.era, &w.nonce, &w.sealed)))?;
             Some((offer, secret))
         });
         let Some((offer, secret)) = opened else {
@@ -742,26 +742,26 @@ impl PhotonApp {
         }
         let (root, hk) = (<[u8; 32]>::try_from(&secret[..32]).unwrap(), <[u8; 32]>::try_from(&secret[32..]).unwrap());
         // A SECOND ANSWER to our Join (2026-11-01, Brittany: two of Emma's devices answered, each with its own era 1, and the last to land replaced the first): an era we already hold at a higher index, or at the same index under a lower root, stands — the lower root wins on every device (era_superseded_by), so we keep the one the sponsor's fleet converges on.
-        if let Some((held_era, held_root)) = self.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| Some((c.era_index, *c.lane_root()?))) {
+        if let Some((held_era, held_root)) = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| Some((c.era_index, *c.lane_root()?))) {
             if held_era > w.era || (held_era == w.era && held_root <= root) {
                 crate::logf!("MOLECULE: a second join answer for {} (era {}, root {}) — the era we hold (era {}, root {}) stands", hex::encode(&gid.0[..4]), w.era, hex::encode(&blake3::hash(&root).as_bytes()[..4]), held_era, hex::encode(&blake3::hash(&held_root).as_bytes()[..4]));
                 return;
             }
         }
-        let kems: Vec<crate::crypto::era::EraDecapKeys> = self.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| c.molecule_kems().to_vec()).unwrap_or_default();
+        let kems: Vec<crate::crypto::era::EraDecapKeys> = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| c.molecule_kems().to_vec()).unwrap_or_default();
         let mut chains = crate::types::FriendshipChains::from_molecule_root(gid, &offer.snapshot.standing(), root, hk, w.era, w.era_lineage);
         chains.set_molecule_kems(kems);
-        self.friendship_chains.retain(|(id, _)| *id != fid);
-        self.friendship_chains.push((fid, chains));
-        if !self.conversations.iter().any(|v| v.id() == fid) {
-            self.conversations.push(crate::types::Conversation::new_molecule(gid, offer.snapshot.standing()));
+        self.core.friendship_chains.retain(|(id, _)| *id != fid);
+        self.core.friendship_chains.push((fid, chains));
+        if !self.core.conversations.iter().any(|v| v.id() == fid) {
+            self.core.conversations.push(crate::types::Conversation::new_molecule(gid, offer.snapshot.standing()));
         }
         // The offer's snapshot enters thru the fold-checked merge (the Join already seeded it the same way; a re-merge is a no-op for what it holds).
-        let pos = match self.molecule_rosters.iter().position(|(id, _)| *id == gid) {
+        let pos = match self.core.molecule_rosters.iter().position(|(id, _)| *id == gid) {
             Some(p) => p,
             None => {
-                self.molecule_rosters.push((gid, Roster::default()));
-                self.molecule_rosters.len() - 1
+                self.core.molecule_rosters.push((gid, Roster::default()));
+                self.core.molecule_rosters.len() - 1
             }
         };
         self.merge_snapshot_into(pos, offer.snapshot.clone(), false);
@@ -778,11 +778,11 @@ impl PhotonApp {
         self.persist_molecule(&gid);
         self.persist_chains_of(&fid);
         // Our first frame in the group: our own member record + bundle, so every member holds them even if the sponsor's records post is still in flight.
-        if let (Some(our_pid), Some(seed), Some(hp)) = (self.own_party_id(), self.device_seed(), self.session.as_ref().map(|s| s.handle_proof)) {
+        if let (Some(our_pid), Some(seed), Some(hp)) = (self.own_party_id(), self.device_seed(), self.core.session.as_ref().map(|s| s.handle_proof)) {
             let (name, avatar) = self.own_name_grant();
             let mut ours = Roster::default();
             ours.merge_member(crate::types::molecule::join_record(our_pid, hp, &name, avatar, offer.sponsor, &seed));
-            if let Some(b) = self.molecule_rosters.iter().find(|(id, _)| *id == gid).and_then(|(_, r)| r.newest_bundle(&our_device).cloned()) {
+            if let Some(b) = self.core.molecule_rosters.iter().find(|(id, _)| *id == gid).and_then(|(_, r)| r.newest_bundle(&our_device).cloned()) {
                 ours.merge_bundle(b);
             }
             self.queue_molecule_post(MoleculePost { gid, signal: MoleculeSignal::Records, blob: crate::storage::molecule::roster_to_vsf_bytes(&gid, &ours).ok(), wrap: None, kem: None, text: None, queued: self.tick_serial, control: false });
@@ -796,17 +796,17 @@ impl PhotonApp {
         let (Some(w), Some(cts)) = (wire.as_ref().and_then(|g| g.wrap.as_ref()), kem.as_ref()) else {
             return;
         };
-        let Some(our_device) = self.device_keypair.as_ref().map(|k| *k.public.as_bytes()) else {
+        let Some(our_device) = self.core.device_keypair.as_ref().map(|k| *k.public.as_bytes()) else {
             return;
         };
         if w.recipient_device != our_device {
             return;
         }
-        let Some(gid) = self.conversations.get(cp).filter(|c| c.is_molecule()).map(|c| MoleculeId(*c.id().as_bytes())) else {
+        let Some(gid) = self.core.conversations.get(cp).filter(|c| c.is_molecule()).map(|c| MoleculeId(*c.id().as_bytes())) else {
             return;
         };
         let fid = crate::types::FriendshipId::from_bytes(gid.0);
-        let Some((era, root, hk, fresh)) = self.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| {
+        let Some((era, root, hk, fresh)) = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| {
             let fresh = c.molecule_kems().iter().rev().find_map(|k| crate::crypto::era::unwrap_from_bundle(k, &w.bundle_id, cts, &our_device, w.era, &w.nonce, &w.sealed))?;
             Some((c.era_index, *c.lane_root()?, *c.history_key()?, fresh))
         }) else {
@@ -820,12 +820,12 @@ impl PhotonApp {
         let fresh32: [u8; 32] = fresh.as_slice().try_into().unwrap();
         let (next_root, next_hk) = molecule_next_era(&gid, w.era, &root, &hk, &w.nonce, &fresh32);
         // TWO MINTS OF ONE INDEX (a random leave or cadence mint meeting a join mint): the lower root stands on every device, the rule era_superseded_by keeps for held eras, so a pending era never flips with the order wraps land in.
-        let held = self.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| c.pending_era().map(|p| (p.era_index, p.lane_root)));
+        let held = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| c.pending_era().map(|p| (p.era_index, p.lane_root)));
         if pending_stands(held, w.era, &next_root) {
             crate::logf!("MOLECULE: wrap for era {} in {} — the pending era we hold at that index stands (same or lower root)", w.era, hex::encode(&gid.0[..4]));
             return;
         }
-        if let Some((_, chains)) = self.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
+        if let Some((_, chains)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
             chains.install_pending(crate::types::friendship::PendingEra { era_index: w.era, lane_root: next_root, history_key: Some(next_hk), tag: crate::crypto::clutch::era_tag(&next_root), resp_osc: None });
         }
         self.persist_chains_of(&fid);
@@ -835,8 +835,8 @@ impl PhotonApp {
 
     /// Records posted inside a group (§4): merge every record from the blob under the roster's one law, then follow the standing set into the conversation. Invalid signatures are skipped loudly; merge decides precedence.
     fn merge_molecule_records(&mut self, ci: Option<usize>, cp: usize, blob: Option<Vec<u8>>) {
-        let sender = ci.and_then(|ci| self.contacts.get(ci)).map(|c| crate::fp(&c.handle_proof)).unwrap_or_else(|| "a member".into());
-        let Some(gid) = self.conversations.get(cp).filter(|c| c.is_molecule()).map(|c| MoleculeId(*c.id().as_bytes())) else {
+        let sender = ci.and_then(|ci| self.core.contacts.get(ci)).map(|c| crate::fp(&c.handle_proof)).unwrap_or_else(|| "a member".into());
+        let Some(gid) = self.core.conversations.get(cp).filter(|c| c.is_molecule()).map(|c| MoleculeId(*c.id().as_bytes())) else {
             crate::logf!("MOLECULE: records row from {} landed outside a group conversation — ignored", sender);
             return;
         };
@@ -855,13 +855,13 @@ impl PhotonApp {
             crate::logf!("MOLECULE: records payload names {} but landed in {} — ignored", hex::encode(&blob_gid.0[..4]), hex::encode(&gid.0[..4]));
             return;
         }
-        let Some(pos) = self.molecule_rosters.iter().position(|(id, _)| *id == gid) else {
+        let Some(pos) = self.core.molecule_rosters.iter().position(|(id, _)| *id == gid) else {
             crate::logf!("MOLECULE: records for unheld group {} — ignored", hex::encode(&gid.0[..4]));
             return;
         };
-        let standing_before = self.molecule_rosters[pos].1.standing();
+        let standing_before = self.core.molecule_rosters[pos].1.standing();
         // A records row from one of our own devices is our fleet replicating what it already held.
-        let own_fleet = ci.and_then(|i| self.contacts.get(i)).is_some_and(|c| c.is_sibling);
+        let own_fleet = ci.and_then(|i| self.core.contacts.get(i)).is_some_and(|c| c.is_sibling);
         let merged = self.merge_snapshot_into(pos, snapshot, own_fleet);
         if merged || self.sync_molecule_conversation(&gid) {
             crate::logf!("MOLECULE: {} roster advanced by records from {}", hex::encode(&gid.0[..4]), sender);
@@ -873,15 +873,15 @@ impl PhotonApp {
     fn after_roster_advanced(&mut self, gid: MoleculeId, pos: usize, standing_before: &[[u8; 32]]) {
         self.sync_molecule_conversation(&gid);
         self.persist_molecule(&gid);
-        let standing_after = self.molecule_rosters[pos].1.standing();
+        let standing_after = self.core.molecule_rosters[pos].1.standing();
         let departed: Vec<[u8; 32]> = standing_before.iter().filter(|p| standing_after.binary_search(p).is_err()).copied().collect();
         if !departed.is_empty() {
             // A member lost standing (a leave, or a withdrawn vouch): nothing is owed to it any more, and the survivors mint the next era (step 9).
             let fid = crate::types::FriendshipId::from_bytes(gid.0);
-            let done = self.friendship_chains.iter_mut().find(|(id, _)| *id == fid).map(|(_, c)| c.retarget_pendings(&standing_after)).unwrap_or_default();
+            let done = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid).map(|(_, c)| c.retarget_pendings(&standing_after)).unwrap_or_default();
             if !done.is_empty() {
-                if let Some(cp) = self.conversations.iter().position(|v| v.id() == fid) {
-                    for m in self.conversations[cp].messages.iter_mut() {
+                if let Some(cp) = self.core.conversations.iter().position(|v| v.id() == fid) {
+                    for m in self.core.conversations[cp].messages.iter_mut() {
                         if m.is_outgoing && done.contains(&m.timestamp) {
                             m.delivered = true;
                         }
@@ -906,10 +906,10 @@ impl PhotonApp {
     /// THE GROUP ERA HEAL (2026-11-01, Emma and Brittany: one group held two era-1 roots, each side dropping the other's frames for good — a group advert reached no repair at all): a standing member's device advertising an era of this group we never held is a fork. The group's lowest standing party, on one device of its fleet, mints a fresh era WHOLE past every index seen and delivers it over each member's bond (`on_era_delivery` takes a whole era from any standing member); both sides of the fork install it as pending and cut over on its first frame, so the group converges whichever root each held. Once per (group, advertised tag). A member we never friended has no bond to carry it — it follows when a friend's frame on the new era reaches it thru the group.
     pub(super) fn heal_group_era_fork(&mut self, fid: crate::types::FriendshipId, device: [u8; 32], tag: u32) {
         let gid = MoleculeId(fid.0);
-        let Some(standing) = self.molecule_rosters.iter().find(|(g, _)| *g == gid).map(|(_, r)| r.standing()) else {
+        let Some(standing) = self.core.molecule_rosters.iter().find(|(g, _)| *g == gid).map(|(_, r)| r.standing()) else {
             return;
         };
-        let member = self.contacts.iter().any(|c| !c.is_sibling && c.knows_device(&device) && standing.contains(&c.handle_hash));
+        let member = self.core.contacts.iter().any(|c| !c.is_sibling && c.knows_device(&device) && standing.contains(&c.handle_hash));
         if !member || self.chains_know_era(fid, tag) {
             return;
         }
@@ -920,13 +920,13 @@ impl PhotonApp {
         if !self.fleet_device_acts(None) || !self.era_heals.insert((fid, tag, 0)) {
             return;
         }
-        let Some(lineage) = self.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| c.era_lineage) else {
+        let Some(lineage) = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| c.era_lineage) else {
             return;
         };
         let next = self.era_index_floor(fid) + 1;
         let (root, hk): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
         let new_tag = crate::crypto::clutch::era_tag(&root);
-        if let Some((_, chains)) = self.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
+        if let Some((_, chains)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
             chains.install_pending(crate::types::friendship::PendingEra { era_index: next, lane_root: root, history_key: Some(hk), tag: new_tag, resp_osc: None });
         }
         self.pending_minter.insert(fid, us);
@@ -936,10 +936,10 @@ impl PhotonApp {
         secret.extend_from_slice(&hk);
         let nonce: [u8; 32] = rand::random();
         // The first member's accept cuts the group over (bonds.rs `on_era_answer`); a delivery's ACK never does (2026-11-13).
-        self.era_offers.retain(|o| o.conv != fid);
-        self.era_offers.push(super::bonds::EraOffer { conv: fid, nonce, tag: new_tag });
+        self.core.era_offers.retain(|o| o.conv != fid);
+        self.core.era_offers.push(super::bonds::EraOffer { conv: fid, nonce, tag: new_tag });
         let wire = crate::network::message_package::MoleculeWire { from: us, woven_authors: Vec::new(), blob: None, wrap: None, deliver: Some(crate::network::message_package::EraDeliveryWire { conversation: fid.0, era: next, era_lineage: lineage, nonce, secret, prior_tag: None }), answer: None };
-        let members: Vec<usize> = (0..self.contacts.len()).filter(|&ci| !self.contacts[ci].is_sibling && self.contacts[ci].handle_hash != us && standing.contains(&self.contacts[ci].handle_hash)).collect();
+        let members: Vec<usize> = (0..self.core.contacts.len()).filter(|&ci| !self.core.contacts[ci].is_sibling && self.core.contacts[ci].handle_hash != us && standing.contains(&self.core.contacts[ci].handle_hash)).collect();
         let mut sent = 0usize;
         for ci in members {
             let ts = crate::network::time_base::stamp_osc();
@@ -954,11 +954,11 @@ impl PhotonApp {
     }
 
     pub(super) fn fleet_device_acts(&self, ci: Option<usize>) -> bool {
-        let Some(ours) = self.device_keypair.as_ref().map(|k| *k.public.as_bytes()) else {
+        let Some(ours) = self.core.device_keypair.as_ref().map(|k| *k.public.as_bytes()) else {
             return false;
         };
-        let siblings = super::sibling_presence_snapshot(&self.contacts);
-        if let Some(owner) = ci.and_then(|ci| self.contacts.get(ci)).and_then(|c| c.ceremony_owner) {
+        let siblings = super::sibling_presence_snapshot(&self.core.contacts);
+        if let Some(owner) = ci.and_then(|ci| self.core.contacts.get(ci)).and_then(|c| c.ceremony_owner) {
             if owner == ours {
                 return true;
             }
@@ -976,7 +976,7 @@ impl PhotonApp {
         if us.as_ref() == Some(party) {
             return Some(self.own_fleet_devices().contains(device));
         }
-        if let Some(c) = self.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == *party) {
+        if let Some(c) = self.core.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == *party) {
             return Some(c.knows_device(device));
         }
         self.molecule_peers.iter().find(|p| p.party == *party && !p.devices.is_empty()).map(|p| p.knows_device(device))
@@ -993,7 +993,7 @@ impl PhotonApp {
         }
         let us = if self.own_party_id() == Some(*party) { self.our_handle_proof() } else { None };
         let hp = us
-            .or_else(|| self.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == *party).map(|c| c.handle_proof))
+            .or_else(|| self.core.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == *party).map(|c| c.handle_proof))
             .or_else(|| self.molecule_peers.iter().find(|p| p.party == *party).map(|p| p.handle_proof))?;
         crate::network::fgtw::fleet::held_chain(&hp).map(|chain| chain.was_member_at(device, osc))
     }
@@ -1001,11 +1001,11 @@ impl PhotonApp {
     /// The party a never-friended handle proof belongs to, as any roster we hold, park, or have been offered names it — so its fold lands as a MoleculePeer and the records waiting on it can verify.
     pub(super) fn molecule_party_for_proof(&self, hp: &[u8; 32]) -> Option<[u8; 32]> {
         let named = |r: &Roster| r.members.values().find(|m| m.handle_proof == *hp).map(|m| m.party);
-        self.molecule_rosters
+        self.core.molecule_rosters
             .iter()
             .find_map(|(_, r)| r.members.values().find(|m| m.handle_proof == *hp && r.is_standing(&m.party)).map(|m| m.party))
             .or_else(|| self.molecule_parked.iter().find_map(|(_, r, _)| named(r)))
-            .or_else(|| self.bond_offers.iter().find_map(|o| named(&o.snapshot)))
+            .or_else(|| self.core.bond_offers.iter().find_map(|o| named(&o.snapshot)))
     }
 
     /// FOLD EVERY MEMBER WE NEVER FRIENDED (field 2026-11-11, Jeff and Joshua in Nick's group): a MoleculePeer lives in RAM only, and the roster edges were the only thing that folded one, so after a restart this device named no device of such a member.
@@ -1013,14 +1013,14 @@ impl PhotonApp {
     /// Called on the load edges (resume and attest) and on every group wave edge (an offer, a ring, a join, a frame from a device we cannot name); a member already folded is skipped, so a repeat costs nothing.
     pub(super) fn fold_molecule_members(&mut self, why: &str) {
         let mut named: Vec<[u8; 32]> = Vec::new();
-        for (gid, roster) in &self.molecule_rosters {
-            let phase = self.molecule_locals.iter().find(|(g, _)| g == gid).map(|(_, l)| l.phase).unwrap_or_default();
+        for (gid, roster) in &self.core.molecule_rosters {
+            let phase = self.core.molecule_locals.iter().find(|(g, _)| g == gid).map(|(_, l)| l.phase).unwrap_or_default();
             if matches!(phase, MoleculePhase::Left) {
                 continue;
             }
             named.extend(roster.standing().iter().filter_map(|p| roster.members.get(p).map(|m| m.handle_proof)));
         }
-        let friends: Vec<[u8; 32]> = self.contacts.iter().map(|c| c.handle_proof).collect();
+        let friends: Vec<[u8; 32]> = self.core.contacts.iter().map(|c| c.handle_proof).collect();
         let proofs = unfolded_member_proofs(&named, self.our_handle_proof(), &friends, &self.molecule_peers);
         if proofs.is_empty() {
             return;
@@ -1031,12 +1031,12 @@ impl PhotonApp {
 
     /// Ask for the folds of every never-friended member a roster names, so its records can be verified against them.
     pub(super) fn fetch_member_folds(&mut self, roster: &Roster) {
-        let us = self.session.as_ref().map(|s| s.handle_proof);
+        let us = self.core.session.as_ref().map(|s| s.handle_proof);
         let mut proofs: Vec<[u8; 32]> = roster
             .members
             .values()
             .map(|m| m.handle_proof)
-            .filter(|hp| Some(*hp) != us && !self.contacts.iter().any(|c| c.handle_proof == *hp) && !self.molecule_peers.iter().any(|p| p.handle_proof == *hp && !p.devices.is_empty()))
+            .filter(|hp| Some(*hp) != us && !self.core.contacts.iter().any(|c| c.handle_proof == *hp) && !self.molecule_peers.iter().any(|p| p.handle_proof == *hp && !p.devices.is_empty()))
             .collect();
         proofs.sort_unstable();
         proofs.dedup();
@@ -1050,8 +1050,8 @@ impl PhotonApp {
     /// Precedence is entirely the roster merge's newest-wins law.
     /// `own_fleet`: the records came from one of our own devices replicating what it already held (see `record_signer_verdict_at`).
     pub(super) fn merge_snapshot_into(&mut self, pos: usize, snapshot: Roster, own_fleet: bool) -> bool {
-        let gid = self.molecule_rosters[pos].0;
-        let held_genesis = self.molecule_rosters[pos].1.genesis.clone();
+        let gid = self.core.molecule_rosters[pos].0;
+        let held_genesis = self.core.molecule_rosters[pos].1.genesis.clone();
         let part = crate::types::molecule::partition_by_fold(snapshot, held_genesis.as_ref(), |p, d, osc| self.record_signer_verdict_at(p, d, osc, own_fleet), crate::network::time_base::from_the_future);
         for why in &part.refused {
             crate::logf!("MOLECULE: {} — {} — refused", hex::encode(&gid.0[..4]), why);
@@ -1061,7 +1061,7 @@ impl PhotonApp {
         if held_genesis.is_some() {
             verified.genesis = None; // never re-merge a genesis we hold (merge_genesis refuses anyway; this keeps `changed` honest)
         }
-        let changed = self.molecule_rosters[pos].1.merge_all(verified);
+        let changed = self.core.molecule_rosters[pos].1.merge_all(verified);
         self.molecule_parked.retain(|(g, _, _)| *g != gid);
         if waiting > 0 {
             crate::logf!("MOLECULE: {} — {} record(s) wait on folds we do not hold yet; fetching them", hex::encode(&gid.0[..4]), waiting);
@@ -1075,10 +1075,10 @@ impl PhotonApp {
     pub(super) fn remerge_parked_records(&mut self) {
         let parked = std::mem::take(&mut self.molecule_parked);
         for (gid, records, own_fleet) in parked {
-            let Some(pos) = self.molecule_rosters.iter().position(|(id, _)| *id == gid) else {
+            let Some(pos) = self.core.molecule_rosters.iter().position(|(id, _)| *id == gid) else {
                 continue; // the group is gone (left, or never held): its parked records go with it
             };
-            let standing_before = self.molecule_rosters[pos].1.standing();
+            let standing_before = self.core.molecule_rosters[pos].1.standing();
             if self.merge_snapshot_into(pos, records, own_fleet) {
                 crate::logf!("MOLECULE: {} roster advanced by records a fold just verified", hex::encode(&gid.0[..4]));
                 self.after_roster_advanced(gid, pos, &standing_before);
@@ -1088,25 +1088,25 @@ impl PhotonApp {
 
     /// Follow the roster's standing set into the group conversation (§4: the set follows the roster; the id never moves), re-seed the group's admission list, and fold any standing member we never friended into the MoleculePeer trust source (step 5). Returns whether the set changed.
     pub(super) fn sync_molecule_conversation(&mut self, gid: &MoleculeId) -> bool {
-        let Some((standing, proofs)) = self.molecule_rosters.iter().find(|(id, _)| id == gid).map(|(_, r)| {
+        let Some((standing, proofs)) = self.core.molecule_rosters.iter().find(|(id, _)| id == gid).map(|(_, r)| {
             let standing = r.standing();
             let proofs: Vec<[u8; 32]> = standing.iter().filter_map(|p| r.members.get(p).map(|m| m.handle_proof)).collect();
             (standing, proofs)
         }) else {
             return false;
         };
-        let changed = self.conversations.iter_mut().find(|c| c.id().as_bytes() == &gid.0).map(|c| c.set_participants(standing.clone())).unwrap_or(false);
+        let changed = self.core.conversations.iter_mut().find(|c| c.id().as_bytes() == &gid.0).map(|c| c.set_participants(standing.clone())).unwrap_or(false);
         // The group's chains carry the same standing set (a joiner's were born from the invitation's snapshot, which never names the joiner).
         let fid = crate::types::FriendshipId::from_bytes(gid.0);
         // We are in the set while we hold the keys and have not left, whether or not our own records have reached our roster yet.
         let mut members = standing.clone();
         if let Some(us) = self.own_party_id() {
-            let keyed = self.friendship_chains.iter().any(|(id, c)| *id == fid && !c.awaiting_root());
+            let keyed = self.core.friendship_chains.iter().any(|(id, c)| *id == fid && !c.awaiting_root());
             if keyed && !self.molecule_is_left(gid) {
                 members.push(us);
             }
         }
-        let chains_moved = self.friendship_chains.iter_mut().find(|(id, _)| *id == fid).is_some_and(|(_, c)| c.set_molecule_participants(&members));
+        let chains_moved = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid).is_some_and(|(_, c)| c.set_molecule_participants(&members));
         if chains_moved || changed {
             self.release_molecule_frames(*gid);
         }
@@ -1115,10 +1115,10 @@ impl PhotonApp {
         }
         self.reseed_molecule_pubkeys();
         // Members with no contact row need their public chain folded — the same refresh a contact gets; the drain lands them in `molecule_peers`.
-        let us = self.session.as_ref().map(|s| s.handle_proof);
+        let us = self.core.session.as_ref().map(|s| s.handle_proof);
         let unfriended: Vec<[u8; 32]> = proofs
             .into_iter()
-            .filter(|hp| Some(*hp) != us && !self.contacts.iter().any(|c| c.handle_proof == *hp) && !self.molecule_peers.iter().any(|p| p.handle_proof == *hp))
+            .filter(|hp| Some(*hp) != us && !self.core.contacts.iter().any(|c| c.handle_proof == *hp) && !self.molecule_peers.iter().any(|p| p.handle_proof == *hp))
             .collect();
         if !unfriended.is_empty() {
             self.spawn_contact_fleet_refresh(unfriended);
@@ -1128,7 +1128,7 @@ impl PhotonApp {
 
     /// Send (or refresh) a group OFFER to a contact over the pairwise braid (§10.1): the roster snapshot rides the package's gpl field so the invitee sees who is in it before consenting. Carries no secret. The invitee's consent comes back as a Join.
     pub(super) fn send_bond_offer(&mut self, gid: MoleculeId, ci: usize) -> bool {
-        let Some(contact) = self.contacts.get(ci) else {
+        let Some(contact) = self.core.contacts.get(ci) else {
             return false;
         };
         if contact.is_sibling {
@@ -1140,7 +1140,7 @@ impl PhotonApp {
             return false;
         };
         let blob = {
-            let Some((_, roster)) = self.molecule_rosters.iter().find(|(g, _)| *g == gid) else {
+            let Some((_, roster)) = self.core.molecule_rosters.iter().find(|(g, _)| *g == gid) else {
                 crate::logf!("MOLECULE: no roster for {} — cannot offer", hex::encode(&gid.0[..4]));
                 return false;
             };
@@ -1159,7 +1159,7 @@ impl PhotonApp {
         let wire = crate::network::message_package::MoleculeWire { from: our_pid, woven_authors: Vec::new(), blob: Some(blob), wrap: None, deliver: None, answer: None };
         let ts = crate::network::time_base::stamp_osc();
         // The offer rides the BOND (docs/conversations.md §7): its row lands in the bond's hidden conversation first, then goes on the wire — nothing lands in any chat; the invitee sees it as an invitation row.
-        let invitee = self.contacts[ci].handle_hash;
+        let invitee = self.core.contacts[ci].handle_hash;
         // Every offer, first or re-sent, is fleet state: our other devices learn the invite and its newest stamp, so any of them re-offers, answers its Join and can undo it.
         // Handed to them BEFORE the offer goes on the wire, so the record leaves ahead of any Join it can bring back (a sibling that is away takes it on its online edge; a Join that still wins the race is refused and comes again with the next re-offer).
         self.set_molecule_local(&gid, |l| l.sent_invite(invitee, ts));
@@ -1173,11 +1173,11 @@ impl PhotonApp {
     /// Joined invitees are standing in the roster and skipped; a decline already removed the invitee from `offered`.
     /// The invites are the fleet's (2026-11-19): one sent from a laptop that then sleeps is re-offered here by whichever of our devices sees the invitee.
     pub(super) fn reoffer_pending_bonds(&mut self, ci: usize) {
-        let Some(invitee) = self.contacts.get(ci).filter(|c| !c.is_sibling).map(|c| c.handle_hash) else {
+        let Some(invitee) = self.core.contacts.get(ci).filter(|c| !c.is_sibling).map(|c| c.handle_hash) else {
             return;
         };
-        for gid in invites_due(&self.molecule_locals, &self.molecule_rosters, &invitee) {
-            crate::logf!("MOLECULE: {} is back — offering {} again", crate::fp(&self.contacts[ci].handle_proof), hex::encode(&gid.0[..4]));
+        for gid in invites_due(&self.core.molecule_locals, &self.core.molecule_rosters, &invitee) {
+            crate::logf!("MOLECULE: {} is back — offering {} again", crate::fp(&self.core.contacts[ci].handle_proof), hex::encode(&gid.0[..4]));
             self.send_bond_offer(gid, ci);
         }
     }
@@ -1188,23 +1188,23 @@ impl PhotonApp {
     /// The ask is the plain Join (bind_offer) over the member's friendship, its parked offer made here from the roster we hold and marked answered, so it never draws an invitation row; a real invitation not yet answered is the person's to tap, and is left alone.
     /// Edge-driven: a standing member's online edge (status.rs, beside the re-offer).
     pub(super) fn heal_rootless_groups(&mut self, ci: usize) {
-        let Some((member, member_fp)) = self.contacts.get(ci).filter(|c| !c.is_sibling).map(|c| (c.handle_hash, crate::fp(&c.handle_proof))) else {
+        let Some((member, member_fp)) = self.core.contacts.get(ci).filter(|c| !c.is_sibling).map(|c| (c.handle_hash, crate::fp(&c.handle_proof))) else {
             return;
         };
-        let Some(our_pid) = self.our_party_id(&self.contacts[ci]) else {
+        let Some(our_pid) = self.our_party_id(&self.core.contacts[ci]) else {
             return;
         };
         let keyed = |gid: &MoleculeId| {
             let fid = crate::types::FriendshipId::from_bytes(gid.0);
-            self.friendship_chains.iter().any(|(id, c)| *id == fid && !c.awaiting_root())
+            self.core.friendship_chains.iter().any(|(id, c)| *id == fid && !c.awaiting_root())
         };
-        let due = rootless_due(&self.molecule_rosters, &self.molecule_locals, keyed, &member, &our_pid);
+        let due = rootless_due(&self.core.molecule_rosters, &self.core.molecule_locals, keyed, &member, &our_pid);
         for gid in due {
-            let Some(roster) = self.molecule_rosters.iter().find(|(g, _)| *g == gid).map(|(_, r)| r.clone()) else { continue };
-            match self.bond_offers.iter_mut().find(|o| o.molecule_id == gid) {
+            let Some(roster) = self.core.molecule_rosters.iter().find(|(g, _)| *g == gid).map(|(_, r)| r.clone()) else { continue };
+            match self.core.bond_offers.iter_mut().find(|o| o.molecule_id == gid) {
                 Some(o) if !o.accepted => continue,
                 Some(o) => o.sponsor = member,
-                None => self.bond_offers.push(BondOffer { molecule_id: gid, sponsor: member, row_osc: 0, snapshot: roster, accepted: true }),
+                None => self.core.bond_offers.push(BondOffer { molecule_id: gid, sponsor: member, row_osc: 0, snapshot: roster, accepted: true }),
             }
             crate::logf!("MOLECULE: we stand in {} but hold none of its keys here — asking {} (standing) for its current era", hex::encode(&gid.0[..4]), member_fp);
             self.bind_offer(gid);
@@ -1214,30 +1214,30 @@ impl PhotonApp {
     /// NOT NOW — the invitee's decline, which is an UNDO (Nick 2026-10-24: "if they decline … undo the invite and remove it from my end so it's like I never sent it").
     /// The parked offer and its card go from this device now; the sponsor's device, on our Decline, forgets the invite and deletes its offer row for everyone, and that delete clears the card from our other devices too.
     pub(super) fn decline_offer(&mut self, gid: MoleculeId) -> bool {
-        let Some(offer) = self.bond_offers.iter().find(|o| o.molecule_id == gid && !o.accepted).cloned() else {
+        let Some(offer) = self.core.bond_offers.iter().find(|o| o.molecule_id == gid && !o.accepted).cloned() else {
             crate::logf!("MOLECULE: decline of {} — no open offer", hex::encode(&gid.0[..4]));
             return false;
         };
-        let Some(ci) = self.contacts.iter().position(|c| c.handle_hash == offer.sponsor && !c.is_sibling) else {
+        let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == offer.sponsor && !c.is_sibling) else {
             crate::logf!("MOLECULE: decline of {} — the sponsor is no longer a contact; forgotten here", hex::encode(&gid.0[..4]));
             self.forget_offer(None, gid, offer.row_osc);
             return false;
         };
         self.forget_offer(Some(ci), gid, offer.row_osc);
-        let Some(our_pid) = self.our_party_id(&self.contacts[ci]) else {
+        let Some(our_pid) = self.our_party_id(&self.core.contacts[ci]) else {
             return false;
         };
         let wire = crate::network::message_package::MoleculeWire { from: our_pid, woven_authors: Vec::new(), blob: Some(gid.0.to_vec()), wrap: None, deliver: None, answer: None };
         let ts = crate::network::time_base::stamp_osc();
         let sent = self.send_bond_row(ci, crate::types::RowControl::Molecule(MoleculeSignal::Decline), Some(&wire), ts);
-        crate::logf!("MOLECULE: declined {} — {} {}", hex::encode(&gid.0[..4]), if sent { "the undo sent to" } else { "the undo NOT sent (the next edge retries) to" }, crate::fp(&self.contacts[ci].handle_proof));
+        crate::logf!("MOLECULE: declined {} — {} {}", hex::encode(&gid.0[..4]), if sent { "the undo sent to" } else { "the undo NOT sent (the next edge retries) to" }, crate::fp(&self.core.contacts[ci].handle_proof));
         sent
     }
 
     /// Forget a parked offer on this device: off the list, off the vault, and its card tombstoned in the sponsor's conversation (when that conversation is known).
     pub(super) fn forget_offer(&mut self, ci: Option<usize>, gid: MoleculeId, row_osc: i64) {
-        self.bond_offers.retain(|o| o.molecule_id != gid);
-        if let Some(storage) = self.storage.as_ref() {
+        self.core.bond_offers.retain(|o| o.molecule_id != gid);
+        if let Some(storage) = self.core.storage.as_ref() {
             if let Err(e) = crate::storage::molecule::unpark_bond_offer(&gid, storage) {
                 crate::logf!("MOLECULE: offer {} unpark failed: {}", hex::encode(&gid.0[..4]), e);
             }
@@ -1265,10 +1265,10 @@ impl PhotonApp {
 
     /// SPONSOR: UNDO an invite we sent — on the invitee's decline, or our own withdrawal from the Bonds page. Forget it, tombstone our offer row, and delete that row for everyone (the marker clears the card from each of the invitee's devices). Nothing new lands in either chat.
     pub(super) fn undo_invite(&mut self, ci: usize, gid: MoleculeId, why: &str) -> bool {
-        let invitee = self.contacts[ci].handle_hash;
-        let row_ts = self.molecule_locals.iter().find(|(g, _)| *g == gid).and_then(|(_, l)| l.offered.iter().find(|(p, _)| *p == invitee).map(|(_, t)| *t));
+        let invitee = self.core.contacts[ci].handle_hash;
+        let row_ts = self.core.molecule_locals.iter().find(|(g, _)| *g == gid).and_then(|(_, l)| l.offered.iter().find(|(p, _)| *p == invitee).map(|(_, t)| *t));
         let Some(row_ts) = row_ts else {
-            crate::logf!("MOLECULE: invite of {} into {} {} — no invite of ours (never sent, or already undone)", crate::fp(&self.contacts[ci].handle_proof), hex::encode(&gid.0[..4]), why);
+            crate::logf!("MOLECULE: invite of {} into {} {} — no invite of ours (never sent, or already undone)", crate::fp(&self.core.contacts[ci].handle_proof), hex::encode(&gid.0[..4]), why);
             return false;
         };
         self.set_molecule_local(&gid, |l| {
@@ -1283,7 +1283,7 @@ impl PhotonApp {
             }
         }
         let deleted = self.send_bond_row(ci, crate::types::RowControl::Delete { target: row_ts }, None, crate::network::time_base::stamp_osc());
-        crate::logf!("MOLECULE: invite of {} into {} {} — undone{}", crate::fp(&self.contacts[ci].handle_proof), hex::encode(&gid.0[..4]), why, if deleted { ", offer deleted for everyone" } else { " here (no chain for the delete marker)" });
+        crate::logf!("MOLECULE: invite of {} into {} {} — undone{}", crate::fp(&self.core.contacts[ci].handle_proof), hex::encode(&gid.0[..4]), why, if deleted { ", offer deleted for everyone" } else { " here (no chain for the delete marker)" });
         self.mark_dirty();
         true
     }
@@ -1301,10 +1301,10 @@ impl PhotonApp {
         let staged = std::mem::take(&mut self.bonds_staged);
         crate::logf!("MOLECULE: Bonds page left — sending {} staged edit(s)", staged.len());
         for (gid, party) in staged {
-            let Some(ci) = self.contacts.iter().position(|c| c.handle_hash == party && !c.is_sibling) else {
+            let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == party && !c.is_sibling) else {
                 continue;
             };
-            let invited = self.molecule_locals.iter().any(|(g, l)| *g == gid && l.offered.iter().any(|(p, _)| *p == party));
+            let invited = self.core.molecule_locals.iter().any(|(g, l)| *g == gid && l.offered.iter().any(|(p, _)| *p == party));
             if invited {
                 self.undo_invite(ci, gid, "withdrawn");
             } else {
@@ -1315,7 +1315,7 @@ impl PhotonApp {
 
     /// FOUND an ATOM (docs/molecules.md §0: you can only ever create an atom): a conversation with you alone in it, titled or not. Nothing is offered to anyone; binding people in later makes it a molecule.
     pub(super) fn found_atom_alone(&mut self, title: &str, history_from_genesis: bool) -> Option<MoleculeId> {
-        let (Some(our_pid), Some(seed), Some(hp)) = (self.own_party_id(), self.device_seed(), self.session.as_ref().map(|s| s.handle_proof)) else {
+        let (Some(our_pid), Some(seed), Some(hp)) = (self.own_party_id(), self.device_seed(), self.core.session.as_ref().map(|s| s.handle_proof)) else {
             return None;
         };
         let (name, avatar) = self.own_name_grant();
@@ -1331,9 +1331,9 @@ impl PhotonApp {
         let mut chains = crate::types::FriendshipChains::from_molecule_root(gid, &roster.standing(), birth.molecule_root, birth.molecule_history_key, 0, birth.era_lineage);
         chains.push_molecule_kem(eph.export_decaps(0));
         let fid = *chains.id();
-        self.friendship_chains.push((fid, chains));
-        self.conversations.push(crate::types::Conversation::new_molecule(gid, roster.standing()));
-        self.molecule_rosters.push((gid, roster));
+        self.core.friendship_chains.push((fid, chains));
+        self.core.conversations.push(crate::types::Conversation::new_molecule(gid, roster.standing()));
+        self.core.molecule_rosters.push((gid, roster));
         self.set_molecule_local(&gid, |l| l.phase = MoleculePhase::Standing);
         self.persist_molecule(&gid);
         self.persist_chains_of(&fid);
@@ -1348,7 +1348,7 @@ impl PhotonApp {
             return;
         };
         let mut legacy = crate::types::Conversation::new([us]);
-        if self.molecule_rosters.iter().any(|(g, _)| g.0 == *legacy.id().as_bytes()) {
+        if self.core.molecule_rosters.iter().any(|(g, _)| g.0 == *legacy.id().as_bytes()) {
             return;
         }
         crate::storage::contacts::load_conversation_state(&mut legacy, &us, storage);
@@ -1367,12 +1367,12 @@ impl PhotonApp {
     /// The same atom on every device of ours with no race: the era-0 root and history key derive from our identity seed (which only our devices hold, one-way), the genesis certifies itself, and each device adds its own member grant and bundle the way any member device does.
     /// Called only when the old conversation holds a photon; an empty one is simply never founded.
     pub(super) fn found_self_atom(&mut self, legacy: crate::types::Conversation) -> Option<MoleculeId> {
-        let (Some(identity_seed), Some(hp), Some(seed)) = (self.session.as_ref().map(|s| s.identity_seed), self.session.as_ref().map(|s| s.handle_proof), self.device_seed()) else {
+        let (Some(identity_seed), Some(hp), Some(seed)) = (self.core.session.as_ref().map(|s| s.identity_seed), self.core.session.as_ref().map(|s| s.handle_proof), self.device_seed()) else {
             return None;
         };
         let us = crate::crypto::clutch::identity_party_id(&identity_seed);
         let gid = MoleculeId(*legacy.id().as_bytes());
-        if self.molecule_rosters.iter().any(|(g, _)| *g == gid) {
+        if self.core.molecule_rosters.iter().any(|(g, _)| *g == gid) {
             return Some(gid);
         }
         let genesis = crate::types::molecule::GenesisRecord::derived(&[us]);
@@ -1394,17 +1394,17 @@ impl PhotonApp {
         let mut chains = crate::types::FriendshipChains::from_molecule_root(gid, &roster.standing(), root, history_key, 0, crate::crypto::clutch::era_lineage(&root));
         chains.push_molecule_kem(eph.export_decaps(0));
         let fid = *chains.id();
-        if !self.friendship_chains.iter().any(|(id, _)| *id == fid) {
-            self.friendship_chains.push((fid, chains));
+        if !self.core.friendship_chains.iter().any(|(id, _)| *id == fid) {
+            self.core.friendship_chains.push((fid, chains));
         }
         let mut conv = crate::types::Conversation::new_molecule(gid, roster.standing());
         conv.messages = legacy.messages;
         conv.unread_count = legacy.unread_count;
         conv.hydrated = legacy.hydrated;
         let rows = conv.messages.len();
-        self.conversations.retain(|v| v.id() != fid);
-        self.conversations.push(conv);
-        self.molecule_rosters.push((gid, roster));
+        self.core.conversations.retain(|v| v.id() != fid);
+        self.core.conversations.push(conv);
+        self.core.molecule_rosters.push((gid, roster));
         self.set_molecule_local(&gid, |l| l.phase = MoleculePhase::Standing);
         self.persist_molecule(&gid);
         self.persist_chains_of(&fid);
@@ -1414,23 +1414,23 @@ impl PhotonApp {
 
     /// The default newcomer-history policy for groups this identity founds (Settings → Conversations; a linked fleet setting). Absent = from join (D5).
     pub(super) fn molecule_default_from_genesis(&self) -> bool {
-        self.fleet_settings.as_ref().and_then(|fs| fs.effective("molecule.history_from_genesis")).and_then(|v| v.as_u64()).map_or(false, |v| v != 0)
+        self.core.fleet_settings.as_ref().and_then(|fs| fs.effective("molecule.history_from_genesis")).and_then(|v| v.as_u64()).map_or(false, |v| v != 0)
     }
 
     /// The name + avatar pin we grant a group: the published profile name and the session avatar pin's lookup half (zeroes when unset).
     fn own_name_grant(&self) -> (String, [u8; 32]) {
-        let name = self.fleet_settings.as_ref().and_then(|fs| fs.effective("profile.name")).and_then(crate::storage::fleet_settings::as_text).unwrap_or_default();
+        let name = self.core.fleet_settings.as_ref().and_then(|fs| fs.effective("profile.name")).and_then(crate::storage::fleet_settings::as_text).unwrap_or_default();
         (name, [0u8; 32])
     }
 
     /// Our device's Ed25519 seed for record signing — the same key that signs every frame.
     pub(super) fn device_seed(&self) -> Option<[u8; 32]> {
-        self.device_keypair.as_ref().map(|k| *k.secret.as_bytes())
+        self.core.device_keypair.as_ref().map(|k| *k.secret.as_bytes())
     }
 
     /// Queue a group-side post for the fan-out send (drained by step 4's group transmit).
     pub(super) fn queue_molecule_post(&mut self, post: MoleculePost) {
-        self.pending_molecule_posts.push(post);
+        self.core.pending_molecule_posts.push(post);
     }
 
     /// Hand roster records (our leave) to our own devices as a page row under the group's token, the records in the `gpl` column.
@@ -1450,7 +1450,7 @@ impl PhotonApp {
         let Some(us) = self.own_party_id() else {
             return;
         };
-        for (gid, roster) in &self.molecule_rosters {
+        for (gid, roster) in &self.core.molecule_rosters {
             if !self.molecule_is_left(gid) {
                 continue;
             }
@@ -1481,8 +1481,8 @@ impl PhotonApp {
     /// This is also how invites sent before the ledger replicated reach the rest of the fleet: the first time the device that sent one runs this build and sees a sibling.
     pub(super) fn reshare_fleet_invites(&self) {
         let mut by_invitee: Vec<([u8; 32], Vec<(MoleculeId, i64, bool)>)> = Vec::new();
-        for (gid, l) in &self.molecule_locals {
-            let roster = self.molecule_rosters.iter().find(|(g, _)| g == gid).map(|(_, r)| r);
+        for (gid, l) in &self.core.molecule_locals {
+            let roster = self.core.molecule_rosters.iter().find(|(g, _)| g == gid).map(|(_, r)| r);
             // An invitee standing already is ended on every device by its own roster edge; it is not handed on as outstanding.
             let outstanding = l.offered.iter().filter(|(p, _)| !roster.is_some_and(|r| r.is_standing(p))).map(|(p, o)| (*p, *o, false));
             let ended = l.withdrawn.iter().map(|(p, w)| (*p, *w, true));
@@ -1503,14 +1503,14 @@ impl PhotonApp {
     /// An outstanding invite this device did not hold is offered again at once when the invitee is online now: the online edge it would wait for may be hours away (the desktop that talks to the invitee all day).
     /// Never handed on again; the device that sent it reaches the others.
     pub(super) fn adopt_fleet_invite(&mut self, ci: usize, gid: MoleculeId, osc: i64, ended: bool) {
-        let Some((invitee, online, fp)) = self.contacts.get(ci).filter(|c| !c.is_sibling).map(|c| (c.handle_hash, c.is_online, crate::fp(&c.handle_proof))) else {
+        let Some((invitee, online, fp)) = self.core.contacts.get(ci).filter(|c| !c.is_sibling).map(|c| (c.handle_hash, c.is_online, crate::fp(&c.handle_proof))) else {
             return;
         };
-        let standing = self.molecule_rosters.iter().any(|(g, r)| *g == gid && r.is_standing(&invitee));
+        let standing = self.core.molecule_rosters.iter().any(|(g, r)| *g == gid && r.is_standing(&invitee));
         if !ended && standing {
             return;
         }
-        let mut local = self.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.clone()).unwrap_or_default();
+        let mut local = self.core.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.clone()).unwrap_or_default();
         let new_here = !local.offered.iter().any(|(p, _)| *p == invitee);
         let changed = if ended { local.clear_invite(invitee, osc) } else { local.note_invite(invitee, osc) };
         if !changed {
@@ -1530,10 +1530,10 @@ impl PhotonApp {
 
     /// The invitees of `gid` standing in its roster now: their invites have ended on this device.
     fn clear_stood_invites(&mut self, gid: &MoleculeId) {
-        let Some(roster) = self.molecule_rosters.iter().find(|(g, _)| g == gid).map(|(_, r)| r) else {
+        let Some(roster) = self.core.molecule_rosters.iter().find(|(g, _)| g == gid).map(|(_, r)| r) else {
             return;
         };
-        let stood = self.molecule_locals.iter().find(|(g, _)| g == gid).map(|(_, l)| l.stood_invites(roster)).unwrap_or_default();
+        let stood = self.core.molecule_locals.iter().find(|(g, _)| g == gid).map(|(_, l)| l.stood_invites(roster)).unwrap_or_default();
         if stood.is_empty() {
             return;
         }
@@ -1549,7 +1549,7 @@ impl PhotonApp {
 
     /// We left `gid`: nothing of ours is offered into it any more (each of our devices leaves, and ends them, on its own).
     fn clear_group_invites(&mut self, gid: MoleculeId) {
-        let open: Vec<([u8; 32], i64)> = self.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.offered.clone()).unwrap_or_default();
+        let open: Vec<([u8; 32], i64)> = self.core.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.offered.clone()).unwrap_or_default();
         if open.is_empty() {
             return;
         }
@@ -1587,7 +1587,7 @@ impl PhotonApp {
         let mut changed = false;
         for &gid in gids {
             let fid = crate::types::FriendshipId::from_bytes(gid.0);
-            let Some(chains) = self.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| c) else {
+            let Some(chains) = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| c) else {
                 continue;
             };
             // The signer and stamp of a held frame on an era we hold no slot for.
@@ -1613,7 +1613,7 @@ impl PhotonApp {
             if dropped > 0 {
                 crate::logf!("MOLECULE: {} held frame(s) in {} dropped — their senders have since sent on an era we hold, so these ride an older one", dropped, hex::encode(&gid.0[..4]));
             }
-            let was = self.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.phase).unwrap_or_default();
+            let was = self.core.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.phase).unwrap_or_default();
             let now = match was {
                 MoleculePhase::Standing if waiting > 0 => MoleculePhase::CatchingUp,
                 MoleculePhase::CatchingUp if waiting == 0 => MoleculePhase::Standing,
@@ -1642,12 +1642,12 @@ impl PhotonApp {
     /// The edge a parked group post waits for (keys landed, a cutover): every post parked for this group drains on the next tick.
     pub(super) fn unpark_molecule_posts(&mut self, gid: MoleculeId) {
         let serial = self.tick_serial;
-        for p in self.pending_molecule_posts.iter_mut().filter(|p| p.gid == gid && p.queued == u64::MAX) {
+        for p in self.core.pending_molecule_posts.iter_mut().filter(|p| p.gid == gid && p.queued == u64::MAX) {
             p.queued = serial;
         }
         // …and the group's chat rows, parked in the one send queue.
         let fid = crate::types::FriendshipId::from_bytes(gid.0);
-        for p in self.pending_sends.iter_mut().filter(|p| p.conv == fid && p.queued == u64::MAX) {
+        for p in self.core.pending_sends.iter_mut().filter(|p| p.conv == fid && p.queued == u64::MAX) {
             p.queued = serial;
         }
     }
@@ -1655,23 +1655,23 @@ impl PhotonApp {
     /// Mutate + persist this device's local state for a group.
     /// Have we LEFT this molecule (our leave record posted, phase Left)? A left molecule is out of the contact list (Nick 2026-10-01: "You left this molecule" and the row stayed) — its records stay on disk, read-only, exactly as the doctrine keeps every record, but nothing shows and nothing is posted.
     pub(super) fn molecule_is_left(&self, gid: &MoleculeId) -> bool {
-        self.molecule_locals.iter().any(|(g, l)| g == gid && l.phase == MoleculePhase::Left)
+        self.core.molecule_locals.iter().any(|(g, l)| g == gid && l.phase == MoleculePhase::Left)
     }
 
     pub(super) fn set_molecule_local(&mut self, gid: &MoleculeId, f: impl FnOnce(&mut MoleculeLocal)) {
-        let pos = match self.molecule_locals.iter().position(|(id, _)| id == gid) {
+        let pos = match self.core.molecule_locals.iter().position(|(id, _)| id == gid) {
             Some(p) => p,
             None => {
-                self.molecule_locals.push((*gid, MoleculeLocal::default()));
-                self.molecule_locals.len() - 1
+                self.core.molecule_locals.push((*gid, MoleculeLocal::default()));
+                self.core.molecule_locals.len() - 1
             }
         };
-        f(&mut self.molecule_locals[pos].1);
+        f(&mut self.core.molecule_locals[pos].1);
         // The write rides the seal worker (the UI thread makes no vault call): one worker in order, so the last snapshot queued is the one on disk.
-        let Some(storage) = self.storage.clone() else {
+        let Some(storage) = self.core.storage.clone() else {
             return;
         };
-        let (gid, local) = (*gid, self.molecule_locals[pos].1.clone());
+        let (gid, local) = (*gid, self.core.molecule_locals[pos].1.clone());
         let pending = self.durable_pending.clone();
         *self.durable_pending.0.lock().unwrap() += 1;
         super::queue_job(&self.seal_job_tx, move || {
@@ -1687,10 +1687,10 @@ impl PhotonApp {
 
     /// Persist one chains blob by id (group or friendship) on the calling thread — small, rare edges (found, join, wrap install).
     pub(super) fn persist_chains_of(&self, fid: &crate::types::FriendshipId) {
-        let Some(storage) = self.storage.as_ref() else {
+        let Some(storage) = self.core.storage.as_ref() else {
             return;
         };
-        if let Some((_, c)) = self.friendship_chains.iter().find(|(id, _)| id == fid) {
+        if let Some((_, c)) = self.core.friendship_chains.iter().find(|(id, _)| id == fid) {
             if let Err(e) = crate::storage::friendship::save_friendship_chains(c, storage) {
                 crate::logf!("MOLECULE: chains persist failed for {}: {}", hex::encode(&fid.as_bytes()[..4]), e);
             }
@@ -1699,11 +1699,12 @@ impl PhotonApp {
 
     /// A GROUP ACK (docs/molecules.md step 4): resolve the acking device to a standing party (a friend's fold, else a MoleculePeer's), mark it on the per-member ledger — the implied-ACK rule per party rides inside — and flip `delivered` on every row whose target set is now covered. Returns whether a row changed.
     pub(super) fn on_molecule_ack(&mut self, gid: MoleculeId, device: [u8; 32], acked_eagle_time: i64) -> bool {
-        let Some(pos) = self.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
+        let Some(pos) = self.core.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
             return false;
         };
-        let standing = self.molecule_rosters[pos].1.standing();
+        let standing = self.core.molecule_rosters[pos].1.standing();
         let party = self
+            .core
             .contacts
             .iter()
             .find(|c| !c.is_sibling && c.knows_device(&device) && standing.binary_search(&c.handle_hash).is_ok())
@@ -1714,11 +1715,11 @@ impl PhotonApp {
             return false;
         };
         let fid = crate::types::FriendshipId::from_bytes(gid.0);
-        let Some((_, chains)) = self.friendship_chains.iter_mut().find(|(id, _)| *id == fid) else {
+        let Some((_, chains)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) else {
             return false;
         };
         // THE MINTER'S CUTOVER EDGE (docs/molecules.md §10.4): the first ACK of any wrap row proves a member holds the new era — the pending era becomes current here.
-        let is_wrap_row = self.conversations.iter().find(|v| v.id() == fid).and_then(|v| v.messages.iter().find(|m| m.is_outgoing && m.timestamp == acked_eagle_time)).map_or(false, |m| m.control == Some(crate::types::RowControl::Molecule(MoleculeSignal::Wrap)));
+        let is_wrap_row = self.core.conversations.iter().find(|v| v.id() == fid).and_then(|v| v.messages.iter().find(|m| m.is_outgoing && m.timestamp == acked_eagle_time)).map_or(false, |m| m.control == Some(crate::types::RowControl::Molecule(MoleculeSignal::Wrap)));
         let mut cut_over = false;
         if is_wrap_row && chains.pending_era().is_some() {
             if let Some((old_tag, new_tag, retired)) = chains.cut_over_to_pending() {
@@ -1729,8 +1730,8 @@ impl PhotonApp {
         let done = chains.process_ack_by(acked_eagle_time, Some(party), None);
         let progress = chains.pending_progress(acked_eagle_time);
         // The leaver's edge (D9): once ANY member ACKs our leave row, a survivor holds the news — the root dies here.
-        if self.molecule_locals.iter().any(|(g, l)| *g == gid && l.phase == MoleculePhase::Left) {
-            let is_leave_row = self.conversations.iter().find(|v| v.id() == fid).and_then(|v| v.messages.iter().find(|m| m.is_outgoing && m.timestamp == acked_eagle_time)).map_or(false, |m| m.control == Some(crate::types::RowControl::Molecule(MoleculeSignal::Records)));
+        if self.core.molecule_locals.iter().any(|(g, l)| *g == gid && l.phase == MoleculePhase::Left) {
+            let is_leave_row = self.core.conversations.iter().find(|v| v.id() == fid).and_then(|v| v.messages.iter().find(|m| m.is_outgoing && m.timestamp == acked_eagle_time)).map_or(false, |m| m.control == Some(crate::types::RowControl::Molecule(MoleculeSignal::Records)));
             if is_leave_row {
                 crate::logf!("MOLECULE: leave of {} acknowledged by {} — root zeroized", hex::encode(&gid.0[..4]), crate::fp(&party));
                 self.zeroize_molecule_root(gid);
@@ -1745,7 +1746,7 @@ impl PhotonApp {
         // The delivery ring: this member holds the row now, whatever the rest still owe.
         let mut changed = false;
         let mut ringed: Option<crate::types::ChatMessage> = None;
-        if let Some(m) = self.conversations.iter_mut().find(|v| v.id() == fid).and_then(|v| v.messages.iter_mut().find(|m| m.is_outgoing && m.timestamp == acked_eagle_time)) {
+        if let Some(m) = self.core.conversations.iter_mut().find(|v| v.id() == fid).and_then(|v| v.messages.iter_mut().find(|m| m.is_outgoing && m.timestamp == acked_eagle_time)) {
             if crate::types::merge_delivered_to(&mut m.delivered_to, &[party]) {
                 changed = true;
                 ringed = Some(m.clone());
@@ -1762,8 +1763,8 @@ impl PhotonApp {
             }
             return changed;
         }
-        if let Some(cp) = self.conversations.iter().position(|v| v.id() == fid) {
-            for m in self.conversations[cp].messages.iter_mut() {
+        if let Some(cp) = self.core.conversations.iter().position(|v| v.id() == fid) {
+            for m in self.core.conversations[cp].messages.iter_mut() {
                 if m.is_outgoing && !m.delivered && done.contains(&m.timestamp) {
                     m.delivered = true;
                     changed = true;
@@ -1778,18 +1779,18 @@ impl PhotonApp {
 
     /// Run the deferred wire half of every queued group post — chat rows and control rows alike — one tick after they were queued. A post that cannot go yet (no root, nobody reachable, the encrypt gate busy) stays queued; the retransmit sweep and the next edge retry it. Returns whether anything went out.
     pub(super) fn drain_molecule_posts(&mut self) -> bool {
-        if self.pending_molecule_posts.is_empty() {
+        if self.core.pending_molecule_posts.is_empty() {
             return false;
         }
         let serial = self.tick_serial;
         // WHY/PROOF: a PARKED post is queued at u64::MAX, our own sentinel — a plain `+ 1` wraps it to 0, which is below every serial, and the parked post would fire.
-        let (ready, keep): (Vec<MoleculePost>, Vec<MoleculePost>) = std::mem::take(&mut self.pending_molecule_posts).into_iter().partition(|p| p.queued.saturating_add(1) < serial); // u64 tick serials — a PARKED post (u64::MAX) waits for its edge
-        self.pending_molecule_posts = keep;
+        let (ready, keep): (Vec<MoleculePost>, Vec<MoleculePost>) = std::mem::take(&mut self.core.pending_molecule_posts).into_iter().partition(|p| p.queued.saturating_add(1) < serial); // u64 tick serials — a PARKED post (u64::MAX) waits for its edge
+        self.core.pending_molecule_posts = keep;
         if ready.is_empty() {
             return false;
         }
         let Some(our_pid) = self.own_party_id() else {
-            self.pending_molecule_posts.extend(ready);
+            self.core.pending_molecule_posts.extend(ready);
             return false;
         };
         let mut sent_any = false;
@@ -1805,7 +1806,7 @@ impl PhotonApp {
                     let control = crate::types::RowControl::Molecule(post.signal);
                     let mut row = crate::types::ChatMessage::control(control.clone(), true, ts);
                     row.author = Some(our_pid);
-                    if let Some(conv) = self.conversations.iter_mut().find(|v| v.id() == fid) {
+                    if let Some(conv) = self.core.conversations.iter_mut().find(|v| v.id() == fid) {
                         conv.insert_message_sorted(row);
                     }
                     (String::new(), ts, None, Some(control))
@@ -1818,7 +1819,7 @@ impl PhotonApp {
                     self.persist_conversation_async(fid);
                 }
                 // Our own row exists only on this device until a sibling hears of it — the group's token carries it (docs/molecules.md step 6).
-                if let Some(row) = self.conversations.iter().find(|v| v.id() == fid).and_then(|v| v.messages.iter().find(|m| m.is_outgoing && m.timestamp == ts).cloned()) {
+                if let Some(row) = self.core.conversations.iter().find(|v| v.id() == fid).and_then(|v| v.messages.iter().find(|m| m.is_outgoing && m.timestamp == ts).cloned()) {
                     self.push_conversation_rows_to_siblings(crate::types::FriendshipId::from_bytes(gid.0), std::slice::from_ref(&row), None);
                 }
             } else {
@@ -1829,16 +1830,16 @@ impl PhotonApp {
                     held.control = true;
                 }
                 // A group we cannot send in yet (Joining, no root) or any more (Left) PARKS the post until the edge that changes that (`unpark_molecule_posts`): retrying it every tick was a busy loop. A left group whose root is already gone drops it — nothing will ever carry it.
-                let phase = self.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.phase).unwrap_or_default();
-                let keyed = self.friendship_chains.iter().any(|(id, c)| *id == fid && c.lane_capable() && !c.awaiting_root());
+                let phase = self.core.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.phase).unwrap_or_default();
+                let keyed = self.core.friendship_chains.iter().any(|(id, c)| *id == fid && c.lane_capable() && !c.awaiting_root());
                 if phase == MoleculePhase::Left && !keyed {
                     crate::logf!("MOLECULE: dropped a held post in {} — we left and hold no root", hex::encode(&gid.0[..4]));
                     continue;
                 }
                 // A post whose every member waits for a pending era (never a wrap — those are never held) parks for its cutover too.
-                let minting = held.signal != MoleculeSignal::Wrap && self.friendship_chains.iter().any(|(id, c)| *id == fid && c.pending_era().is_some());
+                let minting = held.signal != MoleculeSignal::Wrap && self.core.friendship_chains.iter().any(|(id, c)| *id == fid && c.pending_era().is_some());
                 held.queued = if phase == MoleculePhase::Joining || !keyed || minting { u64::MAX } else { serial };
-                self.pending_molecule_posts.push(held);
+                self.core.pending_molecule_posts.push(held);
             }
         }
         sent_any
@@ -1849,17 +1850,17 @@ impl PhotonApp {
         let (Some(our_pid), Some(seed)) = (self.own_party_id(), self.device_seed()) else {
             return false;
         };
-        let Some(pos) = self.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
+        let Some(pos) = self.core.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
             return false;
         };
         let leave = crate::types::molecule::LeaveRecord { party: our_pid, signed_osc: vsf::eagle_time_oscillations(), signature: [0u8; 64], signer_device: crate::types::molecule::device_pubkey(&seed) };
         let mut leave = leave;
         leave.signature = crate::types::molecule::sign_record(&leave.signing_bytes(), &seed);
-        let alone = self.molecule_rosters[pos].1.standing().iter().all(|p| *p == our_pid);
+        let alone = self.core.molecule_rosters[pos].1.standing().iter().all(|p| *p == our_pid);
         let mut posted = Roster::default();
         posted.merge_leave(leave.clone());
         let blob = crate::storage::molecule::roster_to_vsf_bytes(&gid, &posted).ok();
-        self.molecule_rosters[pos].1.merge_leave(leave);
+        self.core.molecule_rosters[pos].1.merge_leave(leave);
         self.sync_molecule_conversation(&gid);
         self.persist_molecule(&gid);
         self.set_molecule_local(&gid, |l| l.phase = MoleculePhase::Left);
@@ -1883,8 +1884,8 @@ impl PhotonApp {
     /// Drop the group's chains blob (root, lanes, bundles) — the leaver's local zeroize. The conversation stays, read-only.
     pub(super) fn zeroize_molecule_root(&mut self, gid: MoleculeId) {
         let fid = crate::types::FriendshipId::from_bytes(gid.0);
-        self.friendship_chains.retain(|(id, _)| *id != fid);
-        if let Some(storage) = self.storage.as_ref() {
+        self.core.friendship_chains.retain(|(id, _)| *id != fid);
+        if let Some(storage) = self.core.storage.as_ref() {
             if let Err(e) = crate::storage::friendship::delete_friendship_chains(&fid, storage) {
                 crate::logf!("MOLECULE: chains delete failed for {}: {}", hex::encode(&gid.0[..4]), e);
             }
@@ -1905,12 +1906,12 @@ impl PhotonApp {
             return;
         }
         let departed = |d: &[u8; 32]| !fold.contains(d);
-        let gids: Vec<MoleculeId> = self.molecule_rosters.iter().map(|(g, _)| *g).collect();
+        let gids: Vec<MoleculeId> = self.core.molecule_rosters.iter().map(|(g, _)| *g).collect();
         for gid in gids {
-            let Some(pos) = self.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
+            let Some(pos) = self.core.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
                 continue;
             };
-            let roster = &self.molecule_rosters[pos].1;
+            let roster = &self.core.molecule_rosters[pos].1;
             let mut posted = Roster::default();
             // The genesis in place while the records merge (the founder's self-vouch is taken only against it), out again before the post, as a rename does.
             posted.genesis = roster.genesis.clone();
@@ -1940,7 +1941,7 @@ impl PhotonApp {
             }
             {
                 // The founder's self-vouch merges only against the genesis, so the held roster takes the records with its own genesis in place.
-                let roster = &mut self.molecule_rosters[pos].1;
+                let roster = &mut self.core.molecule_rosters[pos].1;
                 for m in posted.members.values() {
                     roster.merge_member(m.clone());
                 }
@@ -1972,15 +1973,15 @@ impl PhotonApp {
         let (Some(our_pid), Some(seed)) = (self.own_party_id(), self.device_seed()) else {
             return false;
         };
-        let Some(pos) = self.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
+        let Some(pos) = self.core.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
             return false;
         };
         let rec = crate::types::molecule::title_record(our_pid, title, &seed);
         let mut posted = Roster::default();
-        posted.genesis = self.molecule_rosters[pos].1.genesis.clone();
+        posted.genesis = self.core.molecule_rosters[pos].1.genesis.clone();
         posted.merge_title(rec.clone());
         posted.genesis = None;
-        if !self.molecule_rosters[pos].1.merge_title(rec) {
+        if !self.core.molecule_rosters[pos].1.merge_title(rec) {
             return false;
         }
         self.persist_molecule(&gid);
@@ -1997,7 +1998,7 @@ impl PhotonApp {
 
     /// Is this group muted on this device?
     pub(super) fn molecule_muted(&self, gid: &MoleculeId) -> bool {
-        self.molecule_locals.iter().find(|(g, _)| g == gid).map_or(false, |(_, l)| l.muted)
+        self.core.molecule_locals.iter().find(|(g, _)| g == gid).map_or(false, |(_, l)| l.muted)
     }
 
     /// After a GROUP cutover (docs/molecules.md §10.4), on either side: the pendings the cutover cleared re-serve on the fresh lane, a fresh KEM bundle publishes for the new era (the next mint wraps to it), and a Catching-up device settles from what it still holds.
@@ -2009,14 +2010,14 @@ impl PhotonApp {
         self.molecule_era_joiners.retain(|(g, _)| *g != gid);
         // Fresh bundle for the new era.
         if let (Some(our_pid), Some(seed)) = (self.own_party_id(), self.device_seed()) {
-            let era = self.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| c.era_index).unwrap_or(0);
+            let era = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| c.era_index).unwrap_or(0);
             let eph = crate::crypto::era::era_keygen(era, 0, crate::crypto::era::KEM_SET_DEFAULT);
             let bundle = crate::types::molecule::bundle_record(our_pid, era, &eph, &seed);
-            if let Some((_, c)) = self.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
+            if let Some((_, c)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
                 c.push_molecule_kem(eph.export_decaps(era));
             }
-            if let Some(pos) = self.molecule_rosters.iter().position(|(g, _)| *g == gid) {
-                self.molecule_rosters[pos].1.merge_bundle(bundle.clone());
+            if let Some(pos) = self.core.molecule_rosters.iter().position(|(g, _)| *g == gid) {
+                self.core.molecule_rosters[pos].1.merge_bundle(bundle.clone());
                 self.persist_molecule(&gid);
             }
             let mut posted = Roster::default();
@@ -2046,20 +2047,20 @@ impl PhotonApp {
         // …and an invitee may have come to stand in it, which ends that invite on this device (each of our devices ends it on its own roster edge).
         self.clear_stood_invites(gid);
         self.replicate_dirty = true;
-        let Some(storage) = self.storage.as_ref() else {
+        let Some(storage) = self.core.storage.as_ref() else {
             return;
         };
         if let Err(e) = crate::storage::molecule::index_molecule(gid, storage) {
             crate::logf!("MOLECULE: index write failed for {}: {}", hex::encode(&gid.0[..4]), e);
         }
-        if let Some((_, roster)) = self.molecule_rosters.iter().find(|(id, _)| id == gid) {
+        if let Some((_, roster)) = self.core.molecule_rosters.iter().find(|(id, _)| id == gid) {
             if let Err(e) = crate::storage::molecule::save_roster(gid, roster, storage) {
                 crate::logf!("MOLECULE: roster write failed for {}: {}", hex::encode(&gid.0[..4]), e);
             }
             // The roster rides the chains blob to our siblings (step 6): stamp it, and the replication pass pushes on its mutated_osc.
             if let Ok(bytes) = crate::storage::molecule::roster_to_vsf_bytes(gid, roster) {
                 let fid = crate::types::FriendshipId::from_bytes(gid.0);
-                if let Some((_, c)) = self.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
+                if let Some((_, c)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
                     c.set_molecule_roster(bytes);
                 }
             }
@@ -2071,36 +2072,36 @@ impl PhotonApp {
         let fid = crate::types::FriendshipId::from_bytes(gid.0);
         // OUR LEAVE, made on a sibling: the roster carries our leave record and we no longer stand, so this device leaves too (Nick 2026-10-24: a leave stayed on the device it was made on).
         let us = self.own_party_id();
-        let we_left = us.is_some_and(|us| self.molecule_rosters.iter().any(|(g, r)| *g == gid && r.leaves.contains_key(&us) && !r.is_standing(&us)));
+        let we_left = us.is_some_and(|us| self.core.molecule_rosters.iter().any(|(g, r)| *g == gid && r.leaves.contains_key(&us) && !r.is_standing(&us)));
         if we_left {
             if !self.molecule_is_left(&gid) {
                 self.set_molecule_local(&gid, |l| l.phase = MoleculePhase::Left);
                 self.zeroize_molecule_root(gid);
                 self.clear_group_invites(gid);
-                self.pending_molecule_posts.retain(|p| p.gid != gid);
+                self.core.pending_molecule_posts.retain(|p| p.gid != gid);
                 self.reseed_molecule_pubkeys();
                 self.mark_dirty();
                 crate::logf!("MOLECULE: our fleet left {} on another device — left here too", hex::encode(&gid.0[..4]));
             }
             return;
         }
-        let keyed = self.friendship_chains.iter().any(|(id, c)| *id == fid && !c.awaiting_root());
+        let keyed = self.core.friendship_chains.iter().any(|(id, c)| *id == fid && !c.awaiting_root());
         if keyed {
             self.unpark_molecule_posts(gid);
         }
-        let phase = self.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.phase);
+        let phase = self.core.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.phase);
         match phase {
             None | Some(MoleculePhase::Joining) if keyed => self.set_molecule_local(&gid, |l| l.phase = MoleculePhase::Standing),
             None => self.set_molecule_local(&gid, |l| l.phase = MoleculePhase::Joining),
             _ => {}
         }
-        if !self.conversations.iter().any(|v| v.id() == fid) {
-            let standing = self.molecule_rosters.iter().find(|(g, _)| *g == gid).map(|(_, r)| r.standing()).unwrap_or_default();
-            self.conversations.push(crate::types::Conversation::new_molecule(gid, standing));
+        if !self.core.conversations.iter().any(|v| v.id() == fid) {
+            let standing = self.core.molecule_rosters.iter().find(|(g, _)| *g == gid).map(|(_, r)| r.standing()).unwrap_or_default();
+            self.core.conversations.push(crate::types::Conversation::new_molecule(gid, standing));
         }
-        if let Some(o) = self.bond_offers.iter_mut().find(|o| o.molecule_id == gid && !o.accepted) {
+        if let Some(o) = self.core.bond_offers.iter_mut().find(|o| o.molecule_id == gid && !o.accepted) {
             o.accepted = true;
-            if let Some(storage) = self.storage.as_ref() {
+            if let Some(storage) = self.core.storage.as_ref() {
                 crate::log_err!(crate::storage::molecule::save_bond_offer(o, storage), "save an accepted bond offer");
             }
             self.mark_dirty();
@@ -2122,7 +2123,7 @@ impl PhotonApp {
         if bid != gid {
             return false;
         }
-        let pos = match self.molecule_rosters.iter().position(|(id, _)| *id == gid) {
+        let pos = match self.core.molecule_rosters.iter().position(|(id, _)| *id == gid) {
             Some(p) => p,
             None => {
                 let Some(_) = Self::verify_snapshot_birth(&gid, &snapshot) else {
@@ -2130,12 +2131,12 @@ impl PhotonApp {
                     return false;
                 };
                 crate::logf!("MOLECULE: booted \"{}\" ({}) from a sibling's replication", snapshot.title(), hex::encode(&gid.0[..4]));
-                self.molecule_rosters.push((gid, Roster { genesis: snapshot.genesis.clone(), ..Default::default() }));
+                self.core.molecule_rosters.push((gid, Roster { genesis: snapshot.genesis.clone(), ..Default::default() }));
                 let fid = crate::types::FriendshipId::from_bytes(gid.0);
-                if !self.conversations.iter().any(|v| v.id() == fid) {
-                    self.conversations.push(crate::types::Conversation::new_molecule(gid, std::iter::empty()));
+                if !self.core.conversations.iter().any(|v| v.id() == fid) {
+                    self.core.conversations.push(crate::types::Conversation::new_molecule(gid, std::iter::empty()));
                 }
-                self.molecule_rosters.len() - 1
+                self.core.molecule_rosters.len() - 1
             }
         };
         let mut changed = self.merge_snapshot_into(pos, snapshot, true);
@@ -2143,7 +2144,7 @@ impl PhotonApp {
         self.fleet_holds_molecule(gid);
         if changed {
             self.persist_molecule(&gid);
-        } else if let Some(storage) = self.storage.as_ref() {
+        } else if let Some(storage) = self.core.storage.as_ref() {
             crate::log_err!(crate::storage::molecule::index_molecule(&gid, storage), "index a molecule in the vault");
         }
         changed

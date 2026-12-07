@@ -1836,11 +1836,7 @@ pub struct PhotonApp {
     stalled_refetch_streak: u32,
     /// The last stalled-address pulse asked the peers for their phonebooks; the next one, if no gossiped record has cleared this, asks fgtw.org instead (peers first, the seed only when they do not answer).
     stalled_gossip_asked: bool,
-    /// HandleQuery client — owns the UDP socket, device keypair, and FGTW peer store. Submission calls `handle_query.query(handle)`; `tick()` polls `try_recv()` for results. `None` until init.
-    handle_query: Option<HandleQuery>,
-    /// Per-contact presence + CLUTCH ceremony driver. Shares HandleQuery's UDP socket; pings contacts, receives pongs (→ `is_online`), and runs the slot-based CLUTCH offer/KEM/complete exchange. `None` until init. Ported from the retired `app.rs` — the fluor migration left this whole subsystem behind, so contacts showed offline and CLUTCH never started.
-    status_checker: Option<crate::network::status::StatusChecker>,
-    /// Pubkeys the status checker will answer pings from — kept in lockstep with `self.contacts` (seeded on resume-load, appended on add). Shared `Arc<Mutex<..>>` with the checker thread.
+    /// Pubkeys the status checker will answer pings from — kept in lockstep with `self.core.contacts` (seeded on resume-load, appended on add). Shared `Arc<Mutex<..>>` with the checker thread.
     contact_pubkeys: crate::network::status::ContactPubkeys,
     /// Last-received-message markers per conversation, for retransmit. Inert in v1 (messaging not yet ported) — an empty shared vec the checker reads and never finds anything in.
     sync_records: crate::network::status::SyncRecordsProvider,
@@ -1960,18 +1956,6 @@ pub struct PhotonApp {
     blind_flip: crate::linear_map::LinearMap<([u8; 32], [u8; 32]), ([u8; 32], u32)>,
     /// History-serve rate limiting, keyed by conversation_token: (last-served eagle-time, recent request ids). Dedups replayed hist_req frames (the redundant alt-path copy arrives ~always) and caps the serve cadence per conversation.
     history_serve: crate::linear_map::LinearMap<[u8; 32], (i64, std::collections::VecDeque<[u8; 32]>)>,
-    /// Completed friendship chains, keyed by friendship id — populated when a CLUTCH ceremony completes (the per-conversation rolling key material lives here). Persisted via `save_friendship_chains`; loaded on attest/resume. GROUP chains (docs/molecules.md) live here too under FriendshipId(molecule_id) — the token scan and era routing treat them identically; only trust and attribution branch.
-    friendship_chains: Vec<(
-        crate::types::friendship::FriendshipId,
-        crate::types::friendship::FriendshipChains,
-    )>,
-    /// Group rosters, keyed by group id (docs/molecules.md §4): the membership truth every group-frame gate and standing set reads. Persisted via `save_roster`; loaded on attest/resume thru the group index.
-    /// RULE 0: indexed by `gi` the way `contacts` is by `ci` — every `.get(gi)` is the same deferred-index guard, proven once on `contacts` above (and carries the same stale-index limit).
-    molecule_rosters: Vec<(crate::types::molecule::MoleculeId, crate::types::molecule::Roster)>,
-    /// This DEVICE's local state per group (D12: mute, phase) — beside the roster, never inside it. Persisted at vault_key("molecule-local", gid).
-    molecule_locals: Vec<(crate::types::molecule::MoleculeId, crate::storage::molecule::MoleculeLocal)>,
-    /// Parked offers (§10.1 Offered): a friend's snapshot awaiting our Join. Persisted; no secret rides here.
-    bond_offers: Vec<crate::storage::molecule::BondOffer>,
     /// The molecule panel's Bonds rows as last drawn (render builds them, the tap handler reads them — one list, so the drawn rows and the tap map never disagree).
     bond_rows: Vec<BondRow>,
     /// Bonds edits not sent yet, (group, party): an invite to send, or an open invite to withdraw. They go out when the Bonds page is left (Nick 2026-10-24), so selecting and unselecting is free until then.
@@ -1984,8 +1968,6 @@ pub struct PhotonApp {
     bonds_checked: (usize, usize),
     /// Conversation eras we delivered over a bond and await the ACK of: (bond chains id, the Deliver row's eagle time, the conversation) — a delivery still on its way; its ACK is transport only, never the cutover edge (2026-11-13).
     deliveries_in_flight: Vec<(crate::types::FriendshipId, i64, crate::types::FriendshipId)>,
-    /// Eras we offered as our PENDING and await an answer for: the peer's accept (or its first frame on the era) is the minter's cutover edge, its refusal drops the pending (bonds.rs `on_era_answer`). RAM only: a restart forgets the offer and the next mint or heal offers afresh.
-    era_offers: Vec<bonds::EraOffer>,
     /// Friends seen answering an era delivery this session (handle proofs): a friend not on it is taken to run a build from before era answers, whose plain bond ACK still cuts us over (bonds.rs `on_bond_ack`, OLD-PEER ERA CUTOVER).
     era_answerers: Vec<[u8; 32]>,
     /// The highest era index ever seen for each conversation (adverts, deliveries, answers): a newly minted era goes past every one of them (bonds.rs `era_index_floor`). RAM only, refilled by the next advert.
@@ -2002,8 +1984,6 @@ pub struct PhotonApp {
     era_heals: crate::linear_map::LinearSet<(crate::types::FriendshipId, u32, u32)>,
     /// People whose Message tap came before our bond with them completed — their two-member conversation is founded on the completion edge (docs/conversations.md D8).
     found_when_bonded: crate::linear_map::LinearSet<[u8; 32]>,
-    /// Group-side rows waiting for the fan-out send (step 4 drains them onto our lane inside the group).
-    pending_molecule_posts: Vec<molecules::MoleculePost>,
     /// Last `[` Press timestamp; `None` until first press. Combined with `chord_lb_release` decides whether `[` is currently held — see `brackets_held`.
     chord_lb_press: Option<Instant>,
     /// Last `[` Release timestamp. `None` until first release.
@@ -2022,14 +2002,8 @@ pub struct PhotonApp {
     last_chord_held: bool,
     /// True when anything OTHER than self-damage-tracking widget state changed since the last render — screen content is immediate-mode (contact rows, bubbles, banners, toasts all re-rasterize as a function of app state), so any state change that could move content claims the full viewport in `damage_rect`. What stays narrow: pure widget frames (blinkey flips, drag-select growth) where the widgets' own `damage_rect`s are the whole story. Set by every event except `CursorMoved` (hover lives in the host overlay pass; drag-select is textbox-tracked), by every content-flavoured `needs_redraw` in `tick`, and cleared at the end of `render`. Starts true so the first frame paints everything.
     scene_dirty: bool,
-    /// The device's session identity (register-shaped roots), set on `QueryResult::Success`. `None` while the user is still on Launch. Replaces the handle string — Photon never holds the plaintext handle past first attest; an optional "show my handle" label would re-prompt rather than store it.
-    session: Option<tohu::SessionIdentity>,
-    /// What the messenger holds of the person (crypto::photon_keys, ferros docs/PHOTON.md step 4): handed in by ferros's std/photon before the first frame; None on the desktop and Android until this device speaks the alias, and every accessor below then reads the session.
-    photon_keys: Option<crate::crypto::photon_keys::PhotonKeys>,
     /// The person's people as the identity service handed them (ferros, FACETS.md "People"): each a contact by handle proof, pinned identity key, genesis and the name the person gave them. Empty elsewhere.
     people: Vec<fgtw::people::Person>,
-    /// The private identity secret S — RAM-ONLY, never persisted (crypto::blind::PrivateS). Reconstituted from a friend's OTP-blinded deposit (blind_get→blind_srv) or generated fresh at first weave-seal AFTER every reachable woven friend answers found=0 (probe-before-generate: a []n-reset device must RECOVER its S, never mint a second one). Zeroized on []u/de-attest and on drop.
-    private_s: crate::crypto::blind::PrivateS,
     /// True when the dual-ring vault flagged a damaged ring on open this session. Drives the persistent amber banner on the Ready screen. Sticky for the session.
     vault_degraded: bool,
     /// The amber banner was raised by the writer latch (not by a heal-at-open or a dead open) — only that kind may clear itself when a later persist succeeds.
@@ -2186,14 +2160,6 @@ pub struct PhotonApp {
     identity_pid_cache: std::cell::Cell<Option<([u8; 32], [u8; 32])>>,
     /// Last peer-store harvest for stalled contacts (once a second while any contact lacks an address, not per vsync).
     last_peer_harvest: Option<std::time::Instant>,
-    /// Encrypted local storage — initialized after attestation success with the device secret + handle. Held behind an `Arc` so it can be handed to the avatar background-download/sync threads (a plain `&FlatStorage` borrow can't cross `thread::spawn`); the inner `Mutex<Vault>` makes `Arc<FlatStorage>` `Send + Sync`.
-    storage: Option<std::sync::Arc<crate::storage::FlatStorage>>,
-    /// Contact list. Populated from `AttestationData.contacts` on attestation success and grown by `submit_add_friend` → `HandleQuery::search` results. Persisted to FlatStorage on add.
-    /// RULE 0 — WHY every lookup in this crate is `self.contacts.get(ci)`, stated once here instead of at each of ~80 sites: a contact INDEX is captured at one edge and used at a later one (a queued job, a deferred send, a hit id, a worker's reply), and a removal in between shrinks this vec.
-    /// PROOF: `.get` answers None past the end where `[ci]` would panic. The limit it cannot cover: after a removal a stale `ci` can name a DIFFERENT contact — stable contact ids instead of indices are the real fix (docs/rule0-audit-2026-09-25.md).
-    contacts: Vec<crate::types::Contact>,
-    /// Conversations, keyed by their participant-set id. A contact row and its DM conversation are 1:1 today, so entries materialize lazily the first time something touches a conversation; nothing assumes the count matches `contacts`, which is what leaves room for zero-contact (notes-to-self) and many-contact (group) sets without changing shape.
-    conversations: Vec<crate::types::Conversation>,
     /// `true` while an add-friend FGTW search is in flight (between `submit_add_friend` firing `hq.search` and `on_search_result` landing). Drives the rotating-hourglass-over-the-plus-button cue.
     add_in_flight: bool,
     /// Hourglass rotation in degrees, advanced with a stochastic wobble each tick while `add_in_flight`.
@@ -2202,13 +2168,9 @@ pub struct PhotonApp {
     hourglass_rng: u64,
     /// Last add-friend result as (text, α+darkness colour), shown below the search box until the next search starts. `None` = nothing to show. "added {h}" green, "not found" / "error: …" red.
     search_status: Option<(String, u32)>,
-    /// Device keypair injected externally (Android: from `NetworkContext` via `set_device_keypair` before `init`). When `Some`, `init` uses it directly; when `None`, `init` derives a fresh keypair from `get_machine_fingerprint` (desktop path). Android MUST set this before `init` runs — leaving it `None` on Android would silently downgrade to a zeroed placeholder keypair, which would be a critical key-derivation failure.
-    device_keypair: Option<crate::network::fgtw::Keypair>,
     /// The one-shot latch for `root_conversion_tick`: a device moving onto its new root (Android onto Widevine, Linux and Windows onto the papers, docs/lifecycle.md).
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
     root_conversion_started: bool,
-    /// This device's full signing bundle — Ed25519 plus the Falcon and SPHINCS+ keys derived from the same machine fingerprint — when that fingerprint was available to Rust at init. `None` on Android, where the fingerprint lives Java-side and only the Ed25519 keypair is injected; such a device signs single-egg and cannot lift the fleet floor until the fingerprint reaches the native side.
-    signing_bundle: Option<crate::network::fgtw::fleet::SigningBundle>,
     /// One-shot Android soft-keyboard request. `change_focus` sets `Some(true)` when focus enters a textbox and `Some(false)` when it leaves; `wants_keyboard` returns and clears the value. The Activity reads the JNI signal after each touch and calls `InputMethodManager.show/hide` accordingly. Stays `None` on idle frames so the Activity doesn't churn the IME.
     pending_keyboard_request: Option<bool>,
     /// One-shot: set true when the compose box is cleared on send, so the Android host restarts IME input and a predictive keyboard doesn't re-materialise the just-sent text. Drained by `wants_input_reset`.
@@ -2341,8 +2303,6 @@ pub struct PhotonApp {
     add_join_rx: Option<std::sync::mpsc::Receiver<JoinUpdate>>,
     /// Fleet key received during a JOIN, held until attest sets the vault up so it can be persisted (the new device has no storage during the join thread).
     pending_fleet_key: Option<[u8; 32]>,
-    /// The fleet epoch spine (docs/braid.md §14.4): (k, epoch_k), vault-cached; advances only on checkpoint edges.
-    fleet_epoch: Option<(u64, [u8; 32])>,
     /// The immediately-prior epoch, held one checkpoint crossing so in-flight k−1 frames still open.
     fleet_epoch_prev: Option<(u64, [u8; 32])>,
     /// A rotation (or other epoch-worthy edge) happened — the next sweep mints a checkpoint.
@@ -2509,8 +2469,6 @@ pub struct PhotonApp {
     zoom_saved_ru: f32,
     /// Monotonic tick counter — the frame-gap fence for `pending_sends` (see `drain_pending_sends`).
     tick_serial: u64,
-    /// Outgoing rows whose WIRE half is deferred, in ANY conversation (docs/conversations.md Phase 2). The pending-grey bubble is inserted synchronously in `send_chain_message`; chain_transmit (weave selection, braid advance, chains persist, PT dispatch) runs from this queue AFTER the frame presents — running it inline meant the bubble, tho inserted first, couldn't render until the whole wire half finished (the "message goes into the void" report).
-    pending_sends: Vec<PendingSend>,
     /// Unique identities the seed knows (including us), off the latest signed announce ack. The Ready-screen count reads this as a floor: the peer STORE only fills by gossip now, so on a fresh session it holds nothing but our own record and would show "0 peers" to a user who can see nine friends in the contact list.
     seed_identity_count: u32,
     /// In-flight phonebook resolution: `(handle_proof, device_pubkey, public, every other address, record time)` for devices we could not otherwise address. The handle_proof binds each record to the identity it was resolved FOR, so a friend can adopt a registry-vouched device it has never met. Drained in `tick` into `device_endpoints`, which is what candidate gathering reads. `Some` = a resolve is running, which debounces re-spawns so a stalled seed can't stack requests.
@@ -2525,8 +2483,6 @@ pub struct PhotonApp {
             )>,
         >,
     >,
-    /// The linked-settings cache (per-device maps + link-to-global; docs/global-vault.md). Lazily loaded from the vault once storage + device key exist; merged from every fstate pull; every local set persists + pushes.
-    fleet_settings: Option<crate::storage::fleet_settings::FleetSettings>,
     /// RAM copy of the vault's fleet key, shared with every key-writer thread. `fleet_key_cached` used to read the vault on EVERY call — and it runs once per inbound history page on the UI thread, where each read stalls behind the async writers' kete commits during a backfill storm (88-559ms status passes = the laggy window drag, field 2026-08-13). Writers refresh this beside each key write; the UI never touches the vault for a key it already holds.
     fleet_key_ram: std::sync::Arc<std::sync::Mutex<Option<[u8; 32]>>>,
     /// Set on each attest/resume: "do one roster pull as soon as the fleet key is available." The key is written by an ASYNC fan-out sync, so an immediate pull races it and loses — this flag makes tick fire the pull the moment `fleet_key_cached()` goes Some, which is the wake-up catch-up that brings a friend added on a sibling device onto this one.
@@ -3160,8 +3116,6 @@ pub struct PhotonApp {
     self_settled: Vec<(fgtw::profile::Field, Vec<u8>, i64)>,
     /// Our own name or pin changed past what SELF holds and no settle has carried it yet (settings.rs publish_profile_records).
     self_owed: bool,
-    /// Each alias sibling's pair secret (fanout_pairs), read by a worker: what frames to it seal under (alias::alias_seal_key).
-    alias_pairs: Vec<([u8; 32], [u8; 32])>,
     alias_pairs_rx: Option<std::sync::mpsc::Receiver<Vec<([u8; 32], [u8; 32])>>>,
     /// Alias siblings owed every friendship's chains whole on the next replication pass (alias::owe_alias_chains).
     alias_chains_owed: Vec<[u8; 32]>,
@@ -3293,7 +3247,6 @@ impl PhotonApp {
             peer_persist_tx: None,
             our_lan_ips: crate::linear_map::LinearMap::new(),
             tick_serial: 0,
-            pending_sends: Vec::new(),
             seed_identity_count: 0,
             pb_resolve_rx: None,
             bg_scroll: 0,
@@ -3324,8 +3277,6 @@ impl PhotonApp {
             last_stalled_refetch: None,
             stalled_refetch_streak: 0,
             stalled_gossip_asked: false,
-            handle_query: None,
-            status_checker: None,
             contact_pubkeys: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             sync_records: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             pong_seal_keys: std::sync::Arc::new(std::sync::Mutex::new(
@@ -3453,17 +3404,12 @@ impl PhotonApp {
             keygen_fleet_gate_holding: false,
             blind_flip: crate::linear_map::LinearMap::new(),
             history_serve: crate::linear_map::LinearMap::new(),
-            friendship_chains: Vec::new(),
-            molecule_rosters: Vec::new(),
-            molecule_locals: Vec::new(),
-            bond_offers: Vec::new(),
             bond_rows: Vec::new(),
             bonds_staged: Vec::new(),
             molecule_peers: Vec::new(),
             molecule_parked: Vec::new(),
             bonds_checked: (0, 0),
             deliveries_in_flight: Vec::new(),
-            era_offers: Vec::new(),
             era_answerers: Vec::new(),
             era_index_seen: crate::linear_map::LinearMap::new(),
             era_unknown_frames: crate::linear_map::LinearSet::new(),
@@ -3472,7 +3418,6 @@ impl PhotonApp {
             molecule_mint_after_cutover: crate::linear_map::LinearSet::new(),
             era_heals: crate::linear_map::LinearSet::new(),
             found_when_bonded: crate::linear_map::LinearSet::new(),
-            pending_molecule_posts: Vec::new(),
             chord_lb_press: None,
             chord_lb_release: None,
             chord_rb_press: None,
@@ -3482,10 +3427,7 @@ impl PhotonApp {
             front8: Vec::new(),
             last_chord_held: false,
             scene_dirty: true,
-            session: None,
-            photon_keys: None,
             people: Vec::new(),
-            private_s: crate::crypto::blind::PrivateS::None,
             vault_degraded: false,
             vault_degraded_latched: false,
             vault_data_lost: false,
@@ -3580,14 +3522,10 @@ impl PhotonApp {
             express_seen: Vec::new(),
             identity_pid_cache: std::cell::Cell::new(None),
             last_peer_harvest: None,
-            storage: None,
-            contacts: Vec::new(),
-            conversations: Vec::new(),
             add_in_flight: false,
             hourglass_angle: 0.0,
             hourglass_rng: 0x9E37_79B9_7F4A_7C15,
             search_status: None,
-            device_keypair: None,
             #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
             root_conversion_started: false,
             pending_keyboard_request: None,
@@ -3650,7 +3588,6 @@ impl PhotonApp {
             add_join_words: None,
             add_join_rx: None,
             pending_fleet_key: None,
-            fleet_epoch: None,
             fleet_epoch_prev: None,
             fleet_focus_claim: None,
             fleet_attention: None,
@@ -3711,7 +3648,6 @@ impl PhotonApp {
             roster_pull_rx: None,
             roster_push_rx: None,
             roster_push_queued: false,
-            fleet_settings: None,
             fleet_key_ram,
             needs_initial_roster_pull: false,
             needs_avatar_sync: false,
@@ -4031,7 +3967,6 @@ impl PhotonApp {
             alias_rx: None,
             self_settled: Vec::new(),
             self_owed: false,
-            alias_pairs: Vec::new(),
             alias_pairs_rx: None,
             alias_chains_owed: Vec::new(),
             alias_list: None,
@@ -4063,7 +3998,6 @@ impl PhotonApp {
             attach_declined: Vec::new(),
             dialed_wave_ids: Default::default(),
             fleet_wave_elsewhere: None,
-            signing_bundle: None,
             about_version_spelled: false,
             about_riddle_revealed: false,
             base_opened_osc: None,
@@ -4073,12 +4007,12 @@ impl PhotonApp {
 
     /// Inject the device keypair before `init` runs. Used by the Android JNI shim to pass thru the keypair that `PhotonConnectionService` derives from the OS-provided device fingerprint — that fingerprint lives in Java (`Build.FINGERPRINT` / `Settings.Secure.ANDROID_ID`) and reaches the native side via `NetworkContext`. On desktop this stays unset; `init` falls back to `get_machine_fingerprint` (which reads `/etc/machine-id` etc.) and derives the keypair internally.
     pub fn set_device_keypair(&mut self, keypair: crate::network::fgtw::Keypair) {
-        self.device_keypair = Some(keypair);
+        self.core.device_keypair = Some(keypair);
     }
 
     /// Inject the signing bundle beside the keypair, before `init` — Android's `NetworkContext` derives both from the one device oracle. On desktop `init` derives the bundle itself from the fingerprint.
     pub fn set_signing_bundle(&mut self, bundle: crate::network::fgtw::fleet::SigningBundle) {
-        self.signing_bundle = Some(bundle);
+        self.core.signing_bundle = Some(bundle);
     }
 
     /// Hand in the person as the messenger knows them (ferros's std/photon, PHOTON.md step 4): the alias, the handle proof, the pinned identity key and the binding. Before `init`, or later, when the identity service answers.
@@ -4089,9 +4023,9 @@ impl PhotonApp {
         match fgtw::binding::Binding::from_vsf_bytes(&keys.binding) {
             Ok(b) if b.alias_key() == alias && b.handle_proof == keys.handle_proof => {
                 let was_signed_in = self.signed_in();
-                self.photon_keys = Some(keys);
+                self.core.photon_keys = Some(keys);
                 // Handed in after init (core_init made the HandleQuery) to a Photon not signed in yet, whatever screen is up (the person may be in Settings): the vault opens now, and the resume lands on the contacts. Before init, init opens it.
-                if !was_signed_in && self.handle_query.is_some() && self.storage.is_none() && self.resume_vault_rx.is_none() {
+                if !was_signed_in && self.core.handle_query.is_some() && self.core.storage.is_none() && self.resume_vault_rx.is_none() {
                     self.open_with_photon_keys();
                 }
             }
@@ -4146,7 +4080,7 @@ impl PhotonApp {
         }
         match self.state {
             AppState::Ready => self.noise_pin - self.contacts_scroll,
-            AppState::Conversation => self.noise_pin + self.active_conversation.and_then(|id| self.conversations.iter().find(|v| v.id() == id)).map_or(0, |v| v.scroll_offset.round() as isize),
+            AppState::Conversation => self.noise_pin + self.active_conversation.and_then(|id| self.core.conversations.iter().find(|v| v.id() == id)).map_or(0, |v| v.scroll_offset.round() as isize),
             AppState::Settings(_) | AppState::ConversationPanel(_) => self.noise_pin - self.settings_content_scroll.round() as isize,
             _ => 0,
         }
@@ -4213,10 +4147,10 @@ impl PhotonApp {
             r.push(fk);
         }
         if let (Some(ours), Some(storage)) = (
-            self.device_keypair.as_ref().map(|k| *k.public.as_bytes()),
-            self.storage.as_ref(),
+            self.core.device_keypair.as_ref().map(|k| *k.public.as_bytes()),
+            self.core.storage.as_ref(),
         ) {
-            for c in self.contacts.iter().filter(|c| !c.is_sibling) {
+            for c in self.core.contacts.iter().filter(|c| !c.is_sibling) {
                 let Some(their_dev) = c.device_key() else {
                     continue;
                 };
@@ -4230,8 +4164,8 @@ impl PhotonApp {
 
     /// Our own devices, the signers we trust for our own scoped avatar: this device plus the sibling set (which the sibling reconcile keeps equal to our fleet minus this device), refused devices excluded.
     pub(super) fn own_fleet_devices(&self) -> Vec<[u8; 32]> {
-        let mut d: Vec<[u8; 32]> = self.device_keypair.as_ref().map(|k| *k.public.as_bytes()).into_iter().collect();
-        d.extend(self.contacts.iter().filter(|c| c.is_sibling).flat_map(|c| c.answerable_pubkeys()));
+        let mut d: Vec<[u8; 32]> = self.core.device_keypair.as_ref().map(|k| *k.public.as_bytes()).into_iter().collect();
+        d.extend(self.core.contacts.iter().filter(|c| c.is_sibling).flat_map(|c| c.answerable_pubkeys()));
         d.sort_unstable();
         d.dedup();
         d
@@ -4244,7 +4178,7 @@ impl PhotonApp {
             self.set_molecule_avatar(gid, image_bytes);
             return;
         }
-        let identity_seed = match &self.session {
+        let identity_seed = match &self.core.session {
             Some(s) => s.identity_seed,
             None => {
                 crate::log("avatar picker: ignored — not attested yet");
@@ -4252,7 +4186,7 @@ impl PhotonApp {
             }
         };
         crate::logf!("avatar picker: processing {} bytes", image_bytes.len());
-        let storage = match self.storage.clone() {
+        let storage = match self.core.storage.clone() {
             Some(s) => s,
             None => {
                 crate::log("avatar picker: ignored — storage not initialized yet");
@@ -4264,6 +4198,7 @@ impl PhotonApp {
         let proof = self.our_handle_proof();
         // ROTATE the pin on every set: a fresh random key ‖ lookup per avatar change. Two birds — friends detect the change (the pin rides every pong, a new pin = refetch, closing the stale-avatar-until-next-session gap), and any cross-identity pin pollution heals on the next set (the old slot is deleted after the new upload lands).
         let old_pin = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("profile.avatar_pin"))
@@ -4287,12 +4222,13 @@ impl PhotonApp {
             "profile.avatar_ts",
             vsf::VsfType::e(vsf::types::EtType::e6(vsf::eagle_time_oscillations())),
         );
-        let kp = self.device_keypair.clone();
+        let kp = self.core.device_keypair.clone();
         let scoped_readers = self.scoped_avatar_readers();
         let (px_tx, px_rx) = std::sync::mpsc::channel();
         self.avatar_set_rx = Some(px_rx);
         // The fresh wall blob carries the preferred name beside the new pixels (same pin).
         let our_name = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("profile.name"))
@@ -4843,7 +4779,7 @@ impl PhotonApp {
         } else if matches!(self.state, AppState::Conversation) && self.viewer.is_none() && self.reader.is_none() {
             let callable = self
                 .active_contact()
-                .and_then(|ci| self.contacts.get(ci))
+                .and_then(|ci| self.core.contacts.get(ci))
                 .map_or(false, |c| {
                     !c.is_sibling && c.is_online && (c.chain_woven || c.friendship_id.is_some())
                 })
@@ -5341,7 +5277,7 @@ fn conversation_page_rows(page: crate::ui::state::ConversationPage, bond_rows: u
 /// Snapshot of one fleet sibling's presence for §4.2 parking decisions: (device pubkey, is_online, presence_probed).
 type SiblingPresence = ([u8; 32], bool, bool);
 
-/// Collect every sibling's presence snapshot — taken BEFORE a mutable walk over `self.contacts` so [`ceremony_parked_by`] can be consulted mid-loop without a second borrow.
+/// Collect every sibling's presence snapshot — taken BEFORE a mutable walk over `self.core.contacts` so [`ceremony_parked_by`] can be consulted mid-loop without a second borrow.
 fn sibling_presence_snapshot(contacts: &[crate::types::Contact]) -> Vec<SiblingPresence> {
     contacts
         .iter()
@@ -5354,8 +5290,8 @@ impl PhotonApp {
     /// OUR identity handle proof, session-first: a sticky-broadcast resume can reach Ready with HandleQuery's worker-populated `last_handle_proof` still unset, and every fleet-plane gate that read only the cache sat silently dead for the whole session — no fstate pull, no roster push, no fleet-key sync, so §4.2 ownership never converged between siblings (a resumed phone, 36 minutes, 2026-08-04). Signed in ⇒ session ⇒ handle_proof; the cache covers the pre-session attest window.
     /// With PhotonKeys handed in (ferros) the proof is theirs: there is no session.
     fn our_handle_proof(&self) -> Option<[u8; 32]> {
-        self.photon_keys.as_ref().map(|k| k.handle_proof).or_else(|| self.session.as_ref().map(|s| s.handle_proof)).or_else(|| {
-            self.handle_query
+        self.core.photon_keys.as_ref().map(|k| k.handle_proof).or_else(|| self.core.session.as_ref().map(|s| s.handle_proof)).or_else(|| {
+            self.core.handle_query
                 .as_ref()
                 .and_then(|hq| hq.get_handle_proof())
         })
@@ -5363,18 +5299,18 @@ impl PhotonApp {
 
     /// The root the messenger's own records derive from (PHOTON.md groups 2, 3, 4 and 6): PhotonKeys' when handed in, else the session's identity seed, the same bytes the desktop and Android have always used.
     pub(super) fn messenger_root(&self) -> Option<[u8; 32]> {
-        match &self.photon_keys {
+        match &self.core.photon_keys {
             Some(k) => Some(k.messenger_root()),
-            None => self.session.as_ref().map(|s| s.identity_seed),
+            None => self.core.session.as_ref().map(|s| s.identity_seed),
         }
     }
 
     /// OUR party id as a friend pins it (PHOTON.md group 0, M2: the pinned identity key stays the identifier): PhotonKeys' identity key when handed in, else Ed25519 of the session's seed, which is the same key, cached since the derivation is a scalar multiply.
     pub(super) fn own_party_id(&self) -> Option<[u8; 32]> {
-        if let Some(k) = &self.photon_keys {
+        if let Some(k) = &self.core.photon_keys {
             return Some(k.identity_pub);
         }
-        self.session.as_ref().map(|s| {
+        self.core.session.as_ref().map(|s| {
             if let Some((seed, pid)) = self.identity_pid_cache.get() {
                 if seed == s.identity_seed {
                     return pid;

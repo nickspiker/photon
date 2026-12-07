@@ -88,7 +88,7 @@ impl PhotonApp {
     /// On Updates-page open: fetch BOTH channel manifests (report-only) so each button can show its target version + colour. Idempotent per visit via `update_checked`.
     /// Effective `updates.auto` (fleet-synced, born linked): absent = ON — the compiled default per docs/updates.md.
     pub(super) fn auto_updates_enabled(&self) -> bool {
-        self.fleet_settings
+        self.core.fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("updates.auto"))
             .and_then(crate::storage::fleet_settings::as_bool)
@@ -274,7 +274,7 @@ impl PhotonApp {
         }
         // A photon of ours sent within that same span and not yet acked: its retransmits ride this process; a restart re-serves it from the persisted tip, but later, and the person is watching for the tick.
         let since = vsf::eagle_time_oscillations() - super::conversation::ATTENTION_RECENCY.as_secs() as i64 * crate::OSC_PER_SEC;
-        if self.friendship_chains.iter().any(|(_, c)| c.has_pending_since(since)) {
+        if self.core.friendship_chains.iter().any(|(_, c)| c.has_pending_since(since)) {
             return Some("a photon still unacked".into());
         }
         None
@@ -475,6 +475,7 @@ impl PhotonApp {
     /// The avatar pin as it stands, WITHOUT minting one — the serve path runs inside the drain's immutable borrows, and a peer's request is never a reason to create a pin (no pin means no avatar to serve anyway).
     pub(super) fn ensure_avatar_pin_readonly(&self) -> Option<[u8; 64]> {
         let v = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("profile.avatar_pin"))
@@ -505,13 +506,14 @@ impl PhotonApp {
             return;
         };
         let (Some(storage), Some(kp), Some(hp)) = (
-            self.storage.clone(),
-            self.device_keypair.clone(),
+            self.core.storage.clone(),
+            self.core.device_keypair.clone(),
             self.our_handle_proof(),
         ) else {
             return;
         };
         let Some(old_pin) = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("profile.avatar_pin"))
@@ -546,6 +548,7 @@ impl PhotonApp {
         );
         // The re-upload rides the current preferred name (the wall blob carries both slots under the new pin).
         let our_name = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("profile.name"))
@@ -570,6 +573,7 @@ impl PhotonApp {
     /// Push our `profile.name` into the status thread's pong slot, so every friend's next ping cycle carries the current name (the always-granted slot). Called on settings load, on Update, and when a sibling's merged edit lands.
     pub(super) fn publish_profile_name(&mut self) {
         let name = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("profile.name"))
@@ -587,7 +591,7 @@ impl PhotonApp {
     pub(super) fn publish_profile_records(&mut self) {
         use fgtw::profile::Field;
         let value_of = |fs: &crate::storage::fleet_settings::FleetSettings, key: &str| fs.effective(key).cloned();
-        let Some((name, pin)) = self.fleet_settings.as_ref().map(|fs| (value_of(fs, "profile.name"), value_of(fs, "profile.avatar_pin"))) else {
+        let Some((name, pin)) = self.core.fleet_settings.as_ref().map(|fs| (value_of(fs, "profile.name"), value_of(fs, "profile.avatar_pin"))) else {
             return;
         };
         let mut records = Vec::new();
@@ -612,7 +616,7 @@ impl PhotonApp {
     pub(super) fn own_profile_stamped(&self) -> Vec<(fgtw::profile::Field, Vec<u8>, i64)> {
         use crate::storage::fleet_settings::{as_bytes, as_text};
         use fgtw::profile::Field;
-        let Some(fs) = self.fleet_settings.as_ref() else {
+        let Some(fs) = self.core.fleet_settings.as_ref() else {
             return Vec::new();
         };
         let mut own = Vec::new();
@@ -639,7 +643,7 @@ impl PhotonApp {
                 Field::AvatarPin => "profile.avatar_pin",
             };
             // ensure_fleet_settings above made it.
-            let fs = self.fleet_settings.as_mut().unwrap();
+            let fs = self.core.fleet_settings.as_mut().unwrap();
             if fs.effective_stamp(key).is_some_and(|held| held >= at) {
                 continue;
             }
@@ -690,9 +694,9 @@ impl PhotonApp {
     fn ensure_own_record(&mut self, field: fgtw::profile::Field, value_key: &str, value: Vec<u8>) -> Option<fgtw::profile::ProfileRecord> {
         use fgtw::profile::ProfileRecord;
         let hp = self.our_handle_proof()?;
-        let identity_seed = self.session.as_ref().map(|s| s.identity_seed)?;
+        let identity_seed = self.core.session.as_ref().map(|s| s.identity_seed)?;
         let key = Self::own_record_key(field);
-        let fs = self.fleet_settings.as_ref()?;
+        let fs = self.core.fleet_settings.as_ref()?;
         let set_at = fs.effective_stamp(value_key)?;
         let held = fs.effective(key).and_then(|v| ProfileRecord::from_value(v).ok()).filter(|r| r.subject == hp && r.field == field);
         if let Some(h) = held.filter(|h| h.value == value || h.rev >= set_at) {
@@ -701,7 +705,7 @@ impl PhotonApp {
         // Signed by OUR IDENTITY (fgtw sign_as_identity), not this device: the record then stays valid for every contact through any device rotation or ownership change (owner, 2026-11-26) — a device-signed one lapsed the moment this device's root rotated, which is what made the fleet forget names. Envelope tier (Ed25519 + Falcon, ~730 bytes) so it still rides a pong in one datagram; SPHINCS+ stays off the wire. A contact on a build that predates the identity-accept rule falls back to the pong's bare name slot, still sent, so nothing regresses there.
         let rec = ProfileRecord::sign_as_identity(&identity_seed, &hp, field, value, set_at);
         crate::logf!("PROFILE: own {} record signed at revision {}", field.label(), set_at);
-        if self.fleet_settings.as_mut()?.set(key, rec.to_value(), set_at) {
+        if self.core.fleet_settings.as_mut()?.set(key, rec.to_value(), set_at) {
             self.persist_and_push_settings();
         }
         Some(rec)
@@ -709,7 +713,7 @@ impl PhotonApp {
 
     /// A profile change (avatar or name) goes to every contact now: each contact device is owed one announce pong, the unsolicited pong whose sealed tail carries the name and the avatar pin, and a ping round goes out at once to deliver it.
     pub(super) fn announce_profile(&mut self) {
-        let devices: Vec<[u8; 32]> = self.contacts.iter().filter_map(|c| c.public_identity.as_ref().map(|d| *d.as_bytes())).collect();
+        let devices: Vec<[u8; 32]> = self.core.contacts.iter().filter_map(|c| c.public_identity.as_ref().map(|d| *d.as_bytes())).collect();
         crate::logf!("PROFILE: changed — announcing to {} contact device(s)", devices.len());
         for d in devices {
             self.profile_announce.insert(d);
@@ -719,7 +723,7 @@ impl PhotonApp {
 
     /// Read the notification preferences from the settings layer into their checkboxes and the process-wide flags the notifiers read (absent = ON).
     pub(super) fn sync_notify_prefs(&mut self) {
-        let pref = |key: &str| self.fleet_settings.as_ref().and_then(|fs| fs.effective(key)).and_then(crate::storage::fleet_settings::as_bool).unwrap_or(true);
+        let pref = |key: &str| self.core.fleet_settings.as_ref().and_then(|fs| fs.effective(key)).and_then(crate::storage::fleet_settings::as_bool).unwrap_or(true);
         let (chime, vib_msg, ring_wave, vib_wave) = (pref("notify.chime"), pref("notify.vibrate_msg"), pref("notify.ring_wave"), pref("notify.vibrate_wave"));
         crate::platform::notify_prefs::set(chime, vib_msg, vib_wave);
         for (cb, on) in [(self.settings_chime_check.as_mut(), chime), (self.settings_vibrate_msg_check.as_mut(), vib_msg), (self.settings_ring_wave_check.as_mut(), ring_wave), (self.settings_vibrate_wave_check.as_mut(), vib_wave)] {
@@ -732,6 +736,7 @@ impl PhotonApp {
     /// Mirror the settings layer into the widgets that display it (after a load or an adopted fleet merge). updates.auto defaults ON until a value exists (the compiled default per docs/updates.md).
     pub(super) fn apply_settings_to_ui(&mut self) {
         let auto = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("updates.auto"))
@@ -744,7 +749,7 @@ impl PhotonApp {
         // A host that says the base (ferros: the device's own setting) decides it over the fleet's.
         let base = crate::host_base()
             .or_else(|| {
-                self.fleet_settings.as_ref().and_then(|fs| {
+                self.core.fleet_settings.as_ref().and_then(|fs| {
                     fs.effective("display.base")
                         .and_then(|v| v.as_u64())
                         .and_then(crate::NumBase::from_radix)
@@ -763,6 +768,7 @@ impl PhotonApp {
         crate::set_num_base(base);
         // UI language (docs/languages.md): fleet-LINKED typed string code — a language picked anywhere follows the identity to every device. Absent = first launch → seed ONCE from the OS locale, then the value is the user's and never live-follows the host. `effective` also swallows the pre-2026-09-04 device-local entries (an unlinked local wins until the owner re-picks, which re-links).
         let stored_lang = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("display.lang"))
@@ -784,6 +790,7 @@ impl PhotonApp {
         }
         // Hard logs: DEVICE-LOCAL (an investigation concerns one piece of hardware — never the fleet global) and self-expiring; the stored value is the ARM TIME, the sink owns the 24h window, and the checkbox displays the sink's verdict so the two can't disagree.
         let armed_at = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.device_local("logs.hard"))
@@ -797,6 +804,7 @@ impl PhotonApp {
         self.load_space_evicted();
         // Hold every wave here: device-local, absent = ON (replication is the default; a watch opts out).
         self.wave_hold = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.device_local("waves.hold"))
@@ -816,6 +824,7 @@ impl PhotonApp {
         // The phone's voice processing: device-local, absent = OFF.
         // Absent = OFF on the phone (the raw earpiece sounds best and runs 50 ms sooner), ON on the Mac (Nick 2026-10-03: a MacBook's mic is next to its speakers; the unit's gain control is off there, so nothing of ours is lost).
         let voice_dsp = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.device_local("waves.voice_dsp"))
@@ -827,6 +836,7 @@ impl PhotonApp {
         }
         // A wave is a call to Android: device-local, absent = ON (Nick 2026-11-01).
         let in_call = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.device_local("waves.in_call"))
@@ -838,6 +848,7 @@ impl PhotonApp {
         }
         // The earpiece trim (device-local, stops; absent = 0) applied live.
         let trim = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.device_local("audio.rx.trim"))
@@ -845,7 +856,7 @@ impl PhotonApp {
             .unwrap_or(0) as i32;
         crate::platform::audio::set_rx_trim_stops(trim);
         // The user's own output and its volumes (device-local): the wave starts where they last picked, at the level they last set on each route.
-        if let Some(fs) = self.fleet_settings.as_ref() {
+        if let Some(fs) = self.core.fleet_settings.as_ref() {
             let picked = fs.device_local("audio.route").and_then(|v| match v {
                 vsf::VsfType::x(s) => Some(s.clone()),
                 _ => None,
@@ -863,6 +874,7 @@ impl PhotonApp {
         }
         // Show edit history: linked (a view preference follows the person), absent = OFF — today's clean look until opted in.
         self.chat_history = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("chat.history"))
@@ -877,6 +889,7 @@ impl PhotonApp {
         // ONCE per process, and only at load. `apply_settings_to_ui` also runs after EVERY fleet merge that changed anything, and the fleet poll fires every ~15s -- so without this guard the stored zoom was re-applied on a timer, stomping whatever the window was actually at. That is the "scaling elements go half size a few moments after the contacts show up" report: the first pull after contacts load re-armed the restore, and every pull after it did so again. A restore is a startup action, not a steady-state one; the host applies it exactly like a user zoom and the user must stay in control after that.
         if !self.zoom_restored {
             if let Some(ru) = self
+                .core
                 .fleet_settings
                 .as_ref()
                 .and_then(|fs| fs.device_local("display.zoom"))
@@ -889,8 +902,8 @@ impl PhotonApp {
             // Window geometry rides the same one-shot: two typed PAIRS (display.window.pos t_i5[x,y], .size t_u5[w,h] — fluor window_rect desktop units), device-local like zoom. Pos and size are atomic pairs (a move never changes just an x), so each is one value that reads as itself in the inspector. The host clamps into live surfaces at apply, so a rect from an unplugged monitor snaps back on-screen.
             {
                 use crate::storage::fleet_settings::{as_i32_pair, as_u32_pair};
-                let pos = self.fleet_settings.as_ref().and_then(|fs| fs.device_local("display.window.pos")).and_then(as_i32_pair);
-                let size = self.fleet_settings.as_ref().and_then(|fs| fs.device_local("display.window.size")).and_then(as_u32_pair);
+                let pos = self.core.fleet_settings.as_ref().and_then(|fs| fs.device_local("display.window.pos")).and_then(as_i32_pair);
+                let size = self.core.fleet_settings.as_ref().and_then(|fs| fs.device_local("display.window.size")).and_then(as_u32_pair);
                 if let (Some((x, y)), Some((w, h))) = (pos, size) {
                     if w > 0 && h > 0 {
                         self.pending_geometry_restore = Some((x, y, w, h));
@@ -911,7 +924,7 @@ impl PhotonApp {
         use vsf::types::Tensor;
         use vsf::VsfType;
         let now = vsf::eagle_time_oscillations();
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         let mut changed = false;
         for (k, v) in [
             ("display.window.pos", VsfType::t_i5(Tensor::new(vec![2], vec![x, y]))),
@@ -934,7 +947,7 @@ impl PhotonApp {
             return;
         }
         let now = vsf::eagle_time_oscillations();
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         if fs.linked("display.zoom") {
             fs.set_link("display.zoom", false, now);
         }
@@ -950,7 +963,7 @@ impl PhotonApp {
             return;
         }
         let now = vsf::eagle_time_oscillations();
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         if !fs.linked("display.lang") {
             fs.set_link("display.lang", true, now);
         }
@@ -972,7 +985,7 @@ impl PhotonApp {
         let name: String = tb.chars.iter().collect::<String>().trim().to_string();
         let now = vsf::eagle_time_oscillations();
         let key = format!("fleet.name.{}", hex::encode(pk));
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         if fs.set(&key, vsf::VsfType::x(name.clone()), now) {
             crate::logf!("SETTINGS: {} = \"{}\" (machine name, fleet-linked)", key, name);
             self.persist_and_push_settings();
@@ -1001,7 +1014,7 @@ impl PhotonApp {
         let now = vsf::eagle_time_oscillations();
         let mut carried = false;
         for (dev, plate) in plates.iter().filter(|(d, _)| members.contains(d)) {
-            let fs = self.fleet_settings.as_mut().unwrap();
+            let fs = self.core.fleet_settings.as_mut().unwrap();
             if named(fs, dev).is_some() {
                 continue;
             }
@@ -1016,7 +1029,7 @@ impl PhotonApp {
         }
         // A key move from before plates were declared (the old key added the new, the new removed the old): the name follows the move the same way (owner 2026-12-01: the Pixel's name stayed on its pre-conversion key and the live Pixel read as a stranger).
         for (old, new) in crate::network::fgtw::fleet::key_moves(&chain).into_iter().filter(|(_, n)| members.contains(n)) {
-            let fs = self.fleet_settings.as_mut().unwrap();
+            let fs = self.core.fleet_settings.as_mut().unwrap();
             if named(fs, &new).is_some() {
                 continue;
             }
@@ -1040,7 +1053,7 @@ impl PhotonApp {
         use super::VaultFilter;
         let filter = self.vault_filter;
         let mut rows: Vec<(String, u64, u64)> = Vec::new();
-        for (ci, contact) in self.contacts.iter().enumerate() {
+        for (ci, contact) in self.core.contacts.iter().enumerate() {
             let Some(conv) = self.conv_of(ci) else { continue };
             let mut bytes = 0u64;
             let mut count = 0u64;
@@ -1118,7 +1131,7 @@ impl PhotonApp {
     }
 
     pub(super) fn cal_snapshot(&self) -> Option<crate::wave::engine::CalSnapshot> {
-        let fs = self.fleet_settings.as_ref()?;
+        let fs = self.core.fleet_settings.as_ref()?;
         // The VOICE profile belongs to the mic and is all the engine reads (2026-10-29, Nick's Mac and Josh's laptop opened every wave at the 8× default — the voiced level was looked up behind the speaker route's echo profile and never reached the engine whenever the route was unnamed or had no echo profile yet).
         let mic = crate::platform::audio::mic_id();
         let voiced = fs
@@ -1154,7 +1167,7 @@ impl PhotonApp {
         let fields: Vec<(String, vsf::VsfType)> = match &lr.result {
             crate::wave::calibrate::CalResult::Echo(p) => {
                 let base = format!("audio.cal.echo.{}", p.route_id);
-                let fs = self.fleet_settings.as_ref().unwrap();
+                let fs = self.core.fleet_settings.as_ref().unwrap();
                 let stored_g = read_f32(fs, &format!("{base}.g"));
                 let stored_n = read_n(fs, &format!("{base}.n"));
                 let (g, n) = match stored_g {
@@ -1181,7 +1194,7 @@ impl PhotonApp {
             }
             crate::wave::calibrate::CalResult::Voice(p) => {
                 let base = format!("audio.cal.voice.{}", p.mic_id);
-                let fs = self.fleet_settings.as_ref().unwrap();
+                let fs = self.core.fleet_settings.as_ref().unwrap();
                 // n restarts when no .voiced exists yet — the gain-era profiles left n=100 behind, which would give a first voiced write a fifth of the weight it earned.
                 let stored_voiced = read_f32(fs, &format!("{base}.voiced")).filter(|v| *v > 0.0);
                 let stored_n = if stored_voiced.is_some() { read_n(fs, &format!("{base}.n")) } else { 0.0 };
@@ -1228,7 +1241,7 @@ impl PhotonApp {
                 }
             }
         };
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         for (k, v) in fields {
             if fs.linked(&k) {
                 fs.set_link(&k, false, now);
@@ -1240,7 +1253,7 @@ impl PhotonApp {
 
     /// The Wave page's profile list: every mic this device has measured — (mic id, voiced, fine floor, waves of evidence). Read from this device's own entries (profiles are device-local); a voiced of 0 is the floor-only sentinel (or a forgotten profile) and lists with voice 0.
     pub(super) fn voice_profiles(&self) -> Vec<(String, f32, f32, u32)> {
-        let Some(fs) = self.fleet_settings.as_ref() else { return Vec::new() };
+        let Some(fs) = self.core.fleet_settings.as_ref() else { return Vec::new() };
         let Some(dev) = fs.devices.iter().find(|d| d.device_pubkey == fs.our_device) else { return Vec::new() };
         let mut mics: Vec<String> = dev
             .entries
@@ -1269,7 +1282,7 @@ impl PhotonApp {
         }
         let now = vsf::eagle_time_oscillations();
         let base = format!("audio.cal.voice.{mic}");
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         let mut changed = false;
         for (k, v) in [
             (format!("{base}.voiced"), vsf::VsfType::f5(0.0)),
@@ -1295,7 +1308,7 @@ impl PhotonApp {
         crate::platform::audio::set_rx_trim_stops(stops);
         if self.ensure_fleet_settings() {
             let now = vsf::eagle_time_oscillations();
-            let fs = self.fleet_settings.as_mut().unwrap();
+            let fs = self.core.fleet_settings.as_mut().unwrap();
             if fs.linked("audio.rx.trim") {
                 fs.set_link("audio.rx.trim", false, now);
             }
@@ -1316,7 +1329,7 @@ impl PhotonApp {
             return;
         }
         let now = vsf::eagle_time_oscillations();
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         let mut changed = false;
         let put = |fs: &mut crate::storage::fleet_settings::FleetSettings, key: String, v: vsf::VsfType| {
             if fs.linked(&key) {
@@ -1378,7 +1391,7 @@ impl PhotonApp {
         if !self.ensure_fleet_settings() {
             return false;
         }
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         if !fs.set(key, value, vsf::eagle_time_oscillations()) {
             return false;
         }
@@ -1425,7 +1438,7 @@ impl PhotonApp {
     /// Fleet-wide reaction RECENCY: each device keeps `glyph → last_used_osc` in its own single-writer key (`react.recent.<device>` — per-device because the settings layer is LWW per key: one shared key would drop concurrent stamps across devices, the `fleet.locked` race shape). The fleet view is the max stamp per glyph across keys. Recency, not tally, ON PURPOSE: all-time counts ossify (an old habit needs to be out-used to dethrone), while most-recent-first keeps the strip current and reshuffles the moment a new codepoint is used — the contacts list's float-to-top, derived from stamps because two devices' bare orders can't merge. Values are typed VSF (see encode_react_recent).
     pub(super) fn react_recency(&self) -> crate::linear_map::LinearMap<String, i64> {
         let mut out: crate::linear_map::LinearMap<String, i64> = crate::linear_map::LinearMap::new();
-        let Some(fs) = self.fleet_settings.as_ref() else {
+        let Some(fs) = self.core.fleet_settings.as_ref() else {
             return out;
         };
         for e in fs
@@ -1446,11 +1459,12 @@ impl PhotonApp {
 
     /// Stamp a just-used reaction NOW on OUR device's recency key (single-writer; see react_recency), pruning to the newest 24 so the blob stays bounded — an old one-off falls off the end instead of living forever. Rides the ordinary settings persist+push, so the order follows the fleet.
     pub(super) fn stamp_react_used(&mut self, glyph: &str) {
-        let Some(pk) = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else {
+        let Some(pk) = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else {
             return;
         };
         let key = format!("react.recent.{}", hex::encode(&pk[..8]));
         let mut stamps: Vec<(String, i64)> = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective(&key))
@@ -1491,12 +1505,12 @@ impl PhotonApp {
 
     /// Does this device follow the fleet for its beam settings? Only by choice: a device that never chose reads its own values (or the defaults), never another device's.
     pub(super) fn beam_follows_fleet(&self) -> bool {
-        self.fleet_settings.as_ref().is_some_and(|fs| fs.device_local("beam.hdr").is_some() && fs.linked("beam.hdr"))
+        self.core.fleet_settings.as_ref().is_some_and(|fs| fs.device_local("beam.hdr").is_some() && fs.linked("beam.hdr"))
     }
 
     /// One beam key as this device should act on it: the fleet's value when following, else this device's own.
     fn beam_value(&self, key: &str) -> Option<vsf::VsfType> {
-        let fs = self.fleet_settings.as_ref()?;
+        let fs = self.core.fleet_settings.as_ref()?;
         if self.beam_follows_fleet() { fs.effective(key) } else { fs.device_local(key) }.cloned()
     }
 
@@ -1523,6 +1537,7 @@ impl PhotonApp {
         crate::wave::beam_settings::set(s);
         // Each camera's turns, this device's own keys only (`beam.turns.<camera name>`, never linked: a camera's mounting belongs to its machine).
         let turns: Vec<(String, u8)> = self
+            .core
             .fleet_settings
             .as_ref()
             .map(|fs| fs.device_local_under(Self::BEAM_TURNS).into_iter().filter_map(|(cam, v)| v.as_u64().map(|t| (cam, (t & 3) as u8))).collect())
@@ -1543,7 +1558,7 @@ impl PhotonApp {
         }
         let key = format!("{}{}", Self::BEAM_TURNS, cam);
         let now = vsf::eagle_time_oscillations();
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         if fs.linked(&key) {
             fs.set_link(&key, false, now);
         }
@@ -1561,7 +1576,7 @@ impl PhotonApp {
         }
         let follows = self.beam_follows_fleet();
         let now = vsf::eagle_time_oscillations();
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         if !follows && fs.linked(key) {
             fs.set_link(key, false, now);
         }
@@ -1578,7 +1593,7 @@ impl PhotonApp {
             return;
         }
         let now = vsf::eagle_time_oscillations();
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         let mut changed = false;
         for key in Self::BEAM_KEYS {
             // A key never written yet gets its own entry first, so "this device chose" is on record either way.
@@ -1641,6 +1656,7 @@ impl PhotonApp {
         }
         // Custom fields are PER-KEY entries (`profile._custom.<id>` = label) — no line/separator format, so a label legally holds tabs, newlines, anything: the bytes are the human's, verbatim.
         let custom: Vec<(String, String)> = self
+            .core
             .fleet_settings
             .as_ref()
             .map(|fs| {
@@ -1680,6 +1696,7 @@ impl PhotonApp {
                 continue;
             }
             let checked = self
+                .core
                 .fleet_settings
                 .as_ref()
                 .and_then(|fs| fs.effective(&format!("share.{}", pf.field_id)))
@@ -1767,7 +1784,7 @@ impl PhotonApp {
         for &(base, tagged) in EXPANDABLE_FIELDS {
             let stored_max = (2..=24)
                 .filter(|n| {
-                    self.fleet_settings
+                    self.core.fleet_settings
                         .as_ref()
                         .and_then(|fs| fs.effective(&format!("profile.{base}{n}")))
                         .and_then(crate::storage::fleet_settings::as_text)
@@ -1808,7 +1825,7 @@ impl PhotonApp {
             .iter()
             .map(|f| {
                 let get = |key: &str| {
-                    self.fleet_settings
+                    self.core.fleet_settings
                         .as_ref()
                         .and_then(|fs| fs.effective(key))
                         .and_then(crate::storage::fleet_settings::as_text)
@@ -1863,7 +1880,7 @@ impl PhotonApp {
                 pairs.push((format!("profile.{}_label", f.field_id), vsf::VsfType::x(t)));
             }
         }
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         let mut changed = false;
         for (key, val) in pairs {
             // Don't create an empty entry for a field that was never filled and is still blank — only write blanks that CLEAR an existing value.
@@ -1896,8 +1913,8 @@ impl PhotonApp {
     fn republish_wall_blob_with_name(&self) {
         let (Some(identity_seed), Some(storage), Some(kp), Some(hp)) = (
             self.messenger_root(),
-            self.storage.clone(),
-            self.device_keypair.clone(),
+            self.core.storage.clone(),
+            self.core.device_keypair.clone(),
             self.our_handle_proof(),
         ) else {
             return;
@@ -1906,6 +1923,7 @@ impl PhotonApp {
             return;
         };
         let our_name = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("profile.name"))
@@ -1980,7 +1998,7 @@ impl PhotonApp {
     }
 
     pub(super) fn persist_and_push_settings(&mut self) {
-        if let (Some(fs), Some(storage)) = (self.fleet_settings.as_ref(), self.storage.as_ref()) {
+        if let (Some(fs), Some(storage)) = (self.core.fleet_settings.as_ref(), self.core.storage.as_ref()) {
             if let Err(e) = crate::storage::fleet_settings::save_fleet_settings(fs, storage) {
                 crate::logf!("SETTINGS: persist failed: {}", e);
             }
@@ -1993,7 +2011,7 @@ impl PhotonApp {
         use crate::network::fgtw::fleet;
         // The change goes straight to our devices; the slot write below is the backup (Nick 2026-11-07, fleet state lives on the fleet).
         self.fleet_state_push(None);
-        let Some(fs) = self.fleet_settings.as_ref() else {
+        let Some(fs) = self.core.fleet_settings.as_ref() else {
             return;
         };
         // The live ROSTER rides too — the mirror of the roster push carrying live settings: two pull-merge-push writers race, and a loser that carries every layer it holds can revert nothing it knows (the boot pin-mint vs reconcile race, field 2026-08-02).
@@ -2004,7 +2022,7 @@ impl PhotonApp {
         };
         let (Some(hp), Some(kp), Some(fleet_key)) = (
             self.our_handle_proof(),
-            self.device_keypair.clone(),
+            self.core.device_keypair.clone(),
             self.fleet_key_cached(),
         ) else {
             // TORCH the bail: this silent return ate every profile push made before the fleet key/hp settled — the worker slot sat at ONE global setting while the You page looked saved, and a nuked device restored to an empty profile (2026-07-26). The per-session re-push in tick retries once the keys exist.
@@ -2036,13 +2054,14 @@ impl PhotonApp {
         }
         let (Some(hp), Some(kp), Some(fleet_key)) = (
             self.our_handle_proof(),
-            self.device_keypair.clone(),
+            self.core.device_keypair.clone(),
             self.fleet_key_cached(),
         ) else {
             return;
         };
         // Live settings ride along so a race-losing push can't revert them (the boot pin-mint vs reconcile race).
         let live = self
+            .core
             .fleet_settings
             .as_ref()
             .map(|fs| (fs.global.clone(), fs.devices.clone()));

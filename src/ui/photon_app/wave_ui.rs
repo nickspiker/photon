@@ -411,7 +411,7 @@ impl PhotonApp {
     /// Minimize the in-wave full-screen to the app-wide compact bar and ENTER the peer's conversation (the conversation screen itself, not only the active id: a wave answered from the contacts list used to leave the list showing with the conversation silently active), so messaging, scrolling and the way back to the list stay live during the wave. The wave keeps running (only the modal panel yields); the bar's chip brings the panel back.
     pub(super) fn minimize_wave_to_contact(&mut self) {
         self.wave_minimized = true;
-        if let Some(gi) = self.group_wave.as_ref().and_then(|w| self.molecule_rosters.iter().position(|(g, _)| *g == w.gid)) {
+        if let Some(gi) = self.group_wave.as_ref().and_then(|w| self.core.molecule_rosters.iter().position(|(g, _)| *g == w.gid)) {
             self.enter_molecule(gi);
             self.mark_dirty();
             return;
@@ -509,7 +509,7 @@ impl PhotonApp {
         if self.core.our_reflexive.map_or(true, |h| crate::network::traverse::is_lan_scope(&h)) {
             self.reseed_reflexive_from_fgtw();
         }
-        let Some(contact) = self.contacts.get(ci) else {
+        let Some(contact) = self.core.contacts.get(ci) else {
             return;
         };
         if contact.is_sibling {
@@ -530,10 +530,11 @@ impl PhotonApp {
             wave_id,
             nonce: origin_nonce,
             // Name the originating device: the answering side routes its answer at THIS device's freshest address (not the offer's possibly-stale source), and our siblings get a name for the wave-in-progress chip.
-            device: self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()),
+            device: self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()),
         };
         // The ring lease's audibility: the ringback rides the same relationship digest the answering side's own ring does — what we hear IS their cadence — and honors the same "Ring on incoming wave" tick as the inbound ring.
         let ring_audible = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("notify.ring_wave"))
@@ -632,10 +633,10 @@ impl PhotonApp {
             return;
         };
         let answer_nonce: [u8; 32] = rand::random();
-        let our_device = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
+        let our_device = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
         if !self.send_wave_signal(ci, WaveSignal::Answer { wave_id, nonce: answer_nonce, device: our_device }, vsf::eagle_time_oscillations()) {
             // The reason is already logged by chain_transmit. Field 2026-09-08: a re-CLUTCH with the origin's fleet was mid-ceremony, the friendship had no chain, and the tap silently did nothing while the ring kept going — say so on screen.
-            let name = self.contacts.get(ci).map(|c| c.display_name()).unwrap_or_default();
+            let name = self.core.contacts.get(ci).map(|c| c.display_name()).unwrap_or_default();
             crate::log("WAVE: answer send failed — the friendship can't carry a frame right now (ceremony in progress?)");
             self.ready_toast = Some(tr(Msg::AnswerFailedReconnecting(&name)).into_owned());
             self.mark_dirty();
@@ -809,7 +810,7 @@ impl PhotonApp {
                 let Some(ci) = self.contact_index_by_handle_hash(&peer) else {
                     return;
                 };
-                let device = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
+                let device = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
                 let sig = WaveSignal::Offer { wave_id, nonce, device };
                 self.send_express_signal(ci, &sig, now, Some(offer_key));
                 if let Some(c) = self.active_wave.as_mut() {
@@ -847,7 +848,7 @@ impl PhotonApp {
         self.core.our_reflexive_other = None;
         self.core.self_record_published_for = None;
         crate::network::traverse::request_reflexive_reset();
-        if let Some(checker) = self.status_checker.as_ref() {
+        if let Some(checker) = self.core.status_checker.as_ref() {
             checker.set_reflect_needed(true);
         }
         if let Some(dev) = self.active_wave.as_ref().and_then(|c| c.peer_device) {
@@ -872,10 +873,10 @@ impl PhotonApp {
     /// Re-announce to FGTW off the UI thread: the ack carries what the server saw as our source — the only public address a carrier-NAT phone can learn before any peer reaches it, and the only one a home phone whose peers are all on its LAN ever learns (a LAN echo is never adopted as reflexive). Seeded by wave_drought_tick from the mailbox. Fired on the interface-change edge and on a LAN-address move.
     pub(super) fn reseed_reflexive_from_fgtw(&self) {
         let parts = (
-            self.device_keypair.clone(),
+            self.core.device_keypair.clone(),
             self.our_handle_proof(),
-            self.session.as_ref().map(|s| s.identity_seed),
-            self.handle_query.as_ref().map(|hq| hq.port()),
+            self.core.session.as_ref().map(|s| s.identity_seed),
+            self.core.handle_query.as_ref().map(|hq| hq.port()),
         );
         let missing = (parts.0.is_none(), parts.1.is_none(), parts.2.is_none(), parts.3.is_none());
         if let (Some(kp), Some(hp), Some(seed), Some(port)) = parts {
@@ -916,7 +917,7 @@ impl PhotonApp {
 
     /// PORT MAPPING on the home router (Nick 2026-09-17: "Or I do port mapping on my desktop. And all the things."). One worker per network epoch asks the gateway (NAT-PMP, then PCP, then UPnP) to forward our UDP port; the granted public address lands in the reflexive seed like an FGTW observation, so the published record aims peers straight at a port that needs no punch. Restarted on every LAN move (the gateway changed) and at startup once the socket exists; the previous worker is told to stop and its mapping lapses at the old router. Cellular has no gateway to ask and returns in one line.
     pub(super) fn start_portmap(&mut self) {
-        let Some(port) = self.handle_query.as_ref().map(|hq| hq.port()) else {
+        let Some(port) = self.core.handle_query.as_ref().map(|hq| hq.port()) else {
             return;
         };
         if let Some(prev) = self.portmap_stop.take() {
@@ -1035,7 +1036,7 @@ impl PhotonApp {
                     // MEDIA FOLLOWS THE SEARCH (2026-09-11): the engine's TX is pinned to the address the wave opened on; after a network change that address is a black hole and nothing re-points it, because re-pointing waits on media we can no longer receive. Each anchor round moves TX to the next candidate, so within a few rounds we are sending at the peer's live address — which is also what opens our NAT for its return path.
                     // THE WAVE PEER’S DEVICE ONLY: a wave is with one device, and the first version of this probe walked the contact's whole roster — Emma's recovery aimed at Nick's DESKTOP while the wave was with his phone (field 2026-09-11).
                     let peer_dev = self.active_wave.as_ref().and_then(|c| c.peer_device);
-                    let cands: Vec<std::net::SocketAddr> = match (self.contacts.get(ci), peer_dev) {
+                    let cands: Vec<std::net::SocketAddr> = match (self.core.contacts.get(ci), peer_dev) {
                         (Some(c), Some(dev)) => crate::network::traverse::gather::gather_device_candidates(c, &dev).sorted().into_iter().map(|x| x.addr).collect(),
                         _ => Vec::new(),
                     };
@@ -1068,7 +1069,7 @@ impl PhotonApp {
                     self.send_express_signal(ci, &WaveSignal::Anchor { wave_id }, now, None);
                     // THE ANSWER RIDES AGAIN (field 2026-10-14, Emma/Nick: the one answer was lost, the caller sat in Outgoing for twenty seconds RECEIVING these very anchors, and the wave died): we answered and have never heard the caller, so the answer may never have landed — re-send it, the same nonce (the secret both sides derive), with every anchor round until media flows. A caller already live ignores it.
                     if let Some(nonce) = answered_by_us.filter(|_| !media_has_flowed) {
-                        let device = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
+                        let device = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
                         crate::logf!("WAVE: never heard the caller — the answer goes again with the anchor (id {})", hex::encode(&wave_id[..4]));
                         self.send_express_signal(ci, &WaveSignal::Answer { wave_id, nonce, device }, now, None);
                     }
@@ -1097,7 +1098,7 @@ impl PhotonApp {
         from_merge: bool,
         row_is_outgoing: bool,
     ) {
-        let peer = match self.contacts.get(ci) {
+        let peer = match self.core.contacts.get(ci) {
             Some(c) if !c.is_sibling => c.handle_hash,
             _ => return,
         };
@@ -1144,7 +1145,7 @@ impl PhotonApp {
                                 hex::encode(&wave_id[..4])
                             );
                             let peer_device = device
-                                .filter(|d| self.contacts.get(ci).is_some_and(|c| c.knows_device(d)));
+                                .filter(|d| self.core.contacts.get(ci).is_some_and(|c| c.knows_device(d)));
                             self.freshen_clock_for_wave();
                             self.active_wave = Some(ActiveWave {
                                 wave_id,
@@ -1222,7 +1223,7 @@ impl PhotonApp {
                         }
                         // The offer's claimed origin device, honoured only if the friend's fold vouches for it (routing info, not authentication).
                         let peer_device = device
-                            .filter(|d| self.contacts.get(ci).is_some_and(|c| c.knows_device(d)));
+                            .filter(|d| self.core.contacts.get(ci).is_some_and(|c| c.knows_device(d)));
                         self.freshen_clock_for_wave();
                         self.active_wave = Some(ActiveWave {
                             wave_id,
@@ -1276,7 +1277,7 @@ impl PhotonApp {
             }
             WaveSignal::Answer { wave_id, nonce, device } => {
                 // The claimed answering device, fold-gated BEFORE any active_wave borrow (routing + chip info, not authentication).
-                let peer_dev = device.filter(|d| self.contacts.get(ci).is_some_and(|c| c.knows_device(d)));
+                let peer_dev = device.filter(|d| self.core.contacts.get(ci).is_some_and(|c| c.knows_device(d)));
                 let Some(wave) = self.active_wave.as_mut() else {
                     // A sibling with no ring in progress (came online mid-wave, or its ring row hasn't landed): the fleet's outgoing answer row still lights the chip.
                     if row_is_outgoing {
@@ -1476,13 +1477,13 @@ impl PhotonApp {
         ts: i64,
         lane_key: Option<[u8; 32]>,
     ) {
-        let Some(contact) = self.contacts.get(ci) else {
+        let Some(contact) = self.core.contacts.get(ci) else {
             return;
         };
         let Some(fid) = contact.friendship_id else {
             return;
         };
-        let Some((_, chains)) = self.friendship_chains.iter().find(|(id, _)| *id == fid) else {
+        let Some((_, chains)) = self.core.friendship_chains.iter().find(|(id, _)| *id == fid) else {
             return;
         };
         let (Some(lane_root), Some(history_key)) = (chains.lane_root(), chains.history_key())
@@ -1610,7 +1611,7 @@ impl PhotonApp {
                 }
             }
         }
-        if let Some(kp) = self.device_keypair.clone().filter(|_| !relay_devs.is_empty()) {
+        if let Some(kp) = self.core.device_keypair.clone().filter(|_| !relay_devs.is_empty()) {
             let kind = sig.kind();
             // A device the relay called offline is parked until it is heard again (crate::wave::express_park): the ring's beat does not post to it, the relay does not refuse it, twice a second.
             for dev in relay_devs.iter().copied().filter(|d| !crate::wave::express_parked(d)) {
@@ -1654,7 +1655,7 @@ impl PhotonApp {
                 continue;
             }
             let mut opened: Option<(usize, i64, Option<[u8; 32]>, WaveSignal, [u8; 32], bool)> = None;
-            for (fid, chains) in &self.friendship_chains {
+            for (fid, chains) in &self.core.friendship_chains {
                 // A molecule's frames open under its group key below, never a pair key.
                 if chains.molecule {
                     continue;
@@ -1677,6 +1678,7 @@ impl PhotonApp {
                     .find_map(|key| crate::wave::signal::open_express_beam(key, &bytes).map(|r| (*key, r)))
                 {
                     if let Some(ci) = self
+                        .core
                         .contacts
                         .iter()
                         .position(|c| c.friendship_id == Some(*fid) && !c.is_sibling)
@@ -1706,7 +1708,7 @@ impl PhotonApp {
             crate::logf!(
                 "WAVE: express {} from {} via {} (jumped the lane; id {}, active {})",
                 sig.kind(),
-                crate::fp(&self.contacts[ci].handle_hash),
+                crate::fp(&self.core.contacts[ci].handle_hash),
                 src,
                 hex::encode(&sig.wave_id()[..4]),
                 self.active_wave.as_ref().map_or("none".to_string(), |c| hex::encode(&c.wave_id[..4]))
@@ -1807,7 +1809,7 @@ impl PhotonApp {
         answer_nonce: &[u8; 32],
     ) -> Option<[u8; 32]> {
         // v2: no era material beyond the offer lane key (keys.rs) — a one-era skew between the fleets used to split the secret. The contact is still required to exist (a wave needs a friendship).
-        self.contacts.get(ci)?.friendship_id?;
+        self.core.contacts.get(ci)?.friendship_id?;
         Some(crate::wave::keys::derive_wave_secret(
             offer_lane_key,
             wave_id,
@@ -1976,7 +1978,7 @@ impl PhotonApp {
 
     /// The ring itself, for a 1:1 wave or a group wave: the notification, the relationship ring, and (desktop) the loop's stopper for the caller to hold.
     pub(super) fn ring_alert_guard(&mut self, ci: usize) -> Option<crate::wave::RingGuard> {
-        let contact = self.contacts.get(ci)?;
+        let contact = self.core.contacts.get(ci)?;
         let (sender_name, from_hh) = (contact.display_name(), contact.handle_hash);
         let us = self.our_party_id(contact)?;
         self.ring_alert_for(sender_name, &from_hh, &us)
@@ -1991,6 +1993,7 @@ impl PhotonApp {
         let ring_hp = *blake3::hash(&digest).as_bytes();
         // Honor the Notifications "Ring on incoming wave" tick: unchecked = the notification still posts (the wave is never invisible) but the audible ring loop stays silent. Read BEFORE the platform blocks — Android's ring loops now, and an unhonored mute there is a ring that cannot be silenced.
         let ring_audible = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("notify.ring_wave"))
@@ -2368,7 +2371,7 @@ impl PhotonApp {
     pub(super) fn store_device_pick(&mut self, key: &str, pick: &Option<String>) {
         let now = vsf::eagle_time_oscillations();
         if self.ensure_fleet_settings() {
-            let fs = self.fleet_settings.as_mut().unwrap();
+            let fs = self.core.fleet_settings.as_mut().unwrap();
             if fs.linked(key) {
                 fs.set_link(key, false, now);
             }
@@ -2382,7 +2385,7 @@ impl PhotonApp {
     /// The remembered picks into the audio and camera layers (settings load): the next wave opens them.
     pub(super) fn apply_device_picks(&self) {
         let get = |k: &str| {
-            self.fleet_settings
+            self.core.fleet_settings
                 .as_ref()
                 .and_then(|fs| fs.device_local(k))
                 .and_then(crate::storage::fleet_settings::as_text)
@@ -2441,6 +2444,7 @@ impl PhotonApp {
         // THE PROVEN PATH FIRST (field 2026-11-30, Emma and the MacBook on one LAN behind a carrier NAT whose public address differs per flow): the signal that opened this wave arrived straight from the peer, so that address is the one known to reach it; the candidate walk below aimed the MacBook at Emma's public address (a hairpin that never carried a packet) and Emma at the sentinel.
         let proven = self.active_wave.as_ref().and_then(|c| c.express_addr);
         let addr = proven.or_else(|| self
+            .core
             .contacts
             .get(ci)
             .and_then(|c| match peer_dev {
@@ -2564,7 +2568,7 @@ impl PhotonApp {
     }
 
     pub(super) fn contact_index_by_handle_hash(&self, hh: &[u8; 32]) -> Option<usize> {
-        self.contacts.iter().position(|c| c.handle_hash == *hh)
+        self.core.contacts.iter().position(|c| c.handle_hash == *hh)
     }
 }
 

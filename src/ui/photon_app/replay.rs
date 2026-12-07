@@ -96,12 +96,12 @@ impl PhotonApp {
             .and_then(|id| self.conv_by_id(id))
             .and_then(|v| v.messages.iter().find_map(|m| m.file.as_ref().filter(|f| f.addr() == hash).map(|f| f.parties.clone())))
             .unwrap_or_default();
-        let gid = self.active_molecule().map(|gi| self.molecule_rosters[gi].0);
+        let gid = self.active_molecule().map(|gi| self.core.molecule_rosters[gi].0);
         let parties = if !named.is_empty() {
             named
         } else {
             match self.active_contact().filter(|_| gid.is_none()) {
-                Some(ci) => vec![us, self.contacts[ci].handle_hash],
+                Some(ci) => vec![us, self.core.contacts[ci].handle_hash],
                 None => vec![us],
             }
         };
@@ -114,7 +114,7 @@ impl PhotonApp {
             } else if party == [0u8; 32] {
                 (tr(Msg::ReplayVoice(k + 1)).into_owned(), *theme::LABEL_COLOUR)
             } else {
-                let name = match self.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == party) {
+                let name = match self.core.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == party) {
                     Some(c) => c.display_name(),
                     None => gid.map(|g| self.member_granted_name(&g, &party)).unwrap_or_default(),
                 };
@@ -123,8 +123,8 @@ impl PhotonApp {
             voices.push(ReplayVoice { party, name, tint });
         }
         let title = match (gid, self.active_contact()) {
-            (Some(g), _) => self.molecule_rosters.iter().find(|(id, _)| *id == g).map(|(_, r)| r.display_title()).unwrap_or_default(),
-            (None, Some(ci)) => self.contacts[ci].display_name(),
+            (Some(g), _) => self.core.molecule_rosters.iter().find(|(id, _)| *id == g).map(|(_, r)| r.display_title()).unwrap_or_default(),
+            (None, Some(ci)) => self.core.contacts[ci].display_name(),
             _ => String::new(),
         };
         let total = self.wave_playback.as_ref().map_or(0, |p| p.total);
@@ -144,7 +144,7 @@ impl PhotonApp {
             crate::logf!("BEAM: replay — the kept beam {}… is not here; asking the fleet for it", hex::encode(&h[..4]));
             self.attach_fetch_conversation(id, &h);
         }
-        let video = video.filter(|h| crate::storage::blob_present_known(h) != Some(false)).and_then(|h| self.session.as_ref().and_then(|s| crate::wave::replay_video::ReplayVideo::start(s.identity_seed, h)));
+        let video = video.filter(|h| crate::storage::blob_present_known(h) != Some(false)).and_then(|h| self.core.session.as_ref().and_then(|s| crate::wave::replay_video::ReplayVideo::start(s.identity_seed, h)));
         let n = voices.len();
         self.wave_replay = Some(WaveReplay { hash, title, voices, muted: vec![false; n], paused_at: None, total, faces: Vec::new(), face_diam: 0, bar: (0.0, 0.0), video, video_want, base_osc });
         crate::logf!("WAVE: replaying {}… — {} voice(s)", hex::encode(&hash[..4]), n);
@@ -171,7 +171,7 @@ impl PhotonApp {
             return;
         }
         let us = self.own_party_id();
-        let proof = self.session.as_ref().map(|s| s.handle_proof).unwrap_or_default();
+        let proof = self.core.session.as_ref().map(|s| s.handle_proof).unwrap_or_default();
         let faces: Vec<Vec<u8>> = rp
             .voices
             .iter()
@@ -182,7 +182,7 @@ impl PhotonApp {
                         None => gradient_avatar_rgb(proof_gradient_seed(&proof), diameter),
                     };
                 }
-                match self.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == v.party) {
+                match self.core.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == v.party) {
                     Some(c) => match c.avatar_pixels.as_ref() {
                         Some(base) => crate::ui::avatar_render::update_avatar_scaled(base, crate::ui::avatar::AVATAR_SIZE, diameter),
                         None => gradient_avatar_rgb(proof_gradient_seed(&c.handle_proof), diameter),

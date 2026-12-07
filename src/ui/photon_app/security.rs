@@ -23,10 +23,10 @@ pub(super) fn tone_fill(tone: Tone) -> (u32, u32) {
 impl PhotonApp {
     /// The fleet's other members as the page shows them: every sibling row holding a device key, in the rows' order, minus the retired; revoked when the fleet has it locked out.
     fn security_others(&self) -> Vec<Other> {
-        let me = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
+        let me = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
         let locked = self.locked_devices();
         let mut others: Vec<Other> = Vec::new();
-        for c in self.contacts.iter().filter(|c| c.is_sibling) {
+        for c in self.core.contacts.iter().filter(|c| c.is_sibling) {
             let Some(key) = c.device_key() else {
                 continue;
             };
@@ -41,8 +41,8 @@ impl PhotonApp {
     /// The page's words at the top and its rows, from what this device knows now.
     pub(super) fn security_model(&self) -> (fgtw::text::Msg<'static>, Vec<Row>) {
         let others = self.security_others();
-        let present = self.session.is_some();
-        let me = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
+        let present = self.core.session.is_some();
+        let me = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
         let facts = Facts {
             present,
             member: present && me.is_some_and(|k| !self.is_locked_device(&k)),
@@ -56,8 +56,8 @@ impl PhotonApp {
 
     /// The device a row names, by its name in this fleet.
     pub(super) fn security_device_name(&self, act: Act) -> String {
-        match (act.device(), self.session.as_ref()) {
-            (Some(k), Some(s)) => super::machine_name(&k, &s.identity_seed, self.fleet_settings.as_ref()),
+        match (act.device(), self.core.session.as_ref()) {
+            (Some(k), Some(s)) => super::machine_name(&k, &s.identity_seed, self.core.fleet_settings.as_ref()),
             _ => String::new(),
         }
     }
@@ -191,7 +191,7 @@ impl PhotonApp {
         if let Some(tb) = self.release_confirm_tb.as_mut() {
             tb.clear();
         }
-        if !self.session.as_ref().is_some_and(|s| s.handle_proof == proof) {
+        if !self.core.session.as_ref().is_some_and(|s| s.handle_proof == proof) {
             crate::log("SECURITY: the handle typed for a shred is not this identity's; nothing done");
             self.security_wrong = true;
             return true;
@@ -241,8 +241,8 @@ impl PhotonApp {
     /// Lock: the identity's keys in RAM forgotten, the vault kept; typing the handle again opens it. Works on Android (the -1 broadcast drops Kotlin's sticky session).
     fn security_lock(&mut self) {
         tohu::clear_session();
-        self.session = None;
-        self.private_s = crate::crypto::blind::PrivateS::None;
+        self.core.session = None;
+        self.core.private_s = crate::crypto::blind::PrivateS::None;
         self.pending_broadcast_signal = -1;
         self.state = self.not_signed_in_screen();
         self.clear_handle_for_reproof();
@@ -251,7 +251,7 @@ impl PhotonApp {
 
     /// Revoke or reinstate another device, confirmed on the attest screen (the Fleet page's Lock out and Unlock, the Security page's revoke and reinstate): this device de-attests now, and the act runs only inside the next attest whose handle is this identity's (launch.rs). The owner knows the handle and sails thru; a thief just signed themselves out of the one device they held.
     pub(super) fn confirm_by_attest(&mut self, pk: [u8; 32], name: String, reinstate: bool, words: String) {
-        let Some(hp) = self.session.as_ref().map(|s| s.handle_proof) else {
+        let Some(hp) = self.core.session.as_ref().map(|s| s.handle_proof) else {
             return;
         };
         if reinstate {
@@ -260,8 +260,8 @@ impl PhotonApp {
             self.pending_lock = Some((pk, hp, name.clone()));
         }
         tohu::clear_session();
-        self.session = None;
-        self.private_s = crate::crypto::blind::PrivateS::None;
+        self.core.session = None;
+        self.core.private_s = crate::crypto::blind::PrivateS::None;
         self.pending_broadcast_signal = -1;
         self.state = AppState::Launch(LaunchState::Error(words));
         self.clear_handle_for_reproof();

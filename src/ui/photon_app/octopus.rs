@@ -36,7 +36,7 @@ impl PhotonApp {
 
     /// This device's key and identity, which sign every Octopus request; None (with the reason on the page) before attest.
     fn octopus_signer(&mut self) -> Option<(crate::network::fgtw::Keypair, [u8; 32])> {
-        match (self.device_keypair.clone(), self.our_handle_proof()) {
+        match (self.core.device_keypair.clone(), self.our_handle_proof()) {
             (Some(kp), Some(hp)) => Some((kp, hp)),
             _ => {
                 self.octopus_status = Some("Needs an attested Photon".to_string());

@@ -30,7 +30,7 @@ impl PhotonApp {
         if self.active_molecule().is_some() {
             return None;
         }
-        let c = self.contacts.get(self.active_contact()?)?;
+        let c = self.core.contacts.get(self.active_contact()?)?;
         if c.is_sibling || self.our_party_id(c).is_none_or(|us| c.remote_count(&us) == 0) {
             return None;
         }
@@ -54,7 +54,7 @@ impl PhotonApp {
         self.disarm_conversation_panel();
         self.settings_content_scroll = 0.0;
         if let Some(gi) = self.active_molecule() {
-            let title = self.molecule_rosters[gi].1.title();
+            let title = self.core.molecule_rosters[gi].1.title();
             if let Some(tb) = self.molecule_title_textbox.as_mut() {
                 tb.set_text(&title, text);
             }
@@ -87,7 +87,7 @@ impl PhotonApp {
     /// THE PERSON, from the People list (docs/conversations.md D8, revised 2026-10-29: "people shows atoms and molecules"): their page — who they are, what they share, Message, Boot — instead of the conversation itself.
     /// The page draws inside the panel, which reads the active conversation, so the pair conversation is held active WITHOUT the open's side effects: no clearer claim, no unread cleared — looking at a person is not reading your conversation with them.
     pub(super) fn open_person_page(&mut self, ci: usize) {
-        let Some(id) = self.contacts.get(ci).and_then(|c| self.our_party_id(c).map(|us| c.conversation(&us).id())) else {
+        let Some(id) = self.core.contacts.get(ci).and_then(|c| self.our_party_id(c).map(|us| c.conversation(&us).id())) else {
             return;
         };
         if !self.ensure_conversation(id) {
@@ -95,11 +95,11 @@ impl PhotonApp {
         }
         self.set_active_conversation(Some(id));
         // Looking at someone makes their presence matter now, as entering a conversation does.
-        self.contacts[ci].ping_backoff = 0;
-        self.contacts[ci].last_pinged = None;
+        self.core.contacts[ci].ping_backoff = 0;
+        self.core.contacts[ci].last_pinged = None;
         self.ping_contact(ci);
         self.want_avatar_peers_first(ci);
-        let party = self.contacts[ci].handle_hash;
+        let party = self.core.contacts[ci].handle_hash;
         self.goto_conversation_page(ConversationPage::Person(party));
         self.person_return = PersonReturn::Ready;
     }
@@ -160,7 +160,7 @@ impl PhotonApp {
         if base == HIT_NONE || hit_id < base || hit_id >= base + CONV_PANEL_SLOTS {
             return false;
         }
-        let gid = self.active_molecule().map(|gi| self.molecule_rosters[gi].0);
+        let gid = self.active_molecule().map(|gi| self.core.molecule_rosters[gi].0);
         match hit_id - base {
             SLOT_LEAVE => {
                 if !self.molecule_leave_armed {
@@ -225,10 +225,10 @@ impl PhotonApp {
                     self.leave_conversation_panel();
                     return true;
                 }
-                if let Some(ci) = self.contacts.iter().position(|c| c.handle_hash == party && !c.is_sibling) {
+                if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == party && !c.is_sibling) {
                     self.person_return = PersonReturn::Conversation;
                     self.disarm_conversation_panel();
-                    if self.contacts[ci].friendship_id.is_none() {
+                    if self.core.contacts[ci].friendship_id.is_none() {
                         self.found_pair_conversation(ci);
                     }
                     self.enter_pair_conversation(ci);
@@ -243,7 +243,7 @@ impl PhotonApp {
                     self.contact_boot_armed = true;
                 } else {
                     self.contact_boot_armed = false;
-                    if let Some(ci) = self.contacts.iter().position(|c| c.handle_hash == party && !c.is_sibling) {
+                    if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == party && !c.is_sibling) {
                         let was_open = self.active_contact() == Some(ci) && gid.is_none();
                         if self.boot_contact(ci) {
                             if was_open {

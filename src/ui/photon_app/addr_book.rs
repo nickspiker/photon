@@ -16,11 +16,11 @@ impl PhotonApp {
 
     /// What we hold that sibling `to` may not: our own record signed now, every signed record of a device we can bind to someone we hold, and every address we heard a known device at ourselves.
     fn addr_book_for(&self, to: &[u8; 32]) -> AddrBook {
-        let (Some(own_hp), Some(own_dev)) = (self.our_handle_proof(), self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())) else {
+        let (Some(own_hp), Some(own_dev)) = (self.our_handle_proof(), self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())) else {
             return AddrBook::default();
         };
         let held = self.core.peer_store.as_ref().map(|s| s.lock().unwrap().get_all_peers()).unwrap_or_default();
-        let mut book = book_from(&held, &self.contacts, &self.molecule_peers, own_hp, own_dev, to);
+        let mut book = book_from(&held, &self.core.contacts, &self.molecule_peers, own_hp, own_dev, to);
         if let Some(own) = self.own_peer_record() {
             book.records.insert(0, own);
         }
@@ -29,10 +29,11 @@ impl PhotonApp {
 
     /// Hand our address book to each alias sibling, or `only` that one, sealed for it alone. No fleet sibling gets it (they gossip phonebooks already) and nothing goes to a sibling whose pair secret is not read here yet: the read's own edge (drain_alias_pairs) sends it then.
     pub(super) fn addr_book_push(&self, only: Option<[u8; 32]>, why: &str) {
-        let Some(kp) = self.device_keypair.as_ref() else {
+        let Some(kp) = self.core.device_keypair.as_ref() else {
             return;
         };
         let sibs: Vec<([u8; 32], [u8; 32])> = self
+            .core
             .contacts
             .iter()
             .filter(|c| c.is_sibling && !c.locked_out)
@@ -69,12 +70,12 @@ impl PhotonApp {
                 return false;
             }
         };
-        let (Some(store), Some(own_hp), Some(own_dev)) = (self.core.peer_store.clone(), self.our_handle_proof(), self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())) else {
+        let (Some(store), Some(own_hp), Some(own_dev)) = (self.core.peer_store.clone(), self.our_handle_proof(), self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())) else {
             return false;
         };
         let got = {
             let mut s = store.lock().unwrap();
-            adopt_book(book, &mut s, &mut self.contacts, &self.molecule_peers, own_hp, own_dev)
+            adopt_book(book, &mut s, &mut self.core.contacts, &self.molecule_peers, own_hp, own_dev)
         };
         crate::logf!(
             "ADDRBOOK: from sibling {}: {} record(s) newer than held, {} endpoint(s) learned, {} heard address(es) to probe, {} refused{}",

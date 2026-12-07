@@ -101,6 +101,7 @@ impl PhotonApp {
     /// The sent ids, from the device-local setting; the statuses come back thru `refresh_gripe_states`.
     pub(super) fn load_my_gripes(&mut self) {
         let stored = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.device_local(MINE_KEY))
@@ -123,7 +124,7 @@ impl PhotonApp {
         let Some(bytes) = encode_mine(&self.my_gripes) else { return };
         let now = vsf::eagle_time_oscillations();
         if self.ensure_fleet_settings() {
-            let fs = self.fleet_settings.as_mut().unwrap();
+            let fs = self.core.fleet_settings.as_mut().unwrap();
             if fs.linked(MINE_KEY) {
                 fs.set_link(MINE_KEY, false, now);
             }
@@ -227,7 +228,7 @@ impl PhotonApp {
         self.ideas_ticker = on;
         let now = vsf::eagle_time_oscillations();
         if self.ensure_fleet_settings() {
-            let fs = self.fleet_settings.as_mut().unwrap();
+            let fs = self.core.fleet_settings.as_mut().unwrap();
             if fs.linked(TICKER_KEY) {
                 fs.set_link(TICKER_KEY, false, now);
             }
@@ -244,6 +245,7 @@ impl PhotonApp {
     /// The ticker setting, read at session start: absent = off.
     pub(super) fn load_ideas_ticker(&mut self) {
         self.ideas_ticker = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.device_local(TICKER_KEY))

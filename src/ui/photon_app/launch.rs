@@ -63,7 +63,7 @@ impl PhotonApp {
             }
         }
         // First press: PROBE the handle against the network before deciding anything. The ~1s proof runs here (once); the branch (permanence warning / add-this-device / resume / taken) is chosen in `on_query_result` from the probe outcome, so "forever" is never shown for a handle that already has a fleet.
-        if let Some(hq) = self.handle_query.as_ref() {
+        if let Some(hq) = self.core.handle_query.as_ref() {
             hq.probe(handle);
             self.state = AppState::Launch(LaunchState::Attesting);
             self.change_focus(None);
@@ -73,7 +73,7 @@ impl PhotonApp {
     pub(super) fn fire_attest_query_with_roots(&mut self, session: tohu::SessionIdentity) {
         // Kept for the "not in the fleet" answer, which asks the join question with them; cleared when the attest succeeds.
         self.attest_roots = Some(session);
-        if let Some(hq) = self.handle_query.as_ref() {
+        if let Some(hq) = self.core.handle_query.as_ref() {
             hq.query_first_attest_with_roots(session);
             self.state = AppState::Launch(LaunchState::Attesting);
             self.change_focus(None);
@@ -147,7 +147,7 @@ impl PhotonApp {
                 if let Some(tb) = self.textbox.as_mut() {
                     tb.clear();
                 }
-                if let Some(hq) = self.handle_query.as_ref() {
+                if let Some(hq) = self.core.handle_query.as_ref() {
                     hq.set_handle_proof(data.handle_proof);
                 }
                 // Our own avatar's fgtw.org sync (newest wins, ours published) is owed, run by the tick once no sibling can hand it over (owner 2026-11-29: the seed is the last rung).
@@ -160,13 +160,13 @@ impl PhotonApp {
                     voca::encode(BigUint::from_bytes_be(&data.handle_proof))
                 );
                 // Adopt the session roots the worker just derived + persisted (register-shaped, no handle string). Shared across the user's TOKEN apps, gone at logout; a close/reopen resumes from these without re-typing or recomputing the proof. Fall back to the roots carried in the attest result if the tohu READ-BACK comes up empty (a persist failure must not leave THIS RUN sessionless — that made the avatar picker report "not attested" seconds after a successful attest). vault_seed == identity_seed mirrors the worker's derivation (handle_query FirstAttest).
-                self.session = tohu::session().or(Some(tohu::SessionIdentity {
+                self.core.session = tohu::session().or(Some(tohu::SessionIdentity {
                     identity_seed: data.identity_seed,
                     vault_seed: crate::storage::vault_key_root(&data.identity_seed),
                     handle_proof: data.handle_proof,
                 }));
                 // Blob name key (keyed filenames — the possession-oracle close) as soon as the attested seed exists.
-                if let Some(s) = &self.session {
+                if let Some(s) = &self.core.session {
                     crate::storage::blob_init_names(&s.identity_seed);
                 }
                 // An armed lock-out fires HERE and only here — the handle just proved itself. A different identity attesting (thief typing their own name) discards the arm instead: their lock was never this fleet's to execute.
@@ -229,8 +229,8 @@ impl PhotonApp {
                     self.device_avatar_scaled_diameter = 0;
                 }
                 // Initialize local encrypted storage from the session's vault_seed + device secret. open_session_vault: on a resume this returns the SAME engine the resume path already opened (and the attest worker holds) — a second independent engine on the live vault is the corruption class, not a refresh.
-                if let Some(session) = &self.session {
-                    if let Some(kp) = &self.device_keypair {
+                if let Some(session) = &self.core.session {
+                    if let Some(kp) = &self.core.device_keypair {
                         let device_secret = *kp.secret.as_bytes();
                         match crate::storage::open_session_vault(
                             session.identity_seed,
@@ -240,7 +240,7 @@ impl PhotonApp {
                             Ok(s) => {
                                 // The rows are in hand: the values still under an older key re-seal under the domain key from here, never in the attest.
                                 crate::storage::spawn_domain_key_conversion(s.clone());
-                                self.storage = Some(s);
+                                self.core.storage = Some(s);
                             }
                             Err(e) => {
                                 crate::logf!("STORAGE: init failed: {}", e);
@@ -277,12 +277,13 @@ impl PhotonApp {
                         continue;
                     }
                     let dominated = self
+                        .core
                         .contacts
                         .iter()
                         .any(|c| !c.is_sibling && c.handle_proof == incoming.handle_proof);
                     if !dominated {
                         merged_ids.push((incoming.id.clone(), incoming.handle_hash));
-                        self.contacts.push(incoming.clone());
+                        self.core.contacts.push(incoming.clone());
                         added += 1;
                     }
                 }
@@ -290,18 +291,18 @@ impl PhotonApp {
                     crate::logf!(
                         "UI: merged {} new contact(s) from FGTW (total: {})",
                         added,
-                        self.contacts.len()
+                        self.core.contacts.len()
                     );
                     // Register the merged contacts' pubkeys so the checker answers their pings, and kick CLUTCH keygen for any that arrived Pending without keypairs. The resume path (load_all_contacts) already does this for locally-stored contacts, but cloud/FGTW-merged contacts land here AFTER that ran — without this they sit Pending forever with no keypairs, no offer, no connection (exactly what broke after a []n nuke wiped the local vault and contacts came back only via cloud).
                     self.reseed_contact_pubkeys();
                     // Kick at most ONE keygen now; the rest are serialized by spawn_next_pending_keygen (called each tick) so we never run two McEliece keygens at once — two in parallel on launch starved the UI thread (the "first launch hangs" symptom). The Pending + keyless contacts are picked up one at a time as each keygen completes.
                     self.spawn_next_pending_keygen();
                 }
-                // Merge the friendship chains the worker loaded from disk into the live map. Without this, resumed contacts have no chains in self.friendship_chains and sending fails with "friendship chains missing" — even tho storage loaded them fine. Only add ids we don't already hold; an in-session chain (built at ceremony completion) is fresher than a disk copy, so never clobber it.
+                // Merge the friendship chains the worker loaded from disk into the live map. Without this, resumed contacts have no chains in self.core.friendship_chains and sending fails with "friendship chains missing" — even tho storage loaded them fine. Only add ids we don't already hold; an in-session chain (built at ceremony completion) is fresher than a disk copy, so never clobber it.
                 let mut merged_chains = 0usize;
                 for (fid, chains) in data.friendships {
-                    if !self.friendship_chains.iter().any(|(id, _)| *id == fid) {
-                        self.friendship_chains.push((fid, chains));
+                    if !self.core.friendship_chains.iter().any(|(id, _)| *id == fid) {
+                        self.core.friendship_chains.push((fid, chains));
                         merged_chains += 1;
                     }
                 }
@@ -309,7 +310,7 @@ impl PhotonApp {
                     crate::logf!(
                         "UI: merged {} friendship chain(s) from disk (total: {})",
                         merged_chains,
-                        self.friendship_chains.len()
+                        self.core.friendship_chains.len()
                     );
                     self.update_sync_records();
                 }
@@ -320,11 +321,11 @@ impl PhotonApp {
                 // A resume's load read no rows (handle_query.rs): a conversation it adds comes rows_pending, for the rows worker.
                 let mut rows_owed: Vec<crate::types::ConversationId> = Vec::new();
                 for conv in data.conversations {
-                    if !self.conversations.iter().any(|v| v.id() == conv.id()) {
+                    if !self.core.conversations.iter().any(|v| v.id() == conv.id()) {
                         if conv.rows_pending {
                             rows_owed.push(conv.id());
                         }
-                        self.conversations.push(conv);
+                        self.core.conversations.push(conv);
                         merged_convs += 1;
                     }
                 }
@@ -333,16 +334,16 @@ impl PhotonApp {
                     crate::logf!(
                         "UI: merged {} conversation(s) from disk (total: {})",
                         merged_convs,
-                        self.conversations.len()
+                        self.core.conversations.len()
                     );
                 }
                 // Group rosters the load worker read thru the group index (their chains and conversations rode the two merges above). Never clobber: an in-session roster has seen merge edges the disk copy may lack.
                 for (gid, roster, local) in data.groups {
-                    if !self.molecule_locals.iter().any(|(g, _)| *g == gid) {
-                        self.molecule_locals.push((gid, local));
+                    if !self.core.molecule_locals.iter().any(|(g, _)| *g == gid) {
+                        self.core.molecule_locals.push((gid, local));
                     }
-                    if !self.molecule_rosters.iter().any(|(g, _)| *g == gid) {
-                        self.molecule_rosters.push((gid, roster));
+                    if !self.core.molecule_rosters.iter().any(|(g, _)| *g == gid) {
+                        self.core.molecule_rosters.push((gid, roster));
                     }
                 }
                 // The members of those groups we never friended: their devices live in RAM only, so every load folds them again (molecules.rs fold_molecule_members).
@@ -351,8 +352,8 @@ impl PhotonApp {
                 // The old self conversation the worker handed over (it holds a photon and is no atom yet): founded in place as one, after the atoms (found_self_atom).
                 if let Some(us) = self.own_party_id() {
                     let nid = crate::types::Conversation::new([us]).id();
-                    if let Some(pos) = self.conversations.iter().position(|v| v.id() == nid && !v.is_molecule()) {
-                        let legacy = self.conversations.remove(pos);
+                    if let Some(pos) = self.core.conversations.iter().position(|v| v.id() == nid && !v.is_molecule()) {
+                        let legacy = self.core.conversations.remove(pos);
                         if legacy.messages.iter().any(|m| !m.is_control()) {
                             self.found_self_atom(legacy);
                         }
@@ -363,8 +364,8 @@ impl PhotonApp {
                     crate::storage::booted::note_boot(&mut self.booted, b);
                 }
                 for offer in data.bond_offers {
-                    if !self.bond_offers.iter().any(|o| o.molecule_id == offer.molecule_id) {
-                        self.bond_offers.push(offer);
+                    if !self.core.bond_offers.iter().any(|o| o.molecule_id == offer.molecule_id) {
+                        self.core.bond_offers.push(offer);
                     }
                 }
                 // Seed `our_reflexive` from FGTW's signed observation if we have nothing better yet. This is what lets `publish_self_peer_record` sign a record on a FIRST launch: until now it needed a peer-echoed pong, but a pong needs a reachable path, which needs an address a peer could learn, which needs a published record -- a cycle nothing could enter, which is why `PHONEBOOK:` never appeared in a log and gossip carried zero records.
@@ -380,8 +381,8 @@ impl PhotonApp {
                     self.seed_identity_count = data.seed_identity_count;
                 }
                 // Fleet weave: load persisted siblings if this attest path didn't come thru the resume loader (e.g. JOIN-flow first attest, or []u→re-attest), then re-fold OUR OWN chain — the members drain routes our hp to reconcile_fleet_siblings, which creates Pending sibling contacts for any member device we don't hold yet. Fires on every background refresh too, giving a ~30s catch-up cadence for fleet changes we missed.
-                if let Some(storage) = self.storage.as_ref().cloned() {
-                    if !self.contacts.iter().any(|c| c.is_sibling) {
+                if let Some(storage) = self.core.storage.as_ref().cloned() {
+                    if !self.core.contacts.iter().any(|c| c.is_sibling) {
                         let siblings = crate::storage::contacts::load_all_siblings(
                             data.handle_proof,
                             &storage,
@@ -396,11 +397,11 @@ impl PhotonApp {
                             for (fid, chains) in
                                 crate::storage::friendship::load_all_friendships(&fids, &storage)
                             {
-                                if !self.friendship_chains.iter().any(|(id, _)| *id == fid) {
-                                    self.friendship_chains.push((fid, chains));
+                                if !self.core.friendship_chains.iter().any(|(id, _)| *id == fid) {
+                                    self.core.friendship_chains.push((fid, chains));
                                 }
                             }
-                            self.contacts.extend(siblings);
+                            self.core.contacts.extend(siblings);
                             self.reseed_contact_pubkeys();
                         }
                     }
@@ -422,7 +423,7 @@ impl PhotonApp {
                 );
                 // AlreadyAttested is now sent ONLY on a CHAIN-PROVEN takeover: the worker fold-verified a fleet chain whose genesis identity is not ours (handle_query.rs verdict). This is the genuine takeover case, so clearing the contested roots is correct — an indeterminate result (fold/parse/transport error) arrives as QueryResult::Error below, which does NOT clear the session. Clear so the next launch can't auto-resume into the same rejection, and bail to the attest screen (even from an optimistic Ready).
                 tohu::clear_session();
-                self.session = None;
+                self.core.session = None;
                 self.state = AppState::Launch(LaunchState::Error(msg));
                 self.refocus_handle_select_all();
             }
@@ -433,8 +434,8 @@ impl PhotonApp {
                     "attestation refused: this device is fleet-locked",
                 );
                 tohu::clear_session();
-                self.session = None;
-                self.private_s = crate::crypto::blind::PrivateS::None;
+                self.core.session = None;
+                self.core.private_s = crate::crypto::blind::PrivateS::None;
                 self.pending_broadcast_signal = -1;
                 self.state = AppState::Launch(LaunchState::Locked);
                 // A locked device must not keep the handle in its field: the retained text would auto-populate the attest screen the retry pill returns to.
@@ -497,7 +498,7 @@ impl PhotonApp {
         }
     }
 
-    /// Handle a [`SearchResult`] from `HandleQuery::search`. On `Found`, build a `Contact` from the peer and append to `self.contacts` (skip if a contact with the same handle already exists; should be rare given `submit_add_friend` pre-checks, but the search races against attestation worker's contact load). Ends the in-flight hourglass and sets the result text shown below the search box: green "added {h}", red "not found" / "error: …".
+    /// Handle a [`SearchResult`] from `HandleQuery::search`. On `Found`, build a `Contact` from the peer and append to `self.core.contacts` (skip if a contact with the same handle already exists; should be rare given `submit_add_friend` pre-checks, but the search races against attestation worker's contact load). Ends the in-flight hourglass and sets the result text shown below the search box: green "added {h}", red "not found" / "error: …".
     pub(super) fn on_search_result(&mut self, result: crate::ui::state::SearchResult) {
         use crate::ui::state::SearchResult;
         // Search resolved — drop the hourglass regardless of which branch we take below.
@@ -509,7 +510,7 @@ impl PhotonApp {
                 let typed_pid = crate::crypto::clutch::identity_party_id(
                     &crate::types::Handle::to_identity_seed(&handle),
                 );
-                let already = self.contacts.iter().any(|c| c.handle_hash == typed_pid);
+                let already = self.core.contacts.iter().any(|c| c.handle_hash == typed_pid);
                 if already {
                     crate::logf!(
                         "search-result: '{}' already in contacts — skipping add",
@@ -530,7 +531,7 @@ impl PhotonApp {
                 .with_local_ip(peer.local_ip, peer.lan_port);
                 // §4.2 one-ceremony claim: the ADDING device owns this friendship's CLUTCH. The claim rides the roster entry this add is about to push, so siblings park instead of racing their own rounds at the friend.
                 contact.ceremony_owner =
-                    self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
+                    self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
                 // Self-contact: same identity, no key exchange needed.
                 let is_self = self.own_party_id()
                     == Some(contact.handle_hash);
@@ -547,27 +548,27 @@ impl PhotonApp {
                 crate::logf!(
                     "search-result: added contact '{}' (total: {})",
                     crate::fp(&contact.handle_proof).as_str(),
-                    self.contacts.len() + 1
+                    self.core.contacts.len() + 1
                 );
-                self.contacts.push(contact);
+                self.core.contacts.push(contact);
                 // Register the new contact (and its fleet, once refreshed) so the checker answers pings/knocks/offers from any of its devices — receiving from someone WE added is always legitimate.
                 self.reseed_contact_pubkeys();
                 self.spawn_contact_fleet_refresh(vec![their_handle_proof]);
                 if !is_self {
-                    let ci = self.contacts.len() - 1;
+                    let ci = self.core.contacts.len() - 1;
                     self.send_friend_knock(ci);
                     // THEIR KNOCK CAME FIRST (Jeff's log 2026-10-01): they added us before we added them, so their knock arrived as a stranger's and only its token survived. This add is the mutuality edge in that order — our knock just went out so their side flips too, and consent here lets the keygen queue arm the ceremony.
                     if let Some(us) = self.own_party_id() {
-                        let token = crate::crypto::clutch::derive_conversation_token(&[us, self.contacts[ci].handle_hash]);
+                        let token = crate::crypto::clutch::derive_conversation_token(&[us, self.core.contacts[ci].handle_hash]);
                         if let Some(pos) = self.stranger_knocks.iter().position(|t| *t == token) {
                             self.stranger_knocks.remove(pos);
-                            self.contacts[ci].consent_mutual = true;
-                            crate::logf!("CONSENT: {} knocked before we added them — mutual add confirmed by this add, arming the ceremony", crate::fp(&self.contacts[ci].handle_proof));
+                            self.core.contacts[ci].consent_mutual = true;
+                            crate::logf!("CONSENT: {} knocked before we added them — mutual add confirmed by this add, arming the ceremony", crate::fp(&self.core.contacts[ci].handle_proof));
                         }
                     }
                 }
-                if let Some(storage) = self.storage.as_ref() {
-                    if let Some(c) = self.contacts.last() {
+                if let Some(storage) = self.core.storage.as_ref() {
+                    if let Some(c) = self.core.contacts.last() {
                         if let Err(e) = crate::storage::contacts::save_contact(c, storage) {
                             crate::logf!("Failed to save contact: {}", e);
                         }

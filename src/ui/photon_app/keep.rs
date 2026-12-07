@@ -122,11 +122,11 @@ pub(super) fn select(mut rows: Vec<KeepRow>, limits: KeepLimits, now: i64, held:
 impl PhotonApp {
     /// Does this device follow the fleet's limits? Only by choice, as on the Beam page.
     pub(super) fn keep_follows_fleet(&self) -> bool {
-        self.fleet_settings.as_ref().is_some_and(|fs| fs.device_local(KEEP_KEYS[0]).is_some() && fs.linked(KEEP_KEYS[0]))
+        self.core.fleet_settings.as_ref().is_some_and(|fs| fs.device_local(KEEP_KEYS[0]).is_some() && fs.linked(KEEP_KEYS[0]))
     }
 
     fn keep_value(&self, key: &str) -> Option<vsf::VsfType> {
-        let fs = self.fleet_settings.as_ref()?;
+        let fs = self.core.fleet_settings.as_ref()?;
         if self.keep_follows_fleet() { fs.effective(key) } else { fs.device_local(key) }.cloned()
     }
 
@@ -167,7 +167,7 @@ impl PhotonApp {
         let follows = self.keep_follows_fleet();
         let key = KEEP_KEYS[i];
         let now = vsf::eagle_time_oscillations();
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         if !follows && fs.linked(key) {
             fs.set_link(key, false, now);
         }
@@ -184,7 +184,7 @@ impl PhotonApp {
             return;
         }
         let now = vsf::eagle_time_oscillations();
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         let mut changed = false;
         for key in KEEP_KEYS {
             // A key never written yet gets its own entry first, so "this device chose" is on record either way.
@@ -214,7 +214,7 @@ impl PhotonApp {
 
     /// The trim, on an edge (the session up, a limit changed, a recording or file landed or kept): the candidates go to a worker, which reads what is held here and lets go of what is past a limit.
     pub(super) fn keep_trim(&mut self, why: &str) {
-        if !self.keep_limits.any() || self.session.is_none() {
+        if !self.keep_limits.any() || self.core.session.is_none() {
             return;
         }
         // The trim weighs every held row of a kind together, oldest first; while the rows still load after Ready (rows_load.rs) it would let go of the oldest rows it can SEE, which are not the oldest held. The last conversation landing runs it.
@@ -226,6 +226,7 @@ impl PhotonApp {
             return;
         }
         let rows: Vec<KeepRow> = self
+            .core
             .conversations
             .iter()
             .flat_map(|c| c.messages.iter())

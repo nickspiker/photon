@@ -14,7 +14,7 @@ impl PhotonApp {
     /// The device-busy gate is the machine's input here, computed after the memory-hard proof so the binding marker is never a cheap handle oracle (2026-08-23 ticket).
     pub(super) fn join_look(&mut self, session: tohu::SessionIdentity) {
         self.end_join_flow();
-        let Some(me) = self.device_keypair.as_ref().map(|kp| kp.public.to_bytes()) else {
+        let Some(me) = self.core.device_keypair.as_ref().map(|kp| kp.public.to_bytes()) else {
             self.state = AppState::Launch(LaunchState::Error(tr(fgtw::text::Msg::NoDeviceKey).into_owned()));
             return;
         };
@@ -92,10 +92,10 @@ impl PhotonApp {
     /// A beacon under the handle being joined (the answer our beacon draws) is a fleet device heard; a sponsor's pick, its chain and its fan-out go where the join already parks them.
     pub(super) fn drain_joining_updates(&mut self) -> bool {
         use crate::network::status::StatusUpdate;
-        let me = self.device_keypair.as_ref().map(|kp| kp.public.to_bytes());
+        let me = self.core.device_keypair.as_ref().map(|kp| kp.public.to_bytes());
         let mut changed = false;
-        while let Some(update) = self.status_checker.as_ref().and_then(|c| c.try_recv()) {
-            let Some(hp) = self.add_join_hp.filter(|_| self.session.is_none()) else { continue };
+        while let Some(update) = self.core.status_checker.as_ref().and_then(|c| c.try_recv()) {
+            let Some(hp) = self.add_join_hp.filter(|_| self.core.session.is_none()) else { continue };
             match update {
                 StatusUpdate::LanPeerDiscovered { device_pubkey: Some(dk), handle_proof, lan_addr, .. } if handle_proof == hp && Some(dk) != me => {
                     self.join_heard(dk, lan_addr);
@@ -129,7 +129,7 @@ impl PhotonApp {
         if self.join_chain_asked.contains(&device) {
             return;
         }
-        let Some(kp) = self.device_keypair.clone() else { return };
+        let Some(kp) = self.core.device_keypair.clone() else { return };
         let Ok(frame) = crate::network::fgtw::protocol::build_fleet_req_vsf(&hp, &kp.public.to_bytes(), kp.secret.as_bytes()) else { return };
         self.join_chain_asked.push(device);
         crate::logf!("JOIN: {} spoke to us before any chain of the fleet landed; asking it for the chain", crate::fp(&device));
@@ -165,8 +165,8 @@ impl PhotonApp {
                     Some(addr) => {
                         crate::logf!("JOIN: handing our binding request to {} at {}", crate::fp(&to), addr);
                         // Our beacon goes to it first, straight: a device that started after our last beacon has not heard us, and it opens our request's transfer only for a device it heard under its handle.
-                        if let (Some(roots), Some(checker)) = (self.join_roots, self.status_checker.as_ref()) {
-                            let port = self.handle_query.as_ref().map(|h| h.port()).unwrap_or(crate::PHOTON_PORT);
+                        if let (Some(roots), Some(checker)) = (self.join_roots, self.core.status_checker.as_ref()) {
+                            let port = self.core.handle_query.as_ref().map(|h| h.port()).unwrap_or(crate::PHOTON_PORT);
                             checker.send_lan_unicast(roots.handle_proof, port, addr);
                         }
                         self.send_frame_direct(frame, to, addr, None);
@@ -174,13 +174,13 @@ impl PhotonApp {
                     None => crate::logf!("JOIN: no address for {}; the request waits for its beacon", crate::fp(&to)),
                 },
                 Do::LanBeacon => {
-                    let (Some(roots), Some(checker)) = (self.join_roots, self.status_checker.as_ref()) else { continue };
-                    let port = self.handle_query.as_ref().map(|h| h.port()).unwrap_or(crate::PHOTON_PORT);
+                    let (Some(roots), Some(checker)) = (self.join_roots, self.core.status_checker.as_ref()) else { continue };
+                    let port = self.core.handle_query.as_ref().map(|h| h.port()).unwrap_or(crate::PHOTON_PORT);
                     // One beacon under the handle: every fleet device on this network answers it straight back (the LanPeerDiscovered arm), and each answer is the machine's LanHeard.
                     checker.send_lan_broadcast(roots.handle_proof, port);
                 }
                 Do::Ble(Some(t)) => {
-                    let (Some(roots), Some(me)) = (self.join_roots, self.device_keypair.as_ref().map(|kp| kp.public.to_bytes())) else { continue };
+                    let (Some(roots), Some(me)) = (self.join_roots, self.core.device_keypair.as_ref().map(|kp| kp.public.to_bytes())) else { continue };
                     // The radio calls are the ones the sponsor's scan makes from this thread too; the guard stops the advert on every exit.
                     match self.join_beacon {
                         Some(_) => crate::network::pairing_beacon::reannounce(&roots.handle_proof, &me, t),
@@ -192,7 +192,7 @@ impl PhotonApp {
                 Do::HandFar { frame } => self.join_hand_far(frame),
                 Do::PostRegistry => self.join_post(),
                 Do::Withdraw => {
-                    let (Some(roots), Some(kp)) = (self.join_roots, self.device_keypair.clone()) else { continue };
+                    let (Some(roots), Some(kp)) = (self.join_roots, self.core.device_keypair.clone()) else { continue };
                     std::thread::spawn(move || {
                         if let Err(e) = crate::network::fgtw::fleet::bindreq_withdraw(&kp, &roots.handle_proof) {
                             crate::logf!("JOIN: the request's withdraw from fgtw.org failed (it lapses anyway): {}", e);
@@ -246,7 +246,7 @@ impl PhotonApp {
     /// The look-up names the fleet's devices and where each published itself (a brand-new device has no peer to ask, so this read is the first attest's own); each gets the request straight at its address (a sponsor with its Fleet page open admits it) and over its relay pipe, the path that crosses any NAT.
     /// The answer is whether any open pipe took it: only when none did, and nobody answered on this network, does fgtw.org's registry get it.
     fn join_hand_far(&mut self, frame: Vec<u8>) {
-        let (Some(roots), Some(tx), Some(kp)) = (self.join_roots, self.join_tx.clone(), self.device_keypair.clone()) else { return };
+        let (Some(roots), Some(tx), Some(kp)) = (self.join_roots, self.join_tx.clone(), self.core.device_keypair.clone()) else { return };
         self.join_far_frame = Some(frame.clone());
         let wake = self.event_proxy.clone();
         crate::network::http::runtime().spawn(async move {
@@ -358,7 +358,7 @@ impl PhotonApp {
     fn join_watch_start(&mut self) {
         use crate::network::fgtw::fleet;
         use std::sync::atomic::{AtomicBool, Ordering};
-        let (Some(session), Some(kp), Some(tx)) = (self.join_roots, self.device_keypair.clone(), self.join_tx.clone()) else { return };
+        let (Some(session), Some(kp), Some(tx)) = (self.join_roots, self.core.device_keypair.clone(), self.join_tx.clone()) else { return };
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         self.add_stop = Some(stop.clone());
         let registry = std::sync::Arc::new(AtomicBool::new(false));

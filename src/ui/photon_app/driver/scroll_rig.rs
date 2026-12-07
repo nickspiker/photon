@@ -75,13 +75,13 @@ impl Rig {
         let me = [1u8; 32];
         let them = [2u8; 32];
         r.app.set_device_keypair(crate::network::fgtw::derive_device_keypair(&[7u8; 32]));
-        r.app.photon_keys = Some(crate::crypto::photon_keys::PhotonKeys::new([9u8; 32], [8u8; 32], me, Vec::new(), None));
+        r.app.core.photon_keys = Some(crate::crypto::photon_keys::PhotonKeys::new([9u8; 32], [8u8; 32], me, Vec::new(), None));
         for k in 0..64u8 {
             let mut pid = them;
             pid[31] = k;
             let mut c = crate::types::Contact::from_pin([0u8; 64], [k ^ 0x5a; 32], pid, None);
             c.published_name = format!("Person {}", (b'A' + (k % 26)) as char);
-            r.app.contacts.push(c);
+            r.app.core.contacts.push(c);
         }
         let mut conv = crate::types::Conversation::new([me, them]);
         let words = ["so", "the", "beam", "landed", "on", "the", "pro", "and", "scrolling", "feels", "almost", "right", "but", "not", "quite", "yet", "today"];
@@ -99,7 +99,7 @@ impl Rig {
         }
         conv.hydrated = true;
         r.app.active_conversation = Some(conv.id());
-        r.app.conversations.push(conv);
+        r.app.core.conversations.push(conv);
         r.app.state = screen;
         r
     }
@@ -294,7 +294,7 @@ fn cold_marks(warm: bool) {
     let t0 = std::time::Instant::now();
     let mut r = Rig::new(AppState::Ready);
     if warm {
-        super::super::prewarm_marks(r.app.contacts.iter().map(|c| super::super::proof_gradient_seed(&c.handle_proof)).collect(), None);
+        super::super::prewarm_marks(r.app.core.contacts.iter().map(|c| super::super::proof_gradient_seed(&c.handle_proof)).collect(), None);
     }
     let mut t = Tally::default();
     let mut every: Option<u32> = None;
@@ -310,7 +310,7 @@ fn cold_marks(warm: bool) {
         }
         // The rows this frame left on the screen, and how many of them wear their mark.
         let rows: Vec<u64> = r.app.ready_rings.iter().filter_map(|d| match d.key {
-            super::super::render::RingKey::Contact(id) => r.app.contacts.iter().find(|c| c.id == id).map(|c| super::super::proof_gradient_seed(&c.handle_proof)),
+            super::super::render::RingKey::Contact(id) => r.app.core.contacts.iter().find(|c| c.id == id).map(|c| super::super::proof_gradient_seed(&c.handle_proof)),
             _ => None,
         }).collect();
         let held = rows.iter().filter(|s| before.contains(s)).count();
@@ -352,7 +352,7 @@ fn at_rest(age_secs: i64) -> Rig {
     crate::set_num_base(crate::NumBase::Arabic);
     let mut r = Rig::new(AppState::Conversation);
     let now = vsf::eagle_time_oscillations();
-    let conv = r.app.conversations.last_mut().unwrap();
+    let conv = r.app.core.conversations.last_mut().unwrap();
     let n = conv.messages.len() as i64;
     for (i, m) in conv.messages.iter_mut().enumerate() {
         m.timestamp = now - (age_secs + (n - 1 - i as i64) * 60) * crate::OSC_PER_SEC;
@@ -373,13 +373,13 @@ fn older_page(before: i64, rows: i64) -> Vec<crate::network::history_pages::Hist
 
 /// Where the open conversation sits among the conversations (a tick may found others beside it).
 fn open_pos(r: &Rig) -> usize {
-    r.app.conversations.iter().position(|v| Some(v.id()) == r.app.active_conversation).expect("the rig opens its conversation")
+    r.app.core.conversations.iter().position(|v| Some(v.id()) == r.app.active_conversation).expect("the rig opens its conversation")
 }
 
 /// One page merged into the open conversation as the history page handler merges it: the merge, then the frame its changed rows ask for (`ask_frame_for_rows`).
 fn merge_page(r: &mut Rig, rows: &[crate::network::history_pages::HistoryRow]) -> usize {
     let pos = open_pos(r);
-    let m = super::super::conversation::merge_pair_page_rows(&mut r.app.conversations[pos], rows, true);
+    let m = super::super::conversation::merge_pair_page_rows(&mut r.app.core.conversations[pos], rows, true);
     r.app.ask_frame_for_rows(pos, &m.drawn, false);
     m.drawn.len()
 }
@@ -401,7 +401,7 @@ fn conversation_backfill_at_the_pros_size() {
     let pages = |r: &mut Rig, t: &mut Tally| {
         let mut landed = 0;
         for _ in 0..12 {
-            let oldest = r.app.conversations[pos].messages[0].timestamp;
+            let oldest = r.app.core.conversations[pos].messages[0].timestamp;
             landed += merge_page(r, &older_page(oldest, 50));
             for _ in 0..4 {
                 r.frame(t);
@@ -412,7 +412,7 @@ fn conversation_backfill_at_the_pros_size() {
     let mut t = Tally::default();
     let landed = pages(&mut r, &mut t);
     report("twelve pages of older rows landing at rest", &t);
-    println!("  {landed} rows landed, the conversation holds {}", r.app.conversations[pos].messages.len());
+    println!("  {landed} rows landed, the conversation holds {}", r.app.core.conversations[pos].messages.len());
     assert_eq!(landed, 12 * 50);
     assert_eq!(t.frames, 0, "rows above the screen draw nothing");
     assert!(r.scratch == held, "the frame the host holds is untouched");

@@ -72,7 +72,7 @@ impl PhotonApp {
         if !self.drafts_loaded {
             return;
         }
-        let Some(storage) = self.storage.as_ref().cloned() else {
+        let Some(storage) = self.core.storage.as_ref().cloned() else {
             return;
         };
         self.draft_dirty_since = None;
@@ -98,7 +98,7 @@ impl PhotonApp {
 
     /// Conversations that exist only between two of our own devices (sibling chats): their ids mean nothing elsewhere, so their drafts stay on this device.
     fn device_pair_conversations(&self) -> crate::linear_map::SortedSet<[u8; 32]> {
-        self.contacts.iter().filter(|c| c.is_sibling).filter_map(|c| c.friendship_id.map(|f| *f.as_bytes())).collect()
+        self.core.contacts.iter().filter(|c| c.is_sibling).filter_map(|c| c.friendship_id.map(|f| *f.as_bytes())).collect()
     }
 
     /// THE FLEET'S DRAFTS (Nick 2026-10-15: "upon draft save I think that should sync fleetwide… timestamp it so if it's newer than text already in the box, REPLACE!"): every save edge also puts each draft into the fleet state as `draft.<conversation>` — sealed with the fleet key, stamped with the draft's own last-edit time, so the newest edit wins on every device — and a draft that went away (a send, a clear) becomes a tombstone. Only what moved is written; the slot is pushed off the UI thread.
@@ -109,7 +109,7 @@ impl PhotonApp {
         let local_only = self.device_pair_conversations();
         let now = vsf::eagle_time_oscillations();
         let drafts = self.drafts.clone();
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         let mut changed = 0usize;
         for (conv, d) in &drafts {
             if local_only.contains(conv.as_bytes()) {
@@ -142,7 +142,7 @@ impl PhotonApp {
             return;
         }
         crate::logf!("DRAFTS: {} draft change(s) to the fleet", changed);
-        if let (Some(fs), Some(storage)) = (self.fleet_settings.as_ref(), self.storage.as_ref().cloned()) {
+        if let (Some(fs), Some(storage)) = (self.core.fleet_settings.as_ref(), self.core.storage.as_ref().cloned()) {
             let snapshot = fs.clone();
             queue_job(&self.seal_job_tx, move || {
                 if let Err(e) = crate::storage::fleet_settings::save_fleet_settings(&snapshot, &storage) {
@@ -158,7 +158,7 @@ impl PhotonApp {
         if !self.drafts_loaded {
             return; // the load's arrival merges
         }
-        let Some(fs) = self.fleet_settings.as_ref() else { return };
+        let Some(fs) = self.core.fleet_settings.as_ref() else { return };
         let local_only = self.device_pair_conversations();
         let mut incoming: Vec<(crate::types::ConversationId, i64, Option<crate::storage::drafts::Draft>)> = Vec::new();
         for e in fs.global.iter().filter(|e| e.key.starts_with(DRAFT_KEY_PREFIX)) {
@@ -253,7 +253,7 @@ impl PhotonApp {
     /// The draft write deadline, for the wake schedule.
     /// None while persist_drafts would refuse (vault copy not loaded yet, or no vault): a deadline it cannot clear would sit in the past and spin the loop, and the load's arrival is the edge that writes instead.
     pub(super) fn draft_deadline(&self) -> Option<Instant> {
-        if !self.drafts_loaded || self.storage.is_none() {
+        if !self.drafts_loaded || self.core.storage.is_none() {
             return None;
         }
         self.draft_dirty_since.map(|t| t + DRAFT_WRITE_AFTER)
@@ -262,7 +262,7 @@ impl PhotonApp {
     /// Per tick: load the vault's drafts once, put the open conversation's draft back, notice edits, and write on the deadline. Returns whether the compose bar changed.
     pub(super) fn drafts_tick(&mut self, now: Instant, text: &mut fluor::text::TextRenderer) -> bool {
         if !self.drafts_loaded && !self.drafts_loading {
-            if let Some(storage) = self.storage.as_ref().cloned() {
+            if let Some(storage) = self.core.storage.as_ref().cloned() {
                 self.drafts_loading = true;
                 let (tx, rx) = std::sync::mpsc::channel();
                 self.drafts_rx = Some(rx);

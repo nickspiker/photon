@@ -38,7 +38,7 @@ impl PhotonApp {
             crate::log("GROUP AVATAR: ignored — not attested yet");
             return;
         };
-        if !self.molecule_rosters.iter().any(|(g, _)| *g == gid) {
+        if !self.core.molecule_rosters.iter().any(|(g, _)| *g == gid) {
             return;
         }
         crate::logf!("GROUP AVATAR: making {}'s picture from {} bytes", hex::encode(&gid.0[..4]), image_bytes.len());
@@ -87,13 +87,13 @@ impl PhotonApp {
         let (Some(our_pid), Some(seed)) = (self.own_party_id(), self.device_seed()) else {
             return false;
         };
-        let Some(pos) = self.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
+        let Some(pos) = self.core.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
             return false;
         };
         let rec = crate::types::molecule::avatar_record(our_pid, image, &seed);
         let mut posted = crate::types::molecule::Roster::default();
         posted.merge_avatar(rec.clone());
-        if !self.molecule_rosters[pos].1.merge_avatar(rec) {
+        if !self.core.molecule_rosters[pos].1.merge_avatar(rec) {
             return false;
         }
         self.persist_molecule(&gid);
@@ -140,7 +140,7 @@ impl PhotonApp {
             return;
         }
         let Some(seed) = self.messenger_root() else { return };
-        let named: Vec<[u8; 32]> = self.molecule_rosters.iter().filter_map(|(_, r)| r.avatar_image()).collect();
+        let named: Vec<[u8; 32]> = self.core.molecule_rosters.iter().filter_map(|(_, r)| r.avatar_image()).collect();
         self.group_faces.retain(|f| named.contains(&f.image));
         for image in named {
             if self.group_faces.iter().any(|f| f.image == image) || self.group_faces_decoding.contains(&image) || self.group_faces_unreadable.contains(&image) {

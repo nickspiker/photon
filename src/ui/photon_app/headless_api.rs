@@ -140,8 +140,8 @@ impl PhotonApp {
     }
 
     fn cmd_status(&self) -> Vec<u8> {
-        let mut msg = format!("{}; attested: {}, contacts: {}", self.launch_words(), if tohu::session().is_some() { "yes" } else { "no" }, self.contacts.len());
-        msg.push_str(&format!("; unsent: {}", self.pending_sends.len()));
+        let mut msg = format!("{}; attested: {}, contacts: {}", self.launch_words(), if tohu::session().is_some() { "yes" } else { "no" }, self.core.contacts.len());
+        msg.push_str(&format!("; unsent: {}", self.core.pending_sends.len()));
         // The last add's verdict (found / not found / error) is the search status line the GUI would draw.
         if let Some((words, _)) = self.search_status.as_ref() {
             msg.push_str(&format!("; last add: {words}"));
@@ -185,6 +185,7 @@ impl PhotonApp {
 
     fn cmd_contacts(&self) -> Vec<u8> {
         let items = self
+            .core
             .contacts
             .iter()
             .enumerate()
@@ -215,10 +216,10 @@ impl PhotonApp {
     fn contact_named(&self, to: Option<&str>) -> Result<usize, String> {
         let to = to.ok_or("no contact named")?;
         if let Ok(i) = to.parse::<usize>() {
-            return if i < self.contacts.len() { Ok(i) } else { Err(format!("no contact at index {i}")) };
+            return if i < self.core.contacts.len() { Ok(i) } else { Err(format!("no contact at index {i}")) };
         }
         let want = to.to_lowercase();
-        let hits: Vec<usize> = (0..self.contacts.len()).filter(|&i| self.contacts[i].display_name().to_lowercase() == want).collect();
+        let hits: Vec<usize> = (0..self.core.contacts.len()).filter(|&i| self.core.contacts[i].display_name().to_lowercase() == want).collect();
         match hits.as_slice() {
             [one] => Ok(*one),
             [] => Err(format!("no contact named '{to}'")),
@@ -231,7 +232,7 @@ impl PhotonApp {
             Ok(ci) => ci,
             Err(e) => return refuse(&e),
         };
-        let Some(id) = self.our_party_id(&self.contacts[ci]).map(|us| self.contacts[ci].conversation(&us).id()) else {
+        let Some(id) = self.our_party_id(&self.core.contacts[ci]).map(|us| self.core.contacts[ci].conversation(&us).id()) else {
             return refuse("not attested yet");
         };
         let Some(conv) = self.conv_by_id(id) else {
@@ -263,14 +264,14 @@ impl PhotonApp {
             return refuse("not attested yet");
         }
         // A new friend has only the bond (docs/conversations.md D8, "adding a friend creates the bond only"): the pair conversation is founded when someone taps Message. A send IS that tap — without it the row stays held forever for lack of a conversation chain. Founding waits for the bond itself if the key exchange is still running (found_when_bonded).
-        if self.contacts[ci].friendship_id.is_none() && !self.contacts[ci].is_sibling {
+        if self.core.contacts[ci].friendship_id.is_none() && !self.core.contacts[ci].is_sibling {
             self.found_pair_conversation(ci);
         }
-        let Some(id) = self.our_party_id(&self.contacts[ci]).map(|us| self.contacts[ci].conversation(&us).id()) else {
+        let Some(id) = self.our_party_id(&self.core.contacts[ci]).map(|us| self.core.contacts[ci].conversation(&us).id()) else {
             return refuse("not attested yet");
         };
-        let name = self.contacts[ci].display_name();
-        let key_ready = self.contacts[ci].clutch_state == crate::types::ClutchState::Complete && self.contacts[ci].friendship_id.is_some();
+        let name = self.core.contacts[ci].display_name();
+        let key_ready = self.core.contacts[ci].clutch_state == crate::types::ClutchState::Complete && self.core.contacts[ci].friendship_id.is_some();
         if !self.send_row(id, text, None, None) {
             return refuse("the send was refused");
         }

@@ -169,8 +169,9 @@ impl PhotonApp {
         }
         self.release_unsynced_dirty = false;
         // The conversations the sync records cover, as update_sync_records publishes them: a group still waiting for its root advertises nothing, so nothing is compared for it.
-        let covered: Vec<FriendshipId> = self.friendship_chains.iter().filter(|(_, c)| !(c.molecule && c.awaiting_root())).map(|(f, _)| *f).collect();
+        let covered: Vec<FriendshipId> = self.core.friendship_chains.iter().filter(|(_, c)| !(c.molecule && c.awaiting_root())).map(|(f, _)| *f).collect();
         let ours: Vec<(FriendshipId, u32, [u8; 32])> = self
+            .core
             .conversations
             .iter_mut()
             .filter(|v| !v.rows_pending && covered.contains(&v.id()))
@@ -183,7 +184,7 @@ impl PhotonApp {
         let seen: Vec<(FriendshipId, u32, [u8; 32])> = self
             .sibling_rows_seen
             .iter()
-            .filter(|((_, dev), _)| self.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(dev)))
+            .filter(|((_, dev), _)| self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(dev)))
             .map(|((f, _), (n, d))| (*f, *n, *d))
             .collect();
         let counted = rows_only_here(&ours, &seen);
@@ -204,7 +205,7 @@ impl PhotonApp {
         }
         // Every candidate row in order, then ONE sort keeps the first row per blob (an insert per row into a sorted set shifted it every time — quadratic over a long history).
         let mut all: Vec<HeldItem> = Vec::new();
-        for conv in &self.conversations {
+        for conv in &self.core.conversations {
             for m in &conv.messages {
                 if m.deleted || m.is_control() {
                     continue;
@@ -260,8 +261,8 @@ impl PhotonApp {
         if self.release_when_copied
             && self.holdings_check.is_none()
             && !self.depart_asking()
-            && self.session.is_some()
-            && self.device_keypair.is_some()
+            && self.core.session.is_some()
+            && self.core.device_keypair.is_some()
             && self.fleet_key_ram_only().is_some()
         {
             crate::log("HOLDINGS: copy-then-release pending from before — checking again");
@@ -286,7 +287,7 @@ impl PhotonApp {
             Some(HoldingsCheck { ask_frame: Some(frame), asked_at: Some(at), asked, answers, reasked, .. }) => asked
                 .iter()
                 .filter(|d| !answers.contains_key(*d) && !reasked.contains(*d))
-                .filter(|d| self.contacts.iter().any(|c| c.is_sibling && c.knows_device(d) && c.last_heard.is_some_and(|h| h > *at)))
+                .filter(|d| self.core.contacts.iter().any(|c| c.is_sibling && c.knows_device(d) && c.last_heard.is_some_and(|h| h > *at)))
                 .map(|d| (*d, frame.clone()))
                 .collect(),
             _ => Vec::new(),
@@ -303,8 +304,9 @@ impl PhotonApp {
 
     fn holdings_send_ask(&mut self, held: SortedSet<[u8; 32]>) {
         let key = self.fleet_key_ram_only();
-        let me = self.device_keypair.as_ref().map(|kp| (kp.public.to_bytes(), *kp.secret.as_bytes()));
+        let me = self.core.device_keypair.as_ref().map(|kp| (kp.public.to_bytes(), *kp.secret.as_bytes()));
         let siblings: Vec<[u8; 32]> = self
+            .core
             .contacts
             .iter()
             .filter(|c| c.is_sibling && !c.locked_out)
@@ -372,7 +374,7 @@ impl PhotonApp {
     }
 
     fn holdings_send_missing(&self, nonce: [u8; 32], to: [u8; 32], addr: std::net::SocketAddr, missing: &[[u8; 32]]) {
-        let (Some(key), Some(kp), Some(checker)) = (self.fleet_key_ram_only(), self.device_keypair.as_ref(), self.status_checker.as_ref()) else {
+        let (Some(key), Some(kp), Some(checker)) = (self.fleet_key_ram_only(), self.core.device_keypair.as_ref(), self.core.status_checker.as_ref()) else {
             return;
         };
         let frame = kete::encrypt_bytes(&missing.concat(), &holdings_key(&key)).and_then(|sealed| {
@@ -398,7 +400,7 @@ impl PhotonApp {
     fn holdings_start_pull_job(&mut self, s: HoldingsServe) {
         // Every (blob, contact) in order, sorted once with the first contact kept per blob (inserting one by one into the sorted map was quadratic).
         let mut pairs: Vec<([u8; 32], usize)> = Vec::new();
-        for ci in 0..self.contacts.len() {
+        for ci in 0..self.core.contacts.len() {
             let Some(conv) = self.conv_of(ci) else { continue };
             for m in conv.messages.iter().filter(|m| !m.deleted) {
                 if let Some(f) = m.file.as_ref() {
@@ -481,7 +483,7 @@ impl PhotonApp {
     /// LEAVER: ask the most complete sibling to fetch the at-risk set from us now. False when there is nothing to pull or nobody to pull it.
     fn holdings_pull_start(&mut self) -> bool {
         let key = self.fleet_key_ram_only();
-        let me = self.device_keypair.as_ref().map(|kp| (kp.public.to_bytes(), *kp.secret.as_bytes()));
+        let me = self.core.device_keypair.as_ref().map(|kp| (kp.public.to_bytes(), *kp.secret.as_bytes()));
         let Some(check) = self.holdings_check.as_mut() else { return false };
         let (Some(held), Some(target)) = (check.held.as_ref(), pull_target(&check.answers)) else { return false };
         let lacks = &check.answers[&target];
@@ -517,7 +519,7 @@ impl PhotonApp {
         if !self.release_when_copied || self.depart_asking() {
             return false;
         }
-        let safe = view(self.holdings_check.as_ref(), &self.contacts).is_some_and(|s| matches!(s.view, HoldingsView::Safe));
+        let safe = view(self.holdings_check.as_ref(), &self.core.contacts).is_some_and(|s| matches!(s.view, HoldingsView::Safe));
         if safe {
             crate::log("HOLDINGS: every item has a second home — sending the departure request");
             self.set_release_when_copied(false);
@@ -558,7 +560,7 @@ impl PhotonApp {
             return;
         }
         let now = vsf::eagle_time_oscillations();
-        let fs = self.fleet_settings.as_mut().unwrap();
+        let fs = self.core.fleet_settings.as_mut().unwrap();
         if fs.linked(RELEASE_WHEN_COPIED) {
             fs.set_link(RELEASE_WHEN_COPIED, false, now);
         }
@@ -570,6 +572,7 @@ impl PhotonApp {
     /// The flag as stored (absent = off), read where settings apply.
     pub(super) fn load_release_when_copied(&mut self) {
         self.release_when_copied = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.device_local(RELEASE_WHEN_COPIED))

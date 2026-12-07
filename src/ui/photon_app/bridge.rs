@@ -372,6 +372,7 @@ impl PhotonApp {
     /// Open a command conversation with a specific sibling DEVICE (the Bridge button). Siblings aren't listed as ordinary conversations, but they ARE contacts — find the one carrying this device pubkey and open it, so the chat-as-shell path (`$ cmd`) has a per-device surface. A seed hint message is inserted the first time so the screen isn't blank.
     pub(super) fn open_bridge_conversation(&mut self, device: [u8; 32]) {
         let idx = self
+            .core
             .contacts
             .iter()
             .position(|c| c.is_sibling && c.device_key() == Some(device));
@@ -385,8 +386,9 @@ impl PhotonApp {
         if let Some(conv) = self.conv_mut_of(ci) {
             conv.messages.clear();
         }
-        if let Some(fid) = self.contacts.get(ci).and_then(|c| c.friendship_id) {
+        if let Some(fid) = self.core.contacts.get(ci).and_then(|c| c.friendship_id) {
             if let Some((_, chains)) = self
+                .core
                 .friendship_chains
                 .iter_mut()
                 .find(|(id, _)| *id == fid)
@@ -430,7 +432,7 @@ impl PhotonApp {
     /// With the host's Shell switch off (the default) the command is never run: the executor answers the row with the refusal text instead, so the operator reads WHY at the terminal rather than waiting on silence.
     #[cfg(all(unix, not(target_os = "android")))]
     pub(super) fn run_bridge_command_chat(&mut self, ci: usize, cmd: &str, cmd_ts: i64) {
-        let Some((contact, dev)) = self.contacts.get(ci).and_then(|c| Some((c.id, c.device_key()?))) else {
+        let Some((contact, dev)) = self.core.contacts.get(ci).and_then(|c| Some((c.id, c.device_key()?))) else {
             return;
         };
         self.ensure_bridge_exec();
@@ -450,7 +452,7 @@ impl PhotonApp {
         self.bridge_shell = on;
         let now = vsf::eagle_time_oscillations();
         if self.ensure_fleet_settings() {
-            let fs = self.fleet_settings.as_mut().unwrap();
+            let fs = self.core.fleet_settings.as_mut().unwrap();
             if fs.linked(BRIDGE_SHELL_KEY) {
                 fs.set_link(BRIDGE_SHELL_KEY, false, now);
             }
@@ -464,6 +466,7 @@ impl PhotonApp {
     /// The Shell switch, read at session start: absent = off.
     pub(super) fn load_bridge_shell(&mut self) {
         self.bridge_shell = self
+            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.device_local(BRIDGE_SHELL_KEY))
@@ -474,7 +477,7 @@ impl PhotonApp {
     /// A BridgeCtl row arrived (the operator pressed Stop): signal the in-flight command's descendant tree — never bash, so the session and its cwd survive the interrupt. A late arrival after completion finds an empty tree and is a natural no-op.
     #[cfg(all(unix, not(target_os = "android")))]
     pub(super) fn bridge_interrupt_host(&mut self, ci: usize, sig: u64, target: i64) {
-        let Some(dev) = self.contacts.get(ci).and_then(|c| c.device_key()) else {
+        let Some(dev) = self.core.contacts.get(ci).and_then(|c| c.device_key()) else {
             return;
         };
         let pid = self
@@ -577,6 +580,7 @@ impl PhotonApp {
     /// CLIENT side, any platform: a command is in flight but its HOST has gone dark — stamp the streamed row closed with a loud notice, once. The deploy case (field 2026-08-26): a self-restarting command kills the host's photon, the bridge worker and its stream die with it (the command itself survives detached), and no final can ever arrive — the client sat frozen on the first seconds of output with a Stop button that no-ops. The offline verdict is the edge; stamping `bridge_exit` ends the in-flight state idempotently (the stamp itself makes the next pass a no-op).
     pub(super) fn bridge_watch_stream_loss(&mut self) {
         let lost: Vec<(usize, i64)> = self
+            .core
             .contacts
             .iter()
             .enumerate()
@@ -641,12 +645,13 @@ impl PhotonApp {
     /// Host received a BridgeReset (the peer opened the bridge) → drop that sibling's shell so the next command respawns fresh.
     #[cfg(all(unix, not(target_os = "android")))]
     pub(super) fn reset_bridge_shell(&mut self, ci: usize) {
-        let Some(dev) = self.contacts.get(ci).and_then(|c| c.device_key()) else {
+        let Some(dev) = self.core.contacts.get(ci).and_then(|c| c.device_key()) else {
             return;
         };
         // Symmetric with the client's open: abandon any stale in-flight OUTPUT frames via lane rotation (NEVER a bare pending clear — that leaves a mid-chain hash hole the peer buffers behind forever; see open_bridge_conversation). Replies from the prior session stop retransmitting into the freshly-wiped screen.
-        if let Some(fid) = self.contacts.get(ci).and_then(|c| c.friendship_id) {
+        if let Some(fid) = self.core.contacts.get(ci).and_then(|c| c.friendship_id) {
             if let Some((_, chains)) = self
+                .core
                 .friendship_chains
                 .iter_mut()
                 .find(|(id, _)| *id == fid)
@@ -780,10 +785,10 @@ impl PhotonApp {
                     .map_or(false, |t| t.elapsed() < std::time::Duration::from_secs(1));
                 // ONE delta in flight per feed, gated on ITS OWN ACK edge — the whole-lane pending count starved the feed behind fleet-sync chatter (the silent v82 deploy, 2026-09-03). The ACK arriving is the wake edge that ships the next spool; a parked spool keeps accumulating, nothing is lost.
                 let prev_unacked = self.bridge_partial_inflight.get(&e.contact).map_or(false, |&et| {
-                    self.contacts
+                    self.core.contacts
                         .get(ci)
                         .and_then(|c| c.friendship_id)
-                        .and_then(|fid| self.friendship_chains.iter().find(|(id, _)| *id == fid))
+                        .and_then(|fid| self.core.friendship_chains.iter().find(|(id, _)| *id == fid))
                         .map_or(false, |(_, ch)| ch.pending_messages.iter().any(|m| m.eagle_time == et))
                 });
                 if recently || prev_unacked {
@@ -862,7 +867,7 @@ impl PhotonApp {
             return;
         };
         if Self::unattended_enabled() {
-            if let Some(session) = self.session.as_ref() {
+            if let Some(session) = self.core.session.as_ref() {
                 let stored = tohu::seal_reboot_capsule(session)
                     .map_err(|e| e.to_string())
                     .and_then(|bytes| vault.write_device(Self::REBOOT_CAPSULE_ENTRY, &bytes).map_err(|e| e.to_string()));
@@ -898,7 +903,7 @@ impl PhotonApp {
             return;
         };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let Some(contact) = self.contacts.get(ci).map(|c| c.id) else {
+        let Some(contact) = self.core.contacts.get(ci).map(|c| c.id) else {
             return;
         };
         if name.is_empty() {
@@ -938,7 +943,7 @@ impl PhotonApp {
                 crate::log("PIGEON: the sibling was removed before its drop was ready — not sent");
                 continue;
             };
-            let Some(device) = self.contacts[ci].device_key() else {
+            let Some(device) = self.core.contacts[ci].device_key() else {
                 continue;
             };
             let wire = crate::network::message_package::BridgeWire {
@@ -960,7 +965,7 @@ impl PhotonApp {
             return;
         };
         let (device, addr_pair, relay_to, token) = {
-            let Some(c) = self.contacts.get(ci) else {
+            let Some(c) = self.core.contacts.get(ci) else {
                 return;
             };
             let Some(device) = c.device_key() else {
@@ -974,7 +979,7 @@ impl PhotonApp {
             crate::log("PIGEON: no fleet key — cannot seal");
             return;
         };
-        let (Some(kp), Some(checker)) = (self.device_keypair.as_ref(), self.status_checker.as_ref()) else {
+        let (Some(kp), Some(checker)) = (self.core.device_keypair.as_ref(), self.core.status_checker.as_ref()) else {
             return;
         };
         let (kp_pub, kp_sec) = (*kp.public.as_bytes(), *kp.secret.as_bytes());
@@ -1017,7 +1022,7 @@ impl PhotonApp {
 
     /// CLIENT: the host's repair ask — serve exactly the slots it named. Only a device of this fleet may ask.
     pub(super) fn on_pigeon_want(&mut self, hash: [u8; 32], want: Vec<u32>, from: [u8; 32]) {
-        let Some(ci) = self.contacts.iter().position(|c| c.is_sibling && c.device_key() == Some(from)) else {
+        let Some(ci) = self.core.contacts.iter().position(|c| c.is_sibling && c.device_key() == Some(from)) else {
             return;
         };
         crate::logf!("PIGEON: host {} asks for {} slot(s) of {}…", crate::fp(&from), want.len(), hex::encode(&hash[..4]));
@@ -1026,7 +1031,7 @@ impl PhotonApp {
 
     /// HOST: the announcement row landed — open (or resume) the spool under the fleet key, keyed to the announcing device. The spool may already be open (its first chunk beat the row): then the row only supplies the name, and a pigeon that was whole and nameless lands now.
     pub(super) fn on_pigeon_announced(&mut self, ci: usize, p: crate::network::message_package::BridgePigeon) {
-        let Some(dev) = self.contacts.get(ci).and_then(|c| c.device_key()) else {
+        let Some(dev) = self.core.contacts.get(ci).and_then(|c| c.device_key()) else {
             return;
         };
         let Some(wire_key) = self.fleet_key_cached() else {
@@ -1049,7 +1054,7 @@ impl PhotonApp {
     /// HOST: one sealed chunk off the wire. The FIRST chunk of an unknown pigeon opens its spool from the frame's own size and sealed name (any arrival order now lands); each accepted chunk advances the bar, answers the sender with a thinned pigeon_ack, and the last one lands the file.
     pub(super) fn on_pigeon_chunk(&mut self, hash: [u8; 32], index: u32, sealed: Vec<u8>, size: Option<u64>, sealed_name: Option<Vec<u8>>, signer: [u8; 32]) {
         if !self.pigeon_rx.holds(&hash) {
-            if !self.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(signer)) {
+            if !self.core.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(signer)) {
                 return;
             }
             let Some(size) = size else {
@@ -1100,13 +1105,13 @@ impl PhotonApp {
     }
 
     fn send_pigeon_ack(&mut self, hash: &[u8; 32], got: u32, of: u32, to: [u8; 32]) {
-        let Some(ci) = self.contacts.iter().position(|c| c.is_sibling && c.device_key() == Some(to)) else {
+        let Some(ci) = self.core.contacts.iter().position(|c| c.is_sibling && c.device_key() == Some(to)) else {
             return;
         };
-        let (Some(kp), Some(checker)) = (self.device_keypair.as_ref(), self.status_checker.as_ref()) else {
+        let (Some(kp), Some(checker)) = (self.core.device_keypair.as_ref(), self.core.status_checker.as_ref()) else {
             return;
         };
-        let c = &self.contacts[ci];
+        let c = &self.core.contacts[ci];
         let relay_to = relay_unless_direct_trusted(c, crate::network::udp::get_local_ip());
         let (peer_addr, alt_addr) = c.race_addrs().unwrap_or((crate::network::status::RELAY_ADDR, None));
         match crate::network::fgtw::protocol::build_pigeon_ack_vsf(&c.handle_hash, hash, got, of, kp.public.as_bytes(), kp.secret.as_bytes()) {
@@ -1120,13 +1125,13 @@ impl PhotonApp {
         let Some((want, dev)) = self.pigeon_rx.want(hash) else {
             return;
         };
-        let Some(ci) = self.contacts.iter().position(|c| c.is_sibling && c.device_key() == Some(dev)) else {
+        let Some(ci) = self.core.contacts.iter().position(|c| c.is_sibling && c.device_key() == Some(dev)) else {
             return;
         };
-        let (Some(kp), Some(checker)) = (self.device_keypair.as_ref(), self.status_checker.as_ref()) else {
+        let (Some(kp), Some(checker)) = (self.core.device_keypair.as_ref(), self.core.status_checker.as_ref()) else {
             return;
         };
-        let c = &self.contacts[ci];
+        let c = &self.core.contacts[ci];
         let relay_to = relay_unless_direct_trusted(c, crate::network::udp::get_local_ip());
         let (peer_addr, alt_addr) = c.race_addrs().unwrap_or((crate::network::status::RELAY_ADDR, None));
         match crate::network::fgtw::protocol::build_pigeon_want_vsf(&c.handle_hash, hash, &want, kp.public.as_bytes(), kp.secret.as_bytes()) {
@@ -1145,7 +1150,7 @@ impl PhotonApp {
         };
         let from = inf.from_device();
         let seed = self.messenger_root();
-        let contact = self.contacts.iter().find(|c| c.device_key() == Some(from)).map(|c| c.id);
+        let contact = self.core.contacts.iter().find(|c| c.device_key() == Some(from)).map(|c| c.id);
         let (Some(seed), Some(contact)) = (seed, contact) else {
             crate::log("PIGEON: whole, but its sibling or our session is gone — not landed (the spool stays for the next session)");
             return;
@@ -1184,7 +1189,7 @@ impl PhotonApp {
         for (h, name, from) in gone {
             crate::logf!("PIGEON: {} — no answer after {} asks; the spool stays on disk for the next session", name, crate::network::pigeon::MAX_REPAIR_ASKS);
             self.pigeon_progress.remove(&h);
-            if let Some(ci) = self.contacts.iter().position(|c| c.is_sibling && c.device_key() == Some(from)) {
+            if let Some(ci) = self.core.contacts.iter().position(|c| c.is_sibling && c.device_key() == Some(from)) {
                 let body = tr(Msg::PigeonStalled(&name)).into_owned();
                 self.send_chain_message(ci, &body, false, Some((crate::types::RefKind::BridgeOut, 0)), None);
             }
@@ -1193,7 +1198,7 @@ impl PhotonApp {
 
     /// CLIENT: the host's word on a pigeon we dropped. Monotonic — a late or reordered ack never walks the bar back. Only a device this fleet knows may speak. WHOLE = the host holds every slot: the copy kept for repairs is shed (unless the vault held these bytes before the drop).
     pub(super) fn on_pigeon_ack(&mut self, content_hash: [u8; 32], got: u32, of: u32, from: [u8; 32]) {
-        if !self.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(from)) {
+        if !self.core.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(from)) {
             return;
         }
         let whole = of > 0 && got >= of;

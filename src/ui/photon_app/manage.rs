@@ -15,7 +15,7 @@ const CLEAR_PUSH_BATCH: usize = 64;
 impl PhotonApp {
     /// Write the booted ledger off the UI thread (the render thread never touches the vault).
     pub(super) fn persist_booted(&self) {
-        let Some(storage) = self.storage.as_ref().cloned() else {
+        let Some(storage) = self.core.storage.as_ref().cloned() else {
             return;
         };
         let snapshot = self.booted.clone();
@@ -59,17 +59,17 @@ impl PhotonApp {
             return;
         };
         let ci = self.active_contact();
-        if ci.is_some_and(|ci| self.contacts[ci].is_sibling) {
+        if ci.is_some_and(|ci| self.core.contacts[ci].is_sibling) {
             return; // a sibling's conversation is the bridge terminal — it keeps no history to clear
         }
         // Its rows still loading after Ready (rows_load.rs): a clear now would mark only the rows already here, and the rest would come back as they land. Opened, it is first in the row worker's queue.
-        if self.conversations.iter().any(|v| v.id() == conv_id && v.rows_pending) {
+        if self.core.conversations.iter().any(|v| v.id() == conv_id && v.rows_pending) {
             crate::log("MANAGE: this conversation's rows are still loading; clear it once they land");
             return self.want_rows_now(conv_id);
         }
         let mut cleared: Vec<ChatMessage> = Vec::new();
         let mut discard_blobs: Vec<[u8; 32]> = Vec::new();
-        if let Some(conv) = self.conversations.iter_mut().find(|v| v.id() == conv_id) {
+        if let Some(conv) = self.core.conversations.iter_mut().find(|v| v.id() == conv_id) {
             for m in conv.messages.iter_mut() {
                 // Control rows are machinery, never shown and never a thing the human cleared; a row already deleted needs nothing.
                 if m.deleted || m.is_control() {
@@ -92,7 +92,7 @@ impl PhotonApp {
             }
         }
         let label = match ci {
-            Some(ci) => crate::fp(&self.contacts[ci].handle_proof).to_string(),
+            Some(ci) => crate::fp(&self.core.contacts[ci].handle_proof).to_string(),
             None => hex::encode(&conv_id.as_bytes()[..4]),
         };
         crate::logf!(

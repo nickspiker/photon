@@ -270,10 +270,10 @@ impl PhotonApp {
         if self.alias_alone() {
             return;
         }
-        let Some(ours) = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else { return };
+        let Some(ours) = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else { return };
         let locked = self.locked_devices();
-        let siblings = super::sibling_presence_snapshot(&self.contacts);
-        let locked_out: Vec<[u8; 32]> = self.contacts.iter().filter(|c| c.is_sibling && c.locked_out).filter_map(|c| c.device_key()).collect();
+        let siblings = super::sibling_presence_snapshot(&self.core.contacts);
+        let locked_out: Vec<[u8; 32]> = self.core.contacts.iter().filter(|c| c.is_sibling && c.locked_out).filter_map(|c| c.device_key()).collect();
         let fold = self.registry_converged_fold.clone();
         let fallback = era_owner(ours, &fold, &locked, &siblings, &locked_out);
         let mut moved = 0usize;
@@ -281,7 +281,7 @@ impl PhotonApp {
         let mut took_over = 0usize;
         let now = vsf::eagle_time_oscillations();
         let mut to_persist: Vec<usize> = Vec::new();
-        for (i, c) in self.contacts.iter_mut().enumerate().filter(|(_, c)| !c.is_sibling) {
+        for (i, c) in self.core.contacts.iter_mut().enumerate().filter(|(_, c)| !c.is_sibling) {
             let owner = match c.ceremony_owner {
                 Some(d) if device_live(d, ours, &fold, &locked, &siblings, &locked_out) => d,
                 _ => fallback,
@@ -308,9 +308,9 @@ impl PhotonApp {
             }
         }
         if !to_persist.is_empty() {
-            if let Some(storage) = self.storage.as_ref() {
+            if let Some(storage) = self.core.storage.as_ref() {
                 for i in to_persist {
-                    crate::log_err!(crate::storage::contacts::save_contact(&self.contacts[i], storage), "the contact save after an era change");
+                    crate::log_err!(crate::storage::contacts::save_contact(&self.core.contacts[i], storage), "the contact save after an era change");
                 }
             }
             self.spawn_roster_push();
@@ -330,10 +330,10 @@ impl PhotonApp {
 
     /// Build the input, decide, log one line, and act on the verdicts built so far. The rest log their intent and nothing else — never a destructive fallback.
     pub(super) fn repair_dispatch(&mut self, ci: usize, trigger: RepairTrigger) {
-        let Some(contact) = self.contacts.get(ci) else { return };
+        let Some(contact) = self.core.contacts.get(ci) else { return };
         // The era machinery runs on the BOND (docs/conversations.md §7); a conversation's eras are minted and delivered over bonds.
         let Some(fid) = self.bond_chains_id(contact) else { return };
-        let Some((_, chains)) = self.friendship_chains.iter().find(|(id, _)| *id == fid) else { return };
+        let Some((_, chains)) = self.core.friendship_chains.iter().find(|(id, _)| *id == fid) else { return };
         let classify = |peer_index: u64, peer_tag: u32| classify_peer_era(
             chains.era_index,
             chains.era_tag(),
@@ -369,7 +369,7 @@ impl PhotonApp {
         if let RepairTrigger::StaleEraObserved { peer_index, peer_tag } = trigger {
             self.era_peer_seen.insert(token, (peer_index, peer_tag));
         }
-        let has_siblings = self.contacts.iter().any(|c| c.is_sibling && !c.locked_out);
+        let has_siblings = self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out);
         let siblings = if !has_siblings {
             SiblingVerdict::NoSiblings
         } else if matches!(trigger, RepairTrigger::FleetAllMissed) {
@@ -380,7 +380,7 @@ impl PhotonApp {
             SiblingVerdict::Unasked
         };
         // Ownership is the computed owner (recompute_ceremony_owners); a contact not yet re-pointed reads as unclaimed = ours, matching the park predicate.
-        let ours = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
+        let ours = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
         let we_own = contact.ceremony_owner.map_or(true, |o| Some(o) == ours);
         let capable = contact.peer_era_capable;
         let fp = crate::fp(&contact.handle_proof);
@@ -389,7 +389,7 @@ impl PhotonApp {
         crate::logf!("ERA: {} {}", fp, line);
         match verdict {
             RepairVerdict::PullFleet => {
-                if let Some(kp) = self.device_keypair.as_ref() {
+                if let Some(kp) = self.core.device_keypair.as_ref() {
                     if let Ok(frame) = crate::network::fgtw::protocol::build_chain_pull_vsf(&token, kp.public.as_bytes(), kp.secret.as_bytes(), Some(held), held_tag) {
                         self.era_pull_sent.insert(token, held);
                         self.dispatch_frame_to_siblings(frame);
@@ -406,7 +406,7 @@ impl PhotonApp {
             }
             // FRESH CHANNEL (2026-09-10): the peer is on an era neither we nor any live sibling hold, so nothing minted from ours can reach it — the owner re-runs the CLUTCH (the heavy-weave pickup, whose prior claim will not match the peer's, so it completes as a fresh channel). The stage-5 consent gate is still to come; today a restart already re-runs ceremonies unasked, so this adds no new consent surface, only a repair that ends instead of holding forever. One round at a time: a friendship mid-ceremony is left to finish.
             RepairVerdict::ConsentFresh => {
-                let mid_round = self.contacts.get(ci).is_some_and(|c| c.clutch_state != crate::types::ClutchState::Complete || c.clutch_ceremony_in_progress || c.clutch_keygen_in_progress);
+                let mid_round = self.core.contacts.get(ci).is_some_and(|c| c.clutch_state != crate::types::ClutchState::Complete || c.clutch_ceremony_in_progress || c.clutch_keygen_in_progress);
                 if mid_round {
                     crate::logf!("ERA: {} is on a channel we cannot order against ours — a ceremony is already running, leaving it to finish", fp);
                 } else {
@@ -418,8 +418,8 @@ impl PhotonApp {
 
     /// PROPOSE (plan §2 light flow, step 1). The initiating IDENTITY is the lower party id (participants[0], the is_clutch_initiator rule); its fleet's owner device mints ephemerals and sends the Init on the CURRENT era, then keeps chatting on it. The other identity's owner sends a Nudge instead, asking the initiator to start. Returns whether a row left.
     pub(super) fn propose_light_ratchet(&mut self, ci: usize) -> bool {
-        let Some(ours) = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else { return false };
-        let Some(contact) = self.contacts.get(ci) else { return false };
+        let Some(ours) = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else { return false };
+        let Some(contact) = self.core.contacts.get(ci) else { return false };
         let fp = crate::fp(&contact.handle_proof);
         if contact.is_sibling {
             return false;
@@ -438,7 +438,7 @@ impl PhotonApp {
         }
         let Some(fid) = self.bond_chains_id(contact) else { return false };
         let Some(our_pid) = self.our_party_id(contact) else { return false };
-        let Some((_, chains)) = self.friendship_chains.iter().find(|(id, _)| *id == fid) else { return false };
+        let Some((_, chains)) = self.core.friendship_chains.iter().find(|(id, _)| *id == fid) else { return false };
         let Some(tag) = chains.era_tag() else { return false };
         if let Some(p) = chains.pending_era() {
             crate::logf!("ERA: {} already holds era#{} ({:08x}) pending — the cutover edge finishes it", fp, p.era_index, p.tag);
@@ -459,12 +459,12 @@ impl PhotonApp {
         let ctl = crate::types::RowControl::Era(EraSignal::Init { era_next, nonce: eph.nonce, prior_tag: tag, kem_set: eph.kem_set });
         let bytes = wire.mlkem.len() + wire.x25519.len() + wire.hqc.len();
         let nonce_s = hex::encode(&eph.nonce[..4]);
-        self.contacts[ci].era_ephemeral = Some(eph);
+        self.core.contacts[ci].era_ephemeral = Some(eph);
         let sent = self.bond_transmit_with(ci, ts, Some(&wire), None, &ctl);
         if sent {
             crate::logf!("ERA: {} era#{} → era#{} Init sent on {:08x} (nonce {}…, {} B of public keys) — chatting on the current era until the Resp lands", fp, era_next - 1, era_next, tag, nonce_s, bytes);
         } else {
-            self.contacts[ci].era_ephemeral = None;
+            self.core.contacts[ci].era_ephemeral = None;
             crate::logf!("ERA: {} Init could not be sent — ephemerals dropped; the next edge retries", fp);
         }
         sent
@@ -472,11 +472,11 @@ impl PhotonApp {
 
     /// An era row landed (conversation.rs control ladder, post-decrypt, post-commit). `kem` is the package's typed KEM material; `ts` the row's eagle time.
     pub(super) fn on_era_signal(&mut self, ci: usize, sig: EraSignal, kem: Option<EraKemWire>, _ts: i64) {
-        let Some(contact) = self.contacts.get(ci) else { return };
+        let Some(contact) = self.core.contacts.get(ci) else { return };
         let fp = crate::fp(&contact.handle_proof);
         // The era machinery runs on the BOND (docs/conversations.md §7); a conversation's eras are minted and delivered over bonds.
         let Some(fid) = self.bond_chains_id(contact) else { return };
-        let Some(pos) = self.friendship_chains.iter().position(|(id, _)| *id == fid) else { return };
+        let Some(pos) = self.core.friendship_chains.iter().position(|(id, _)| *id == fid) else { return };
         match sig {
             EraSignal::Init { era_next, nonce, prior_tag, kem_set } => {
                 let Some(kem) = kem else {
@@ -484,10 +484,10 @@ impl PhotonApp {
                     return;
                 };
                 // Duplicate Init (retransmit, or our Resp was lost and they re-asked): the SAME ciphertexts go back — a fresh encapsulation would derive a second era for one nonce.
-                if let Some((n, cached)) = self.contacts[ci].era_resp_cache.clone() {
+                if let Some((n, cached)) = self.core.contacts[ci].era_resp_cache.clone() {
                     if n == nonce {
                         let ctl = crate::types::RowControl::Era(EraSignal::Resp { era_next, nonce, prior_tag });
-                        let resp_ts = self.friendship_chains[pos].1.pending_era().and_then(|p| p.resp_osc).unwrap_or_else(vsf::eagle_time_oscillations);
+                        let resp_ts = self.core.friendship_chains[pos].1.pending_era().and_then(|p| p.resp_osc).unwrap_or_else(vsf::eagle_time_oscillations);
                         let sent = self.bond_transmit_with(ci, resp_ts, Some(&cached), None, &ctl);
                         crate::logf!("ERA: {} duplicate Init (nonce {}…) — cached Resp {}", fp, hex::encode(&nonce[..4]), if sent { "re-sent" } else { "not re-sent (in flight or window full)" });
                         return;
@@ -497,11 +497,11 @@ impl PhotonApp {
                 // A behind peer sends that only after its own fleet came up empty (FleetAllMissed → LightRatchet), so no device of theirs holds our era — and our rule ("the peer is behind — its own repair moves it") and theirs (that very Init, which we drop) wait on each other for ever, every frame dropped both ways.
                 // Heal with one fresh ceremony: a new root supersedes both eras on every device (the era supersede path), once per contact per session so it can never loop.
                 let stranded = {
-                    let chains = &self.friendship_chains[pos].1;
+                    let chains = &self.core.friendship_chains[pos].1;
                     chains.era_tag().is_some_and(|our| our != prior_tag) && chains.retired_era().is_some_and(|r| r.tag == prior_tag)
                 };
                 if stranded {
-                    let them = self.contacts[ci].handle_hash;
+                    let them = self.core.contacts[ci].handle_hash;
                     if self.era_reclutched.insert(them) {
                         crate::logf!("ERA: {} Init ratchets from our RETIRED era {:08x} — their fleet lost our era; healing with a fresh ceremony", fp, prior_tag);
                         self.rekey_without_chains(ci);
@@ -512,7 +512,7 @@ impl PhotonApp {
                 }
                 let resp_ts = vsf::eagle_time_oscillations();
                 let (resp, new_tag, replaced) = {
-                    let chains = &mut self.friendship_chains[pos].1;
+                    let chains = &mut self.core.friendship_chains[pos].1;
                     let Some(our_tag) = chains.era_tag() else { return };
                     if prior_tag != our_tag {
                         let behind = chains.retired_era().is_some_and(|r| r.tag == prior_tag);
@@ -541,7 +541,7 @@ impl PhotonApp {
                     (resp, new_tag, replaced)
                 };
                 self.persist_chains_async(&fid);
-                self.contacts[ci].era_resp_cache = Some((nonce, resp.clone()));
+                self.core.contacts[ci].era_resp_cache = Some((nonce, resp.clone()));
                 let ctl = crate::types::RowControl::Era(EraSignal::Resp { era_next, nonce, prior_tag });
                 let sent = self.bond_transmit_with(ci, resp_ts, Some(&resp), None, &ctl);
                 crate::logf!(
@@ -559,18 +559,18 @@ impl PhotonApp {
                     crate::logf!("ERA: {} Resp without KEM material — dropped", fp);
                     return;
                 };
-                let Some(eph) = self.contacts[ci].era_ephemeral.take() else {
+                let Some(eph) = self.core.contacts[ci].era_ephemeral.take() else {
                     crate::logf!("ERA: {} Resp with no ratchet in flight (a restart aborted it) — dropped; the next edge proposes afresh", fp);
                     return;
                 };
                 if eph.nonce != nonce || eph.era_next != era_next || eph.prior_tag != prior_tag {
                     crate::logf!("ERA: {} Resp does not match the ratchet in flight ({} vs era#{} nonce {}… prior {:08x}) — dropped", fp, format!("{eph:?}"), era_next, hex::encode(&nonce[..4]), prior_tag);
-                    self.contacts[ci].era_ephemeral = Some(eph);
+                    self.core.contacts[ci].era_ephemeral = Some(eph);
                     return;
                 }
                 let eph = &eph;
                 let cut = {
-                    let chains = &mut self.friendship_chains[pos].1;
+                    let chains = &mut self.core.friendship_chains[pos].1;
                     if chains.era_tag() != Some(prior_tag) {
                         crate::logf!("ERA: {} our era moved under the ratchet (now {:08x}) — Resp dropped, ephemerals discarded", fp, chains.era_tag().unwrap_or(0));
                         return;
@@ -598,15 +598,15 @@ impl PhotonApp {
                 }
             }
             EraSignal::Nudge { prior_tag } => {
-                let ours = self.friendship_chains[pos].1.era_tag();
+                let ours = self.core.friendship_chains[pos].1.era_tag();
                 if ours == Some(prior_tag) {
                     self.repair_dispatch(ci, RepairTrigger::NudgeReceived);
-                } else if let Some(r) = self.friendship_chains[pos].1.retired_era().filter(|r| r.heavy && r.tag == prior_tag && !self.contacts[ci].is_sibling).map(|r| r.era_index) {
+                } else if let Some(r) = self.core.friendship_chains[pos].1.retired_era().filter(|r| r.heavy && r.tag == prior_tag && !self.core.contacts[ci].is_sibling).map(|r| r.era_index) {
                     // A STRANDED friend nudging from the era a ceremony retired (field 2026-09-28: Emma nudged all evening, ignored): its nudge is the edge that it is up and asking. A round already pending re-fires our offer now (its earlier sends may have landed on a build that could not answer); none pending starts the re-key.
-                    let pending = self.contacts[ci].clutch_state != crate::types::ClutchState::Complete && self.contacts[ci].clutch_our_keypairs.is_some();
+                    let pending = self.core.contacts[ci].clutch_state != crate::types::ClutchState::Complete && self.core.contacts[ci].clutch_our_keypairs.is_some();
                     if pending {
                         crate::logf!("ERA: {} nudged from our retired era {:08x} — stranded; re-firing our pending offer", fp, prior_tag);
-                        self.contacts[ci].clutch_offer_sent = false;
+                        self.core.contacts[ci].clutch_offer_sent = false;
                         self.resend_clutch_offer(ci);
                     } else {
                         crate::logf!("ERA: {} nudged from our retired era {:08x} — stranded; re-keying", fp, prior_tag);
@@ -623,9 +623,9 @@ impl PhotonApp {
     /// `due` is the fan-out revision the re-key waits for (`lockout_fanout_due`): for a member, the first whose key the locked device cannot hold, unknown until a key sync reports (`LOCKOUT_FANOUT_UNKNOWN`, resolved by `adopt_fanout_seen`), so the new era's chain_sync seals only under a key it never held; 1 for a device that never held the fleet key (a Photon on the alias alone), which waits for nothing.
     /// A device that signed itself out arms nothing: it asserted it wiped its keys (the other path). Persisted per contact, so a restart cannot lose a lockout's re-key.
     pub(super) fn arm_lockout_rekeys(&mut self, due: u64, why: &str) {
-        let tags: Vec<Option<u32>> = self.contacts.iter().map(|c| self.bond_era_tag(c)).collect();
-        let armed = arm_lockout_rekeys(&mut self.contacts, &tags, due);
-        let dirty: Vec<crate::types::Contact> = armed.iter().map(|&i| self.contacts[i].clone()).collect();
+        let tags: Vec<Option<u32>> = self.core.contacts.iter().map(|c| self.bond_era_tag(c)).collect();
+        let armed = arm_lockout_rekeys(&mut self.core.contacts, &tags, due);
+        let dirty: Vec<crate::types::Contact> = armed.iter().map(|&i| self.core.contacts[i].clone()).collect();
         self.save_contacts_off_thread(dirty);
         let groups = self.arm_group_lockout_rekeys(due);
         crate::logf!("ERA: lockout re-key owed by {} friendship(s) and {} group(s), {} ({})", armed.len(), groups, if due == LOCKOUT_FANOUT_UNKNOWN { "waiting for a fan-out without the locked device".to_string() } else { format!("due at fan-out revision {due}") }, why);
@@ -636,13 +636,14 @@ impl PhotonApp {
     /// Only the group's minter (its lowest standing party, on the one device of that fleet that acts, molecules.rs) can mint; a group another member mints is left armed here and done when that member's next mint lands, which wraps nothing to our locked device once our fold or our pongs name it locked.
     fn arm_group_lockout_rekeys(&mut self, due: u64) -> usize {
         let groups: Vec<(crate::types::molecule::MoleculeId, u32)> = self
+            .core
             .molecule_rosters
             .iter()
             .map(|(g, _)| *g)
             .filter(|g| !self.molecule_is_left(g))
             .filter_map(|g| {
                 let fid = crate::types::FriendshipId::from_bytes(g.0);
-                self.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| c.era_tag()).map(|t| (g, t))
+                self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| c.era_tag()).map(|t| (g, t))
             })
             .collect();
         for (g, tag) in &groups {
@@ -653,14 +654,14 @@ impl PhotonApp {
 
     /// Start at most ONE group's lockout mint: a group whose era moved off the one it was armed on is done; while one this device minted is still pending (its era not cut over), the next waits; the next goes only where this device is the group's minter.
     fn group_lockout_step(&mut self, why: &str) {
-        let armed: Vec<(crate::types::molecule::MoleculeId, u64, u32)> = self.molecule_locals.iter().filter(|(_, l)| l.lockout_due != 0).map(|(g, l)| (*g, l.lockout_due, l.lockout_from)).collect();
+        let armed: Vec<(crate::types::molecule::MoleculeId, u64, u32)> = self.core.molecule_locals.iter().filter(|(_, l)| l.lockout_due != 0).map(|(g, l)| (*g, l.lockout_due, l.lockout_from)).collect();
         if armed.is_empty() {
             self.lockout_group_busy = None;
             return;
         }
         let chains_of = |app: &Self, g: &crate::types::molecule::MoleculeId| {
             let fid = crate::types::FriendshipId::from_bytes(g.0);
-            app.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| (c.era_tag(), c.pending_era().is_some()))
+            app.core.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| (c.era_tag(), c.pending_era().is_some()))
         };
         for (g, _, from) in &armed {
             if chains_of(self, g).and_then(|(t, _)| t).is_some_and(|t| t != *from) {
@@ -672,7 +673,7 @@ impl PhotonApp {
             }
         }
         if let Some(g) = self.lockout_group_busy {
-            if self.molecule_locals.iter().any(|(id, l)| *id == g && l.lockout_due != 0) && chains_of(self, &g).is_some_and(|(_, pending)| pending) {
+            if self.core.molecule_locals.iter().any(|(id, l)| *id == g && l.lockout_due != 0) && chains_of(self, &g).is_some_and(|(_, pending)| pending) {
                 return;
             }
             self.lockout_group_busy = None;
@@ -680,8 +681,8 @@ impl PhotonApp {
         let folded = self.folded_fanout_now();
         let us = self.own_party_id();
         let acts = self.fleet_device_acts(None);
-        let pick = self.molecule_locals.iter().filter(|(_, l)| l.lockout_due != 0).map(|(g, l)| (*g, l.lockout_due)).find(|(g, due)| {
-            let minter = self.molecule_rosters.iter().find(|(id, _)| id == g).and_then(|(_, r)| r.standing().first().copied());
+        let pick = self.core.molecule_locals.iter().filter(|(_, l)| l.lockout_due != 0).map(|(g, l)| (*g, l.lockout_due)).find(|(g, due)| {
+            let minter = self.core.molecule_rosters.iter().find(|(id, _)| id == g).and_then(|(_, r)| r.standing().first().copied());
             let pending = chains_of(self, g).is_some_and(|(_, p)| p);
             group_lockout_ready(*due, folded, us.is_some() && us == minter && acts, pending)
         });
@@ -694,7 +695,7 @@ impl PhotonApp {
 
     /// The fan-out revision folded into this device's current fleet epoch, as our held chain's checkpoint records it; None before an epoch or the chain is held. Read only while a lockout re-key waits.
     fn folded_fanout_now(&self) -> Option<u64> {
-        let k = self.fleet_epoch.map(|(k, _)| k)?;
+        let k = self.core.fleet_epoch.map(|(k, _)| k)?;
         let chain = crate::network::fgtw::fleet::held_chain(&self.our_handle_proof()?)?;
         folded_fanout_revision(&chain, k)
     }
@@ -706,11 +707,11 @@ impl PhotonApp {
         }
         let due = lockout_fanout_due(&seen);
         let mut dirty: Vec<crate::types::Contact> = Vec::new();
-        for c in self.contacts.iter_mut().filter(|c| c.era_lockout_due == LOCKOUT_FANOUT_UNKNOWN) {
+        for c in self.core.contacts.iter_mut().filter(|c| c.era_lockout_due == LOCKOUT_FANOUT_UNKNOWN) {
             c.era_lockout_due = due;
             dirty.push(c.clone());
         }
-        let groups: Vec<crate::types::molecule::MoleculeId> = self.molecule_locals.iter().filter(|(_, l)| l.lockout_due == LOCKOUT_FANOUT_UNKNOWN).map(|(g, _)| *g).collect();
+        let groups: Vec<crate::types::molecule::MoleculeId> = self.core.molecule_locals.iter().filter(|(_, l)| l.lockout_due == LOCKOUT_FANOUT_UNKNOWN).map(|(g, _)| *g).collect();
         for g in &groups {
             self.set_molecule_local(g, |l| l.lockout_due = due);
         }
@@ -725,7 +726,7 @@ impl PhotonApp {
     /// The era tag of the bond a friendship's eras run on, as this device holds it; None without chains.
     fn bond_era_tag(&self, c: &crate::types::Contact) -> Option<u32> {
         let fid = self.bond_chains_id(c)?;
-        self.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, ch)| ch.era_tag())
+        self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, ch)| ch.era_tag())
     }
 
     /// Start at most ONE lockout re-key, never a storm: called on the edges that can let one go (the lockout itself, a friend coming online, an era cutting over) and by the keygen pickup scan.
@@ -737,12 +738,12 @@ impl PhotonApp {
             return;
         }
         self.group_lockout_step(why);
-        if self.contacts.iter().all(|c| c.era_lockout_due == 0) {
+        if self.core.contacts.iter().all(|c| c.era_lockout_due == 0) {
             return;
         }
-        let tags: Vec<Option<u32>> = self.contacts.iter().map(|c| self.bond_era_tag(c)).collect();
+        let tags: Vec<Option<u32>> = self.core.contacts.iter().map(|c| self.bond_era_tag(c)).collect();
         let mut dirty: Vec<crate::types::Contact> = Vec::new();
-        for (i, c) in self.contacts.iter_mut().enumerate() {
+        for (i, c) in self.core.contacts.iter_mut().enumerate() {
             if lockout_rekey_done(c, tags[i]) {
                 crate::logf!("ERA: {} re-keyed since the lockout ({:08x} → {:08x})", crate::fp(&c.handle_proof), c.era_lockout_from, tags[i].unwrap_or(0));
                 c.era_lockout_due = 0;
@@ -752,20 +753,20 @@ impl PhotonApp {
         }
         self.save_contacts_off_thread(dirty);
         if let Some(id) = self.lockout_rekey_busy {
-            if self.contacts.iter().any(|c| c.id == id && c.era_lockout_due != 0 && c.is_online) {
+            if self.core.contacts.iter().any(|c| c.id == id && c.era_lockout_due != 0 && c.is_online) {
                 return;
             }
             self.lockout_rekey_busy = None;
         }
-        let ours = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
+        let ours = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
         let folded = self.folded_fanout_now();
         let skip = &self.lockout_rekey_skip;
-        let Some(ci) = self.contacts.iter().position(|c| !skip.contains(&c.id) && lockout_rekey_ready(c, folded, ours)) else {
+        let Some(ci) = self.core.contacts.iter().position(|c| !skip.contains(&c.id) && lockout_rekey_ready(c, folded, ours)) else {
             return;
         };
-        let id = self.contacts[ci].id;
-        let fp = crate::fp(&self.contacts[ci].handle_proof);
-        if self.contacts[ci].peer_era_capable {
+        let id = self.core.contacts[ci].id;
+        let fp = crate::fp(&self.core.contacts[ci].handle_proof);
+        if self.core.contacts[ci].peer_era_capable {
             if self.propose_light_ratchet(ci) {
                 self.lockout_rekey_busy = Some(id);
                 crate::logf!("ERA: {} lockout re-key by the light ratchet: proposed ({})", fp, why);
@@ -782,7 +783,7 @@ impl PhotonApp {
 
     /// One friendship, now (no rotation to wait for): a repair verdict that resolved to HeavyWeave.
     pub(super) fn arm_heavy_weave_for(&mut self, ci: usize, why: &str) {
-        let Some(c) = self.contacts.get_mut(ci) else { return };
+        let Some(c) = self.core.contacts.get_mut(ci) else { return };
         if c.is_sibling || c.friendship_id.is_none() {
             return;
         }
@@ -799,7 +800,7 @@ impl PhotonApp {
         if contacts.is_empty() {
             return;
         }
-        let Some(storage) = self.storage.clone() else { return };
+        let Some(storage) = self.core.storage.clone() else { return };
         crate::log_err!(std::thread::Builder::new().name("contacts-save".into()).spawn(move || {
             for c in &contacts {
                 if let Err(e) = crate::storage::contacts::save_contact(c, &storage) {
@@ -835,7 +836,7 @@ impl PhotonApp {
         let all_missed = {
             let Some(set) = self.chain_pull_misses.get(&token).filter(|s| !s.is_empty()) else { return };
             // The quorum is the LIVE fleet: a sibling probed offline (a phone in a desk for a week, or a wiped device never released) cannot answer and needs nothing from this answer — replication carries the era to it on its return. Counting it froze every repair on "era_pull in flight" for as long as it stayed dark (2026-09-09).
-            self.contacts.iter().filter(|c| c.is_sibling && !c.locked_out && !(c.presence_probed && !c.is_online)).all(|c| set.iter().any(|d| c.knows_device(d)))
+            self.core.contacts.iter().filter(|c| c.is_sibling && !c.locked_out && !(c.presence_probed && !c.is_online)).all(|c| set.iter().any(|d| c.knows_device(d)))
         };
         if !all_missed {
             return;
@@ -844,9 +845,9 @@ impl PhotonApp {
         self.era_pull_sent.remove(&token);
         crate::logf!("ERA: every live sibling answered the era_pull with a miss — no era newer than #{} in the fleet", held);
         // The token names a friend's BOND — the chains the era machinery runs on (docs/conversations.md §7).
-        let ci = self.contacts.iter().position(|c| {
+        let ci = self.core.contacts.iter().position(|c| {
             !c.is_sibling
-                && self.bond_chains_id(c).is_some_and(|fid| self.friendship_chains.iter().any(|(id, ch)| *id == fid && ch.conversation_token == token))
+                && self.bond_chains_id(c).is_some_and(|fid| self.core.friendship_chains.iter().any(|(id, ch)| *id == fid && ch.conversation_token == token))
         });
         if let Some(ci) = ci {
             self.repair_dispatch(ci, RepairTrigger::FleetAllMissed);
@@ -857,7 +858,7 @@ impl PhotonApp {
     pub(super) fn era_cutover_flush(&mut self, ci: usize, fid: &crate::types::friendship::FriendshipId) {
         self.persist_chains_async(fid);
         // A GROUP cutover (docs/molecules.md §10.4): undelivered rows re-serve on the fresh lane and this device publishes a fresh bundle for the new era; a friendship flushes its held rows.
-        if self.molecule_rosters.iter().any(|(g, _)| g.0 == *fid.as_bytes()) {
+        if self.core.molecule_rosters.iter().any(|(g, _)| g.0 == *fid.as_bytes()) {
             let gid = crate::types::molecule::MoleculeId(*fid.as_bytes());
             self.after_molecule_cutover(gid);
         } else {
