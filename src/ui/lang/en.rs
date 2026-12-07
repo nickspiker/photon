@@ -870,6 +870,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::BridgeShellDied(e) => format!("(shell died: {e}; fresh session on the next command)").into(),
         Msg::PigeonLandFailed(d) => format!("(the dropped file could not land in {d})").into(),
         Msg::MicRelaunch => "\u{26A0} macOS didn't ask for the microphone. Photon has fixed itself: quit and reopen Photon, and it will ask.".into(),
+        Msg::MicDeaf => "\u{26A0} your microphone is not reaching Photon: quit and reopen Photon, and the other side will hear you.".into(),
         Msg::BeamingName(name) => format!("\u{1F4F9} beaming {name}\u{2026}").into(),
         Msg::BeamBarBeaming(name) => format!("\u{1F4F9} {name} beaming").into(),
         Msg::Calibrate => "Calibrate".into(),

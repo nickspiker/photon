@@ -58,6 +58,8 @@ pub static MEDIA_QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 pub static MIC_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// macOS: the Microphone grant is DENIED for Photon (platform/mic_permission.rs sets it at wave start); the wave screen says so and where the switch is.
 pub static MIC_DENIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// THE MIC DELIVERS NOTHING (Ben's Mac, 2026-12-07): the Mac's audio unit captured no slice at all, and a fresh unit was as deaf or would not open; the wave screen says to quit and reopen Photon. Cleared by the first captured slice and at the next wave's start.
+pub static MIC_DEAF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// macOS refused the microphone WITHOUT asking (an answer in under half a second — the stale-bundle case): the bundle is repaired and its permission entry reset, so the wave screen says to quit and reopen Photon rather than sending anyone to a Settings list Photon is not even in.
 pub static MIC_RELAUNCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

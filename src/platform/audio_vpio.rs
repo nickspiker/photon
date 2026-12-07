@@ -9,7 +9,7 @@
 use super::audio::{next_render_frame_at, push_captured, FRAME_SAMPLES, SAMPLE_RATE};
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 type OSStatus = i32;
@@ -146,6 +146,18 @@ static RENDER: Mutex<Render> = Mutex::new(Render { staged: VecDeque::new() });
 /// The live unit (a pointer, as a usize so the static is Send).
 static UNIT: Mutex<usize> = Mutex::new(0);
 static LIVE: AtomicBool = AtomicBool::new(false);
+/// One at a time thru open, close and the deaf watcher's reopen: a wave ending while the watcher rebuilds the unit must find one state, not half of two.
+static GATE: Mutex<()> = Mutex::new(());
+/// THE DEAF UNIT (Ben's Mac, 2026-12-07: microphone and camera granted for the first time mid-ring, the unit up half a second later, 2,000 speaker slices rendered and not ONE microphone slice in 42 seconds; nothing said so on either end).
+/// macOS can hand a unit opened in the same breath as a first grant a dead input side. The speaker's own callbacks are the clock: once [`DEAF_AFTER`] of them have run with no microphone slice, the watcher closes the unit and opens a fresh one, once per wave; a second unit as deaf as the first says so on the wave screen ([`crate::wave::MIC_DEAF`]).
+static CAPTURE_SLICES: AtomicU64 = AtomicU64::new(0);
+static RENDER_SLICES: AtomicU64 = AtomicU64::new(0);
+static DEAF: AtomicBool = AtomicBool::new(false);
+static REOPENED: AtomicBool = AtomicBool::new(false);
+static WATCHER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+/// Speaker slices with no microphone slice before the unit is judged deaf: about a second at the unit's usual 10 ms slice, a quarter of that right behind a grant made this run (the case that goes deaf).
+const DEAF_AFTER: u64 = 1 << 7;
+const DEAF_AFTER_FRESH_GRANT: u64 = 1 << 5;
 /// mach timebase numerator / denominator: host ticks × numer / denom = nanoseconds.
 static TIMEBASE: Mutex<(u32, u32)> = Mutex::new((1, 1));
 
@@ -185,6 +197,10 @@ unsafe extern "C" fn input_proc(ref_con: *mut c_void, flags: *mut u32, ts: *cons
     let unit = ref_con as AudioUnit;
     if unit.is_null() || ts.is_null() || frames == 0 {
         return 0;
+    }
+    // The first slice of a unit that was called silent takes the word back.
+    if CAPTURE_SLICES.fetch_add(1, Ordering::Relaxed) == 0 {
+        crate::wave::MIC_DEAF.store(false, Ordering::Relaxed);
     }
     let mut cap = CAPTURE.lock().unwrap();
     let n = frames as usize;
@@ -227,6 +243,14 @@ unsafe extern "C" fn input_proc(ref_con: *mut c_void, flags: *mut u32, ts: *cons
 
 /// The unit wants a speaker slice: pull named frames for the instant this slice reaches the DAC and hand them over as float.
 unsafe extern "C" fn render_proc(_ref_con: *mut c_void, _flags: *mut u32, ts: *const AudioTimeStamp, _bus: u32, frames: u32, list: *mut AudioBufferList) -> OSStatus {
+    // The deaf check, on the speaker's own cadence (never a timer): the exact slice count, so it fires once per unit.
+    let after = if crate::platform::mic_permission::granted_this_run() { DEAF_AFTER_FRESH_GRANT } else { DEAF_AFTER };
+    if RENDER_SLICES.fetch_add(1, Ordering::Relaxed) + 1 == after && CAPTURE_SLICES.load(Ordering::Relaxed) == 0 {
+        DEAF.store(true, Ordering::Relaxed);
+        if let Some(w) = WATCHER.get() {
+            w.unpark();
+        }
+    }
     if list.is_null() || (*list).number_buffers == 0 {
         return 0;
     }
@@ -252,9 +276,57 @@ unsafe extern "C" fn render_proc(_ref_con: *mut c_void, _flags: *mut u32, ts: *c
 
 /// Open and start the unit. `false` (with the reason logged) hands the wave to the plain cpal path.
 pub fn start() -> bool {
+    let _g = GATE.lock().unwrap();
     if LIVE.load(Ordering::SeqCst) {
         return true;
     }
+    REOPENED.store(false, Ordering::Relaxed);
+    crate::wave::MIC_DEAF.store(false, Ordering::Relaxed);
+    // The watcher, once per process: parked until a unit is judged deaf.
+    WATCHER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("vpio-deaf".into()).spawn(move || {
+            crate::log_err!(tx.send(std::thread::current()), "AUDIO: the deaf watcher's handle");
+            loop {
+                std::thread::park();
+                if DEAF.swap(false, Ordering::Relaxed) {
+                    reopen_deaf();
+                }
+            }
+        });
+        // No thread: the watcher is this one, never parked on, and a deaf unit is only ever said (the unpark of a running thread does nothing).
+        match spawned.ok().and_then(|_| rx.recv().ok()) {
+            Some(t) => t,
+            None => std::thread::current(),
+        }
+    });
+    open()
+}
+
+/// A unit that rendered [`DEAF_AFTER`] slices and captured none: closed and opened afresh, once; the second time it is only said.
+fn reopen_deaf() {
+    let _g = GATE.lock().unwrap();
+    if !LIVE.load(Ordering::SeqCst) || CAPTURE_SLICES.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    if REOPENED.swap(true, Ordering::Relaxed) {
+        crate::log("AUDIO: the voice processing unit is still deaf after a fresh one was opened — the wave screen says to quit and reopen Photon");
+        crate::wave::MIC_DEAF.store(true, Ordering::Relaxed);
+        return;
+    }
+    crate::logf!("AUDIO: the voice processing unit rendered {} speaker slices and captured no microphone slice (fresh grant this run: {}) — closing it and opening a fresh one", RENDER_SLICES.load(Ordering::Relaxed), crate::platform::mic_permission::granted_this_run());
+    close();
+    if !open() {
+        crate::log("AUDIO: the fresh voice processing unit did not open — this wave has no audio here; the wave screen says to quit and reopen Photon");
+        crate::wave::MIC_DEAF.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Build and start a unit (the caller holds [`GATE`]).
+fn open() -> bool {
+    CAPTURE_SLICES.store(0, Ordering::Relaxed);
+    RENDER_SLICES.store(0, Ordering::Relaxed);
+    DEAF.store(false, Ordering::Relaxed);
     let mut tb = [0u32; 2];
     if unsafe { mach_timebase_info(&mut tb) } == 0 && tb[1] != 0 {
         *TIMEBASE.lock().unwrap() = (tb[0], tb[1]);
@@ -354,6 +426,12 @@ pub fn start() -> bool {
 
 /// Stop and dispose the unit.
 pub fn stop() {
+    let _g = GATE.lock().unwrap();
+    close();
+}
+
+/// The unit stopped and disposed (the caller holds [`GATE`]).
+fn close() {
     if !LIVE.swap(false, Ordering::SeqCst) {
         return;
     }

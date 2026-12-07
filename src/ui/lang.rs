@@ -903,6 +903,8 @@ pub enum Msg<'a> {
     MicSilent,
     /// macOS refused the microphone without asking; Photon fixed itself — quit and reopen.
     MicRelaunch,
+    /// The microphone delivers nothing even after its audio unit was reopened (macOS, a first grant made while Photon ran).
+    MicDeaf,
     /// Placing a beam (the Outgoing status), and a friend beaming us on the compact bar.
     BeamingName(&'a str),
     BeamBarBeaming(&'a str),

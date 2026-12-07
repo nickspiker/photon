@@ -641,6 +641,8 @@ impl PhotonApp {
                         (tr(Msg::MicRelaunch).into_owned(), true)
                     } else if crate::wave::MIC_DENIED.load(Relaxed) {
                         (tr(Msg::MicDenied).into_owned(), true)
+                    } else if crate::wave::MIC_DEAF.load(Relaxed) {
+                        (tr(Msg::MicDeaf).into_owned(), true)
                     } else if let Some(line) = cal_line {
                         (line, true)
                     } else if crate::wave::MIC_SILENT.load(Relaxed) {

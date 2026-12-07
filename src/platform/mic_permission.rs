@@ -53,6 +53,9 @@ mod mac {
                 crate::wave::MIC_RELAUNCH.store(true, std::sync::atomic::Ordering::Relaxed);
             } else {
                 crate::logf!("AUDIO: microphone access {} by the user", if granted.as_bool() { "GRANTED" } else { "DENIED" });
+                if granted.as_bool() {
+                    super::GRANTED_THIS_RUN.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             super::super::grants::note_answer();
         });
@@ -142,6 +145,13 @@ mod mac {
 }
 
 pub use mac::{camera_status, open_camera_settings_once, open_settings_once, request, request_camera, status};
+
+/// The microphone was granted at a prompt during THIS run (a first-ever grant): audio opened right behind it can come up with a dead input side, so the Mac unit judges deafness sooner (audio_vpio.rs).
+static GRANTED_THIS_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn granted_this_run() -> bool {
+    GRANTED_THIS_RUN.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// THE BUNDLE'S OWN DESCRIPTION (field 2026-10-13, Nick's MacBook on 0.117.0: "microphone access undetermined — asking" then "DENIED by the user" ten milliseconds later, no prompt ever shown). A process launched from `Photon Messenger.app` is judged by the BUNDLE's Info.plist, not the one embedded in the binary — and updates replace only the binary, so a bundle installed before the plist carried a microphone (or camera) description keeps lacking it forever, and macOS refuses privacy access without asking. The bundle's plist also differed from the embedded one the binary's signature records. So at startup Photon makes its bundle's Info.plist byte-identical to the embedded one (macos/Info.plist, the complete bundle plist) and re-registers the bundle with Launch Services; macOS asks on the next request, or the one after a relaunch.
 pub fn repair_bundle_plist() {

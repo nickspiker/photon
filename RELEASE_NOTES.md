@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **A Mac that grants the microphone for the first time mid-ring is heard.** macOS could hand Photon a dead microphone right after that first permission; Photon now notices within a second, reopens its audio, and if that still fails tells you on the wave screen to quit and reopen.
 - **Echo on a phone whose own voice processing lets the far voice thru.** When the connect sweep shows the phone's canceller leaving most of the speaker in the mic, Photon now ducks and lowers the far voice itself instead of trusting the phone. A growing echo on a Samsung loudspeaker was this.
 - **The screen decides the speaker on Android.** Wired and Bluetooth come first as always; otherwise a wave plays on the loudspeaker while the screen is on and on the earpiece while it is off, and switches when you press the power button mid-wave. A route you pick with the pill holds until the next screen change.
 - **Rings on the lock screen (Android 14 and up).** If Android has full-screen notifications switched off for Photon, a ring cannot reach the lock screen; Photon now opens that switch for you the next time you are in the app.
