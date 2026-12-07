@@ -170,7 +170,7 @@ impl PhotonApp {
                     crate::storage::blob_init_names(&s.identity_seed);
                 }
                 // An armed lock-out fires HERE and only here — the handle just proved itself. A different identity attesting (thief typing their own name) discards the arm instead: their lock was never this fleet's to execute.
-                if let Some((pk, armer_hp, name)) = self.pending_lock.take() {
+                if let Some((pk, armer_hp, name)) = self.core.pending_lock.take() {
                     if data.handle_proof == armer_hp && self.is_alias_only_device(&pk) {
                         // A Photon on the alias alone (a ferros one) is no member: the chain records its lock with LockListed and the list drops it (alias.rs).
                         crate::logf!("FLEET: {} lock out confirmed by the handle", name);
@@ -190,7 +190,7 @@ impl PhotonApp {
                     }
                 }
                 // The armed UNLOCK fires under the same proof: the handle just re-proved the owner. A different identity attesting discards it identically.
-                if let Some((pk, armer_hp, name)) = self.pending_unlock.take() {
+                if let Some((pk, armer_hp, name)) = self.core.pending_unlock.take() {
                     if data.handle_proof == armer_hp {
                         crate::logf!("FLEET: {} unlock confirmed — clearing the worker verdict + fleet marker", name);
                         self.reinstate_fleet_device(pk, &name);
@@ -213,9 +213,9 @@ impl PhotonApp {
                 self.spawn_scheme_refresh(&data.handle_proof);
                 // Photon's alias (PHOTON.md steps 1-2): the person key settled, the binding signed, this device in the alias's list. After the attest, when the chain is held and the fleet key in the vault.
                 self.spawn_alias_settle("attest");
-                self.pending_broadcast_signal = 1;
+                self.core.pending_broadcast_signal = 1;
                 // Re-anchor the sticky-freshness timer off this fresh post so the periodic ensure doesn't immediately double-fire (and so a re-attest after a logout re-schedules cleanly rather than riding a stale pre-logout deadline).
-                self.next_session_broadcast = Some(
+                self.core.next_session_broadcast = Some(
                     Instant::now()
                         + std::time::Duration::from_secs(crate::jitter(3600).max(60) as u64),
                 );
@@ -261,9 +261,9 @@ impl PhotonApp {
                 // Establish (genesis founder) or refresh (existing device, picks up a rotation) the fleet key from the fan-out and cache it, so the roster/state seal uses the current key.
                 self.spawn_fleet_key_sync();
                 // Sync the fleet's shared contact roster. The pull is DEFERRED to tick (via the flag) because the fleet key is written by the async sync above — pulling here would race it and read an empty/stale key. On the INITIAL attest also push our existing set so a fleet formed before roster-sync existed seeds FGTW for newly-joined devices. Pulled contacts merge in as Pending stubs and re-CLUTCH on this device's own key (drained in tick).
-                self.needs_initial_roster_pull = true;
+                self.core.needs_initial_roster_pull = true;
                 // ~8 attempts × the pull's ~150ms round-trip ≈ 1.2s — enough to outlast the fan-out key sync writing the current (post-rotation) key, after which the retry decrypts the roster cleanly.
-                self.roster_pull_retries_left = 8;
+                self.core.roster_pull_retries_left = 8;
                 if !in_app {
                     self.spawn_roster_push();
                 }
@@ -378,7 +378,7 @@ impl PhotonApp {
                     }
                 }
                 if data.seed_identity_count > 0 {
-                    self.seed_identity_count = data.seed_identity_count;
+                    self.core.seed_identity_count = data.seed_identity_count;
                 }
                 // Fleet weave: load persisted siblings if this attest path didn't come thru the resume loader (e.g. JOIN-flow first attest, or []u→re-attest), then re-fold OUR OWN chain — the members drain routes our hp to reconcile_fleet_siblings, which creates Pending sibling contacts for any member device we don't hold yet. Fires on every background refresh too, giving a ~30s catch-up cadence for fleet changes we missed.
                 if let Some(storage) = self.core.storage.as_ref().cloned() {
@@ -436,7 +436,7 @@ impl PhotonApp {
                 tohu::clear_session();
                 self.core.session = None;
                 self.core.private_s = crate::crypto::blind::PrivateS::None;
-                self.pending_broadcast_signal = -1;
+                self.core.pending_broadcast_signal = -1;
                 self.state = AppState::Launch(LaunchState::Locked);
                 // A locked device must not keep the handle in its field: the retained text would auto-populate the attest screen the retry pill returns to.
                 self.clear_handle_for_reproof();
@@ -560,8 +560,8 @@ impl PhotonApp {
                     // THEIR KNOCK CAME FIRST (Jeff's log 2026-10-01): they added us before we added them, so their knock arrived as a stranger's and only its token survived. This add is the mutuality edge in that order — our knock just went out so their side flips too, and consent here lets the keygen queue arm the ceremony.
                     if let Some(us) = self.own_party_id() {
                         let token = crate::crypto::clutch::derive_conversation_token(&[us, self.core.contacts[ci].handle_hash]);
-                        if let Some(pos) = self.stranger_knocks.iter().position(|t| *t == token) {
-                            self.stranger_knocks.remove(pos);
+                        if let Some(pos) = self.core.stranger_knocks.iter().position(|t| *t == token) {
+                            self.core.stranger_knocks.remove(pos);
                             self.core.contacts[ci].consent_mutual = true;
                             crate::logf!("CONSENT: {} knocked before we added them — mutual add confirmed by this add, arming the ceremony", crate::fp(&self.core.contacts[ci].handle_proof));
                         }

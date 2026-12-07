@@ -713,8 +713,8 @@ impl PhotonApp {
             return;
         }
         let (wave_id, offer_osc) = (wave.wave_id, wave.offer_osc);
-        self.rejected_waves.insert(wave_id);
-        self.rejected_offers.insert(offer_osc);
+        self.core.rejected_waves.insert(wave_id);
+        self.core.rejected_offers.insert(offer_osc);
         crate::logf!("WAVE: rejected {} silently (fleet-wide stop, no signal)", hex::encode(&wave_id[..4]));
         self.end_wave(WaveOutcome::Rejected, offer_osc);
     }
@@ -722,10 +722,10 @@ impl PhotonApp {
     /// A sibling's REJECT reached this device as a wave row (outcome Rejected, stamped offer_osc+1): stop our ring for that offer silently and remember it, whether our ring has started yet or not.
     pub(super) fn on_sibling_reject(&mut self, wave_ts: i64) {
         let offer_osc = wave_ts - 1;
-        self.rejected_offers.insert(offer_osc);
+        self.core.rejected_offers.insert(offer_osc);
         let ringing = self.active_wave.as_ref().filter(|c| c.phase == WavePhase::Ringing && c.offer_osc == offer_osc).map(|c| c.wave_id);
         if let Some(wave_id) = ringing {
-            self.rejected_waves.insert(wave_id);
+            self.core.rejected_waves.insert(wave_id);
             crate::logf!("WAVE: sibling rejected {} — ring stops here", hex::encode(&wave_id[..4]));
             self.active_wave = None;
             Self::stop_ring_alert_platform();
@@ -768,10 +768,10 @@ impl PhotonApp {
     /// Launch-time wave recovery (record-by-default durability): finish any keep a crash/battery-death interrupted. Once per session, after the vault + session are up — orphaned spool files with surviving registers re-enter the NORMAL keep-transcode path and the wave appears in its conversation as if the hangup had completed.
     pub(super) fn recover_orphan_waves(&mut self) {
         // device_vault_if_open, never device_vault: this runs every tick, and the opening form blocks the UI behind the vault-open worker (the 2026-09-12 ANR).
-        if self.orphan_waves_swept || !self.signed_in() || crate::storage::device_vault_if_open().is_none() {
+        if self.core.orphan_waves_swept || !self.signed_in() || crate::storage::device_vault_if_open().is_none() {
             return;
         }
-        self.orphan_waves_swept = true;
+        self.core.orphan_waves_swept = true;
         let seed = self.messenger_root().unwrap_or([0u8; 32]);
         let mut claimed: Vec<[u8; 8]> = Vec::new();
         for (ticket, peer, offer_osc, id8) in crate::wave::spool::recover_orphans() {
@@ -842,8 +842,8 @@ impl PhotonApp {
     pub(super) fn on_network_changed(&mut self) {
         crate::log("NET: interface changed — forgetting our LAN and public addresses, relearning from the next pong");
         self.alias_retry_edge("the network changed");
-        self.our_lan_ip = None;
-        self.our_lan_ips.clear();
+        self.core.our_lan_ip = None;
+        self.core.our_lan_ips.clear();
         self.core.our_reflexive = None;
         self.core.our_reflexive_other = None;
         self.core.self_record_published_for = None;
@@ -860,13 +860,13 @@ impl PhotonApp {
             self.push_address_record_to(linked);
         }
         // A new network: the fleet-history sweep runs again on it.
-        self.last_fleet_sweep = None;
+        self.core.last_fleet_sweep = None;
         // And the LAN beacon goes again, answering anew whoever is here.
-        self.last_lan_beacon = None;
-        self.lan_answered.clear();
+        self.core.last_lan_beacon = None;
+        self.core.lan_answered.clear();
         self.force_presence_sweep();
         // Our public address after the move comes from the sweep's pongs; fgtw.org is asked only once nobody answers (the tick, mesh_silent).
-        self.reflexive_reseed_wanted = Some(self.core.our_reflexive);
+        self.core.reflexive_reseed_wanted = Some(self.core.our_reflexive);
         self.start_portmap();
     }
 
@@ -920,7 +920,7 @@ impl PhotonApp {
         let Some(port) = self.core.handle_query.as_ref().map(|hq| hq.port()) else {
             return;
         };
-        if let Some(prev) = self.portmap_stop.take() {
+        if let Some(prev) = self.core.portmap_stop.take() {
             prev.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -930,7 +930,7 @@ impl PhotonApp {
             .spawn(move || crate::network::traverse::portmap::run(port, flag))
             .is_ok()
         {
-            self.portmap_stop = Some(stop);
+            self.core.portmap_stop = Some(stop);
         }
     }
 
@@ -1113,10 +1113,10 @@ impl PhotonApp {
         }
         match sig {
             // A rejected wave never rings again: not on a re-expressed offer, not on a late-arriving one after a sibling's reject.
-            WaveSignal::Offer { wave_id, .. } if !row_is_outgoing && self.ended_waves.contains(&wave_id) => {
+            WaveSignal::Offer { wave_id, .. } if !row_is_outgoing && self.core.ended_waves.contains(&wave_id) => {
                 crate::logf!("WAVE: late offer for an ended wave ignored (id {})", hex::encode(&wave_id[..4]));
             }
-            WaveSignal::Offer { wave_id, .. } if !row_is_outgoing && (self.rejected_waves.contains(&wave_id) || self.rejected_offers.contains(&row_ts)) => {}
+            WaveSignal::Offer { wave_id, .. } if !row_is_outgoing && (self.core.rejected_waves.contains(&wave_id) || self.core.rejected_offers.contains(&row_ts)) => {}
             WaveSignal::Offer { wave_id, nonce, device } if !row_is_outgoing => {
                 match &self.active_wave {
                     Some(c) if c.wave_id == wave_id => {
@@ -1821,10 +1821,10 @@ impl PhotonApp {
     /// Mint THE WAVE ROW (offer_osc+1 — the shared stamp both fleets agree on, +1 clear of the hidden offer row) with its typed outcome on EVERY end edge, stop the engine, and hand a live wave's spool to the keep transcode. The wave card (2026-09-09): one row per wave; the recording, when it lands, REFERENCES this row and folds into its card — so the card exists at hangup, before the transcode finishes, and a sibling that only rang still shows the same event.
     /// Remember a wave as over on this device, so no late copy of its offer — express or the chain row — rings again; bounded, since a session sees few waves.
     pub(super) fn remember_ended_wave(&mut self, wave_id: [u8; 16]) {
-        if self.ended_waves.len() > 256 {
-            self.ended_waves.clear();
+        if self.core.ended_waves.len() > 256 {
+            self.core.ended_waves.clear();
         }
-        self.ended_waves.insert(wave_id);
+        self.core.ended_waves.insert(wave_id);
     }
 
     fn end_wave(&mut self, outcome: WaveOutcome, offer_osc: i64) {
@@ -2104,7 +2104,7 @@ impl PhotonApp {
             if self.conv_by_id(id).is_none() {
                 continue;
             }
-            if self.attach_auto_fetched.insert(h) {
+            if self.core.attach_auto_fetched.insert(h) {
                 self.attach_fetch_conversation(id, &h);
             }
         }

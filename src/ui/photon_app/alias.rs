@@ -9,7 +9,7 @@ static SPACE_FRAMES: std::sync::Mutex<Vec<(Vec<u8>, Vec<[u8; 32]>)>> = std::sync
 impl PhotonApp {
     /// Settle the alias off the UI thread: on the desktop and Android once the session and the fleet key are in hand (after an attest or a resume), on ferros once PhotonKeys came in. A settle already running is left to finish.
     pub(super) fn spawn_alias_settle(&mut self, why: &str) {
-        if self.alias_rx.is_some() {
+        if self.core.alias_rx.is_some() {
             return;
         }
         let Some(kp) = self.core.device_keypair.clone() else {
@@ -50,9 +50,9 @@ impl PhotonApp {
         match spawned {
             Ok(_) => {
                 crate::logf!("ALIAS: settling ({})", why);
-                self.alias_rx = Some(rx);
+                self.core.alias_rx = Some(rx);
                 // This settle carries our profile as it stands now.
-                self.self_owed = false;
+                self.core.self_owed = false;
             }
             Err(e) => crate::logf!("ALIAS: the settle thread did not start ({})", e),
         }
@@ -61,7 +61,7 @@ impl PhotonApp {
     /// Take the settle's answer: the keys (the desktop and Android hold the alias from now on; nothing moves while the identity seed is held), the device list kept in the vault, and the siblings reconciled against it. True when it landed.
     pub(super) fn drain_alias(&mut self) -> bool {
         self.alias_mesh_tick();
-        let Some(rx) = self.alias_rx.as_ref() else {
+        let Some(rx) = self.core.alias_rx.as_ref() else {
             return false;
         };
         let r = match rx.try_recv() {
@@ -69,7 +69,7 @@ impl PhotonApp {
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the settle thread ended without an answer".to_string()),
         };
-        self.alias_rx = None;
+        self.core.alias_rx = None;
         let mut ready = match r {
             Ok(ready) => ready,
             Err(e) => {
@@ -82,7 +82,7 @@ impl PhotonApp {
         // SELF as the space holds it now: taken where it is newer than our own settings, and kept as what the space last said, so a later edit here knows it is owed.
         let own = std::mem::take(&mut ready.own);
         if !self.alias_alone() {
-            self.self_settled = own.clone();
+            self.core.self_settled = own.clone();
             self.adopt_self(own);
         }
         if self.core.photon_keys.is_none() {
@@ -108,7 +108,7 @@ impl PhotonApp {
         }
         match joined.list {
             Some((binding, list)) => {
-                self.alias_retry = None;
+                self.core.alias_retry = None;
                 self.keep_alias_list(binding, list, joined.signouts);
             }
             None => self.alias_owe(),
@@ -117,7 +117,7 @@ impl PhotonApp {
         self.space_push(None, "the space settled");
         self.redrive_alias_locks();
         // Our profile moved while that settle ran: one more carries it.
-        if self.self_owed {
+        if self.core.self_owed {
             self.spawn_alias_settle("our profile changed during the settle");
         }
         true
@@ -125,22 +125,22 @@ impl PhotonApp {
 
     /// The chain's locks on devices outside the membership, as a fold just read them: kept in RAM, and on a change the locked set is applied again, so a newly locked device is refused, its row flagged and every friendship's re-key armed on every device of ours.
     pub(super) fn adopt_listed_locked(&mut self, listed: Vec<[u8; 32]>) {
-        let mut merged = self.chain_listed_locked.clone();
+        let mut merged = self.core.chain_listed_locked.clone();
         for d in listed {
             if !merged.contains(&d) {
                 merged.push(d);
             }
         }
-        if merged != self.chain_listed_locked {
+        if merged != self.core.chain_listed_locked {
             crate::logf!("ALIAS: our chain locks {} device(s) outside the membership", merged.len());
-            self.chain_listed_locked = merged;
+            self.core.chain_listed_locked = merged;
             self.apply_locked_set();
         }
     }
 
     /// LOCK OUT an alias sibling (the owner 2026-11-18: "triggers a re-key and locks out that device"), from a member of the fleet: refused here at once (its row flagged, every friendship's re-key armed, nothing sealed to it again), then off the UI thread the chain records the lock (OpKind::LockListed, the record a stolen alias holder cannot write) and the list is published without it.
     pub(super) fn lock_out_alias_device(&mut self, pk: [u8; 32]) {
-        if self.alias_lock_rx.is_some() {
+        if self.core.alias_lock_rx.is_some() {
             crate::log("ALIAS: a lock out is already running; this one waits for it");
             return;
         }
@@ -157,11 +157,11 @@ impl PhotonApp {
         }
         let me = kp.public.to_bytes();
         crate::logf!("ALIAS: locking out {} — refused here now, the chain and the list follow", crate::fp(&pk));
-        if !self.chain_listed_locked.contains(&pk) {
-            self.chain_listed_locked.push(pk);
+        if !self.core.chain_listed_locked.contains(&pk) {
+            self.core.chain_listed_locked.push(pk);
         }
         self.core.alias_pairs.retain(|(d, _)| *d != pk);
-        self.alias_chains_owed.retain(|d| *d != pk);
+        self.core.alias_chains_owed.retain(|d| *d != pk);
         self.apply_locked_set();
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.event_proxy.clone();
@@ -176,21 +176,21 @@ impl PhotonApp {
             }
         });
         match spawned {
-            Ok(_) => self.alias_lock_rx = Some(rx),
+            Ok(_) => self.core.alias_lock_rx = Some(rx),
             Err(e) => crate::logf!("ALIAS: the lock out thread did not start ({}); the next settle records it", e),
         }
     }
 
     /// A locked alias sibling row the chain does not hold the lock for yet (a lock out whose chain write did not land): recorded again, one at a time, on each settle.
     fn redrive_alias_locks(&mut self) {
-        if self.alias_alone() || self.alias_lock_rx.is_some() {
+        if self.alias_alone() || self.core.alias_lock_rx.is_some() {
             return;
         }
         let members = self.fleet_members_held();
         if members.is_empty() {
             return;
         }
-        let unrecorded = self.core.contacts.iter().filter(|c| c.is_sibling && c.locked_out).filter_map(|c| c.device_key()).find(|d| !members.contains(d) && !self.chain_listed_locked.contains(d));
+        let unrecorded = self.core.contacts.iter().filter(|c| c.is_sibling && c.locked_out).filter_map(|c| c.device_key()).find(|d| !members.contains(d) && !self.core.chain_listed_locked.contains(d));
         if let Some(d) = unrecorded {
             crate::logf!("ALIAS: {} is locked here but not on our chain; recording it again", crate::fp(&d));
             self.lock_out_alias_device(d);
@@ -209,7 +209,7 @@ impl PhotonApp {
 
     /// Off the UI thread: leave the list (when `publish`, the sign out; a locked out device has nothing to publish), discard every entry of Photon's vault here, and mark this device signed out of this person, so the keys handed in at the next start do not join it again.
     pub(super) fn spawn_alias_sign_out(&mut self, publish: bool) {
-        if self.alias_sign_out_rx.is_some() {
+        if self.core.alias_sign_out_rx.is_some() {
             return;
         }
         let (Some(keys), Some(kp)) = (self.core.photon_keys.clone(), self.core.device_keypair.as_ref()) else {
@@ -229,7 +229,7 @@ impl PhotonApp {
             }
         });
         match spawned {
-            Ok(_) => self.alias_sign_out_rx = Some(rx),
+            Ok(_) => self.core.alias_sign_out_rx = Some(rx),
             Err(e) => crate::logf!("ALIAS: the sign out thread did not start ({})", e),
         }
     }
@@ -237,8 +237,8 @@ impl PhotonApp {
     /// Take a lock out's or a sign out's answer. True when one landed.
     pub(super) fn drain_alias_removal(&mut self) -> bool {
         let mut landed = false;
-        if let Some((pk, r)) = self.alias_lock_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.alias_lock_rx = None;
+        if let Some((pk, r)) = self.core.alias_lock_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.core.alias_lock_rx = None;
             landed = true;
             match r {
                 Ok(joined) => {
@@ -260,18 +260,18 @@ impl PhotonApp {
                 }
             }
         }
-        if let Some(r) = self.alias_sign_out_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.alias_sign_out_rx = None;
+        if let Some(r) = self.core.alias_sign_out_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.core.alias_sign_out_rx = None;
             landed = true;
             match r {
                 Ok(()) => {
                     crate::log("ALIAS: signed out; Photon's state on this device is discarded");
                     self.core.photon_keys = None;
-                    self.alias_list = None;
-                    self.alias_signouts.clear();
+                    self.core.alias_list = None;
+                    self.core.alias_signouts.clear();
                     self.core.alias_pairs.clear();
-                    self.alias_chains_owed.clear();
-                    self.chain_listed_locked.clear();
+                    self.core.alias_chains_owed.clear();
+                    self.core.chain_listed_locked.clear();
                     self.lockout_rekey_busy = None;
                     self.clean_device_for_reuse();
                 }
@@ -291,13 +291,13 @@ impl PhotonApp {
 
     /// The list kept here and the sign-outs beside it, for a join to measure fgtw.org's list against (network/fgtw/alias.rs Kept).
     fn alias_kept(&self) -> crate::network::fgtw::alias::Kept {
-        crate::network::fgtw::alias::Kept { list: self.alias_list.as_ref().map(|(_, l)| l.clone()), signouts: self.alias_signouts.clone() }
+        crate::network::fgtw::alias::Kept { list: self.core.alias_list.as_ref().map(|(_, l)| l.clone()), signouts: self.core.alias_signouts.clone() }
     }
 
     /// Keep a checked list: held here, written to the vault at once with the sign-outs that back what it leaves out, and the siblings reconciled so a newly listed device becomes one and a signed-out or locked one goes.
     /// The join that hands it over never hands a list leaving out a device the kept list named without a backing (join_list), so a row goes here only on a device's own sign out or the chain.
     fn keep_alias_list(&mut self, binding: Vec<u8>, list: fgtw::alias_devices::DeviceList, signouts: Vec<fgtw::alias_devices::SignOut>) {
-        if let Some((_, held)) = self.alias_list.as_ref().filter(|(_, held)| !list.newer_than(held)) {
+        if let Some((_, held)) = self.core.alias_list.as_ref().filter(|(_, held)| !list.newer_than(held)) {
             crate::logf!("ALIAS: device list revision {} ({} device(s)) is the one held; nothing to change", held.revision, held.devices.len());
             return;
         }
@@ -310,8 +310,8 @@ impl PhotonApp {
             }
         }
         crate::logf!("ALIAS: device list revision {} holds {} device(s)", list.revision, list.devices.len());
-        self.alias_list = Some((binding, list));
-        self.alias_signouts = signouts;
+        self.core.alias_list = Some((binding, list));
+        self.core.alias_signouts = signouts;
         // To the siblings over the mesh (fgtw.org's slot is the mirror): one that holds this revision keeps its own and sends nothing back.
         self.alias_list_push(None, "the list moved here");
         // The fleet's members as the held chain folds them, never the sibling rows: a locked-out device keeps its row but answers for nothing, and reconciling against the rows dropped it as "left the fold" (1be949c1, 2026-11-14).
@@ -326,9 +326,9 @@ impl PhotonApp {
 
     /// The alias's device list as kept here to each sibling, or `only` that one (owner 2026-11-29: fgtw.org's slot is the mirror): the slot document, which proves itself against the chain, so a device the list names but we never met takes it too.
     pub(super) fn alias_list_push(&self, only: Option<[u8; 32]>, why: &str) {
-        let (Some(kp), Some((binding, list))) = (self.core.device_keypair.as_ref(), self.alias_list.as_ref()) else { return };
+        let (Some(kp), Some((binding, list))) = (self.core.device_keypair.as_ref(), self.core.alias_list.as_ref()) else { return };
         let Some(hp) = self.our_handle_proof().or_else(|| self.core.photon_keys.as_ref().map(|k| k.handle_proof)) else { return };
-        let doc = match fgtw::alias_devices::slot_doc_with(binding, list, &self.alias_signouts, crate::network::time_base::now_osc()) {
+        let doc = match fgtw::alias_devices::slot_doc_with(binding, list, &self.core.alias_signouts, crate::network::time_base::now_osc()) {
             Ok(d) => d,
             Err(e) => {
                 crate::logf!("ALIAS: the device list did not encode for the mesh ({})", e);
@@ -363,13 +363,13 @@ impl PhotonApp {
             crate::logf!("SECURITY: a device list from {} does not check against our chain ({}); dropped", crate::fp(&sender), e);
             return;
         }
-        let mut signouts = self.alias_signouts.clone();
+        let mut signouts = self.core.alias_signouts.clone();
         for s in fgtw::alias_devices::signouts_from_slot_doc(doc).unwrap_or_default() {
             if !signouts.contains(&s) {
                 signouts.push(s);
             }
         }
-        if let Some((_, kept)) = self.alias_list.as_ref() {
+        if let Some((_, kept)) = self.core.alias_list.as_ref() {
             let unbacked = fgtw::alias_devices::unbacked_drops(kept, &list, &signouts, &chain);
             if !unbacked.is_empty() {
                 crate::logf!("ALIAS: a device list from {} leaves out {} device(s) with nothing backing their leaving; ours is kept", crate::fp(&sender), unbacked.len());
@@ -449,8 +449,8 @@ impl PhotonApp {
         };
         match fgtw::alias_devices::from_slot_doc(&doc) {
             Ok(slot) => {
-                self.alias_list = Some(slot);
-                self.alias_signouts = fgtw::alias_devices::signouts_from_slot_doc(&doc).unwrap_or_default();
+                self.core.alias_list = Some(slot);
+                self.core.alias_signouts = fgtw::alias_devices::signouts_from_slot_doc(&doc).unwrap_or_default();
             }
             Err(e) => crate::logf!("ALIAS: the kept device list does not read ({})", e),
         }
@@ -473,19 +473,19 @@ impl PhotonApp {
     pub(super) fn sibling_awaits_list(&self, c: &crate::types::Contact) -> bool {
         c.is_sibling
             && c.clutch_state != crate::types::ClutchState::Complete
-            && self.alias_list.is_some()
+            && self.core.alias_list.is_some()
             && c.device_key().is_some_and(|d| !self.alias_listed_devices().contains(&d))
     }
 
     /// A sibling of ours that is a Photon on the alias alone (a ferros one): the list names it, or our chain locked it as such, and the chain does not hold it as a member. Its Lock out is the chain's LockListed, never Revoke. False until our chain is held (alias_only_sibling).
     pub(super) fn is_alias_only_device(&self, device: &[u8; 32]) -> bool {
         // The fold as last adopted, never a fresh fold: the Fleet page asks this per row per frame.
-        (self.alias_listed_devices().contains(device) || self.chain_listed_locked.contains(device)) && alias_only_sibling(self.alias_alone(), &self.registry_converged_fold, device)
+        (self.alias_listed_devices().contains(device) || self.core.chain_listed_locked.contains(device)) && alias_only_sibling(self.alias_alone(), &self.core.registry_converged_fold, device)
     }
 
     /// The devices the alias's list names (this device among them).
     pub(super) fn alias_listed_devices(&self) -> Vec<[u8; 32]> {
-        self.alias_list.as_ref().map(|(_, l)| l.devices.clone()).unwrap_or_default()
+        self.core.alias_list.as_ref().map(|(_, l)| l.devices.clone()).unwrap_or_default()
     }
 
     /// The devices our fleet's chain holds as members, as this device holds the chain (empty on the alias alone, where Photon holds none).
@@ -518,10 +518,10 @@ impl PhotonApp {
     /// Owe alias sibling `device` every friendship's chains, served whole by the next replication pass under its pair key: when its pair secret is first read here, and each time it comes online.
     /// Only a fleet member serves this way; Photon on the alias alone pushes what it advances, and its siblings hold everything already.
     pub(super) fn owe_alias_chains(&mut self, device: [u8; 32]) {
-        if self.alias_alone() || !self.core.alias_pairs.iter().any(|(d, _)| *d == device) || self.alias_chains_owed.contains(&device) {
+        if self.alias_alone() || !self.core.alias_pairs.iter().any(|(d, _)| *d == device) || self.core.alias_chains_owed.contains(&device) {
             return;
         }
-        self.alias_chains_owed.push(device);
+        self.core.alias_chains_owed.push(device);
     }
 
     /// Read the pair secrets of every alias sibling into `alias_pairs`, off the UI thread (a vault read each): on the alias's settle, on resume, and when a sibling ceremony completes.
@@ -551,15 +551,15 @@ impl PhotonApp {
                 super::wake_ui(&w);
             }
         }), "spawn the alias pair read");
-        self.alias_pairs_rx = Some(rx);
+        self.core.alias_pairs_rx = Some(rx);
     }
 
     /// Take the pair secrets the worker read. True when they landed.
     pub(super) fn drain_alias_pairs(&mut self) -> bool {
-        let Some(pairs) = self.alias_pairs_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+        let Some(pairs) = self.core.alias_pairs_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
             return false;
         };
-        self.alias_pairs_rx = None;
+        self.core.alias_pairs_rx = None;
         crate::logf!("ALIAS: {} alias sibling(s) with a pair secret: frames to them seal under it", pairs.len());
         let fresh: Vec<[u8; 32]> = pairs.iter().map(|(d, _)| *d).filter(|d| !self.core.alias_pairs.iter().any(|(x, _)| x == d)).collect();
         self.core.alias_pairs = pairs;
@@ -579,15 +579,15 @@ impl PhotonApp {
 
     /// A settle or join that did not reach fgtw.org (ferros's Pro lost its WiFi at the one moment it tried, 2026-11-14): owed again on the next network edge, each try at least twice as far from the last as the one before, so a down fgtw.org is never hammered. Nothing waits on a clock: an edge that comes too soon is let pass, the next one tries.
     fn alias_owe(&mut self) {
-        let failures = self.alias_retry.map_or(1, |(f, _)| f + 1);
+        let failures = self.core.alias_retry.map_or(1, |(f, _)| f + 1);
         // WHY the min: the shift's amount must stay under the counter's width; past 2^6 seconds the gap stops growing (an edge is still what tries).
         let gap = (crate::OSC_PER_SEC as i64) << (failures - 1).min(6);
-        self.alias_retry = Some((failures, crate::network::time_base::now_osc() + gap));
+        self.core.alias_retry = Some((failures, crate::network::time_base::now_osc() + gap));
     }
 
     /// A network edge (a peer answered, the interface changed, ferros's route flags moved): an owed settle runs now if its gap has passed.
     pub(super) fn alias_retry_edge(&mut self, why: &str) {
-        if self.alias_retry.is_some_and(|(_, not_before)| crate::network::time_base::now_osc() >= not_before) {
+        if self.core.alias_retry.is_some_and(|(_, not_before)| crate::network::time_base::now_osc() >= not_before) {
             self.spawn_alias_settle(why);
         }
     }
@@ -596,8 +596,8 @@ impl PhotonApp {
     #[cfg(target_os = "ferros")]
     pub(super) fn alias_net_tick(&mut self) {
         let generation = crate::platform::ferros_net::network_generation();
-        if generation != self.alias_net_generation {
-            self.alias_net_generation = generation;
+        if generation != self.core.alias_net_generation {
+            self.core.alias_net_generation = generation;
             self.alias_retry_edge("the network changed");
         }
     }
@@ -630,7 +630,7 @@ impl PhotonApp {
             })
             .is_ok();
         if spawned {
-            self.resume_vault_rx = Some((rx, None, t_boot));
+            self.core.resume_vault_rx = Some((rx, None, t_boot));
             crate::log("RESUME: PhotonKeys in hand; the vault opens under the messenger root");
             self.show_opening();
         } else {

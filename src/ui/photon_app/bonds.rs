@@ -36,10 +36,10 @@ impl PhotonApp {
     /// Pure computation plus async persists — no vault call on the UI thread. Runs when the chains registry or the contact list changes size (the edge a load, an add or a ceremony raises).
     pub(super) fn ensure_bonds(&mut self) {
         let key = (self.core.friendship_chains.len(), self.core.contacts.len());
-        if self.bonds_checked == key {
+        if self.core.bonds_checked == key {
             return;
         }
-        self.bonds_checked = key;
+        self.core.bonds_checked = key;
         let Some(us) = self.own_party_id() else {
             return;
         };
@@ -80,7 +80,7 @@ impl PhotonApp {
             self.persist_chains_async(&bfid);
             crate::logf!("BOND: {} split from its conversation {} at era {}", hex::encode(&b.0[..4]), hex::encode(&fid.as_bytes()[..4]), era.map_or_else(|| "?".to_string(), |e| e.to_string()));
         }
-        self.bonds_checked = (self.core.friendship_chains.len(), self.core.contacts.len());
+        self.core.bonds_checked = (self.core.friendship_chains.len(), self.core.contacts.len());
     }
 }
 
@@ -100,7 +100,7 @@ impl PhotonApp {
             }
         }
         // Adding a friend creates the bond only (docs/conversations.md D8): a conversation is founded when someone taps Message — now, if a Message tap was waiting on this bond.
-        if self.found_when_bonded.remove(&them) {
+        if self.core.found_when_bonded.remove(&them) {
             self.found_pair_conversation(ci);
         }
         // A disagreement the old bond could not carry gets its heal again over this one.
@@ -130,7 +130,7 @@ impl PhotonApp {
         // The founding travels on the bond: tapped before the bond completed, it is remembered and runs on the completion edge.
         if self.bond_fid_of(ci).is_none() {
             crate::logf!("BOND: {} — Message waits for the secure channel; our conversation is founded the moment it completes", crate::fp(&self.core.contacts[ci].handle_proof));
-            self.found_when_bonded.insert(them);
+            self.core.found_when_bonded.insert(them);
             return;
         }
         let (root, hk, nonce): ([u8; 32], [u8; 32], [u8; 32]) = (rand::random(), rand::random(), rand::random());
@@ -153,7 +153,7 @@ impl PhotonApp {
         }
         self.persist_chains_async(&fid);
         if let (Some(storage), Some(c)) = (self.core.storage.clone(), self.core.contacts.get(ci).cloned()) {
-            queue_job(&self.seal_job_tx, move || {
+            queue_job(&self.core.seal_job_tx, move || {
                 if let Err(e) = crate::storage::contacts::save_contact(&c, &storage) {
                     crate::logf!("BOND: contact persist failed: {}", e);
                 }
@@ -278,7 +278,7 @@ impl PhotonApp {
                 if heal && pair {
                     let mut n4 = [0u8; 4];
                     n4.copy_from_slice(&d.nonce[..4]);
-                    if self.era_heals.insert((fid, u32::from_le_bytes(n4), cur_tag)) {
+                    if self.core.era_heals.insert((fid, u32::from_le_bytes(n4), cur_tag)) {
                         self.deliver_own_era_whole(fid, "a refused delivery");
                     }
                 }
@@ -406,7 +406,7 @@ impl PhotonApp {
             return false;
         }
         if let Some(p) = pending {
-            if self.offer_outstanding(conv) || self.deliveries_in_flight.iter().any(|(_, _, c)| *c == conv) {
+            if self.offer_outstanding(conv) || self.core.deliveries_in_flight.iter().any(|(_, _, c)| *c == conv) {
                 crate::logf!("ERA: {} already offers a pending era — its answer finishes it ({} waits)", hex::encode(&conv.as_bytes()[..4]), why);
                 return false;
             }
@@ -441,7 +441,7 @@ impl PhotonApp {
         fresh.zeroize();
         let sent = self.bond_transmit_with(ci, ts, None, Some(&wire), &crate::types::RowControl::Molecule(crate::types::molecule::MoleculeSignal::Deliver));
         if let Some(bfid) = self.bond_fid_of(ci) {
-            self.deliveries_in_flight.push((bfid, ts, conv));
+            self.core.deliveries_in_flight.push((bfid, ts, conv));
         }
         crate::logf!("ERA: minted era#{} of {} ({}) — {} over the bond; pending until they accept it", next, hex::encode(&conv.as_bytes()[..4]), why, if sent { "delivered" } else { "queued" });
         true
@@ -449,18 +449,18 @@ impl PhotonApp {
 
     /// The bond ACKed one of our era deliveries. Transport only (2026-11-13, Brittany's era split: the desktop refused her era 13 and still ACKed the row, and her phone cut over on that ACK to an era the desktop never held): the minter waits for the other side's accept or its first frame on the era.
     pub(super) fn on_bond_ack(&mut self, bond: crate::types::FriendshipId, acked: i64) {
-        let Some(pos) = self.deliveries_in_flight.iter().position(|(b, t, _)| *b == bond && *t == acked) else {
+        let Some(pos) = self.core.deliveries_in_flight.iter().position(|(b, t, _)| *b == bond && *t == acked) else {
             return;
         };
-        let (_, _, conv) = self.deliveries_in_flight.remove(pos);
+        let (_, _, conv) = self.core.deliveries_in_flight.remove(pos);
         let pending = self.core.friendship_chains.iter().find(|(id, _)| *id == conv).and_then(|(_, c)| c.pending_era().map(|p| p.tag));
         if let Some(offer) = self.core.era_offers.iter().find(|o| o.conv == conv).copied() {
             // OLD-PEER ERA CUTOVER, MIGRATION-EXPIRES: 2027-02-01. A friend whose build predates era answers never accepts or refuses, so a delivery to it would wait forever; for a one-to-one friend never seen answering, the plain ACK cuts us over as it did before 2026-11-13.
             // A friend on a build with answers that has not answered yet this session can be cut over here early; its refusal, if it sends one, starts the heal (the lower party delivers its own era past every index), so the pair still converges.
-            if let Some(pci) = self.pair_contact_of(conv).filter(|&pci| self.core.contacts.get(pci).is_some_and(|c| !self.era_answerers.contains(&c.handle_proof))) {
+            if let Some(pci) = self.pair_contact_of(conv).filter(|&pci| self.core.contacts.get(pci).is_some_and(|c| !self.core.era_answerers.contains(&c.handle_proof))) {
                 if pending == Some(offer.tag) {
                     self.core.era_offers.retain(|o| o.conv != conv);
-                    self.deliveries_in_flight.retain(|(_, _, c)| *c != conv);
+                    self.core.deliveries_in_flight.retain(|(_, _, c)| *c != conv);
                     self.pending_minter.remove(&conv);
                     let cut = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == conv).and_then(|(_, chains)| chains.cut_over_to_pending().map(|r| (r, chains.era_index)));
                     if let Some(((old_tag, new_tag, retired), era)) = cut {
@@ -492,8 +492,8 @@ impl PhotonApp {
         }
         // This friend's build answers eras: its plain bond ACK no longer cuts us over (OLD-PEER ERA CUTOVER).
         if let Some(hp) = self.core.contacts.get(ci).map(|c| c.handle_proof) {
-            if !self.era_answerers.contains(&hp) {
-                self.era_answerers.push(hp);
+            if !self.core.era_answerers.contains(&hp) {
+                self.core.era_answerers.push(hp);
             }
         }
         self.note_era_index(fid, a.held_era);
@@ -511,7 +511,7 @@ impl PhotonApp {
                 }
                 // The first accept cuts over; every other offer of this conversation is spent with it.
                 self.core.era_offers.retain(|o| o.conv != fid);
-                self.deliveries_in_flight.retain(|(_, _, c)| *c != fid);
+                self.core.deliveries_in_flight.retain(|(_, _, c)| *c != fid);
                 self.pending_minter.remove(&fid);
                 let cut = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid).and_then(|(_, chains)| chains.cut_over_to_pending().map(|r| (r, chains.era_index)));
                 if let Some(((old_tag, new_tag, retired), era)) = cut {
@@ -534,7 +534,7 @@ impl PhotonApp {
                     return;
                 }
                 self.core.era_offers.retain(|o| o.conv != fid);
-                self.deliveries_in_flight.retain(|(_, _, c)| *c != fid);
+                self.core.deliveries_in_flight.retain(|(_, _, c)| *c != fid);
                 if pending == Some(offer.tag) {
                     if let Some((_, chains)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
                         chains.clear_pending();
@@ -621,7 +621,7 @@ impl PhotonApp {
         let wire = crate::network::message_package::MoleculeWire { from: us, woven_authors: Vec::new(), blob: None, wrap: None, deliver: Some(crate::network::message_package::EraDeliveryWire { conversation: conv.0, era: next, era_lineage: lineage, nonce, secret, prior_tag: None }), answer: None };
         let sent = self.bond_transmit_with(ci, ts, None, Some(&wire), &crate::types::RowControl::Molecule(crate::types::molecule::MoleculeSignal::Deliver));
         if let Some(bfid) = self.bond_fid_of(ci) {
-            self.deliveries_in_flight.push((bfid, ts, conv));
+            self.core.deliveries_in_flight.push((bfid, ts, conv));
         }
         crate::logf!("ERA: {} — era#{} re-delivered WHOLE over the bond ({}) — {}; pending until they accept it", hex::encode(&conv.as_bytes()[..4]), next, why, if sent { "sent" } else { "queued" });
         true
@@ -659,7 +659,7 @@ impl PhotonApp {
         let ts = crate::network::time_base::stamp_osc();
         let wire = crate::network::message_package::MoleculeWire { from: us, woven_authors: Vec::new(), blob: None, wrap: None, deliver: Some(crate::network::message_package::EraDeliveryWire { conversation: conv.0, era: next, era_lineage: lineage, nonce: rand::random(), secret, prior_tag: None }), answer: None };
         let sent = self.bond_transmit_with(ci, ts, None, Some(&wire), &crate::types::RowControl::Molecule(crate::types::molecule::MoleculeSignal::Deliver));
-        self.deliveries_in_flight.push((bfid, ts, conv));
+        self.core.deliveries_in_flight.push((bfid, ts, conv));
         crate::logf!("ERA: {} — our era#{:08x} delivered WHOLE at index {} (ours relabelled from {}) ({}): the other party cuts over on our next frame — {}", hex::encode(&conv.as_bytes()[..4]), tag, next, era, why, if sent { "sent" } else { "queued" });
         true
     }
@@ -703,7 +703,7 @@ impl PhotonApp {
             }
             // Once per disagreement AS WE STAND: keyed by our own era too, so a side whose era moved since its last try (a re-key that completed here and not there) tries again instead of waiting on itself forever.
             let our_tag = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| c.era_tag()).unwrap_or(0);
-            if self.era_heals.insert((fid, peer_tag, our_tag)) {
+            if self.core.era_heals.insert((fid, peer_tag, our_tag)) {
                 crate::logf!("ERA: {}'s bond advertises era#{:08x}, one ours never held — we are the lower party: a fresh CLUTCH re-keys the bond", fp, peer_tag);
                 self.rekey_without_chains(ci);
             }
@@ -732,7 +732,7 @@ impl PhotonApp {
             }
             let bond_tag = self.bond_fid_of(ci).and_then(|b| self.core.friendship_chains.iter().find(|(id, _)| *id == b)).and_then(|(_, c)| c.era_tag()).unwrap_or(0);
             // The lower party's era wins (2026-11-13): it goes WHOLE past every index seen, relabelled here, and the other side cuts over on our next frame, so no answer is waited on and a build that predates answers converges the same way.
-            if self.era_heals.insert((fid, peer_tag, bond_tag)) {
+            if self.core.era_heals.insert((fid, peer_tag, bond_tag)) {
                 crate::logf!("ERA: our conversation with {} advertises era#{:08x}, one we never held — we are the lower party: our era goes whole over the bond", fp, peer_tag);
                 self.deliver_own_era_whole(fid, "era mismatch");
             }
@@ -771,7 +771,7 @@ impl PhotonApp {
         };
         let mut who = [0u8; 4];
         who.copy_from_slice(&party[..4]);
-        if !self.era_heals.insert((fid, tag, u32::from_le_bytes(who))) {
+        if !self.core.era_heals.insert((fid, tag, u32::from_le_bytes(who))) {
             return;
         }
         let mut secret = Vec::with_capacity(64);
@@ -788,14 +788,14 @@ impl PhotonApp {
         let Some((token, held, held_tag)) = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| (c.conversation_token, c.era_index, c.era_tag())) else {
             return;
         };
-        if self.era_pull_sent.get(&token) == Some(&held) {
+        if self.core.era_pull_sent.get(&token) == Some(&held) {
             return;
         }
         let Some(kp) = self.core.device_keypair.as_ref() else {
             return;
         };
         if let Ok(frame) = crate::network::fgtw::protocol::build_chain_pull_vsf(&token, kp.public.as_bytes(), kp.secret.as_bytes(), Some(held), held_tag) {
-            self.era_pull_sent.insert(token, held);
+            self.core.era_pull_sent.insert(token, held);
             self.dispatch_frame_to_siblings(frame);
             crate::logf!("ERA: era_pull for {} — asking our own devices for an era newer than #{}", hex::encode(&fid.as_bytes()[..4]), held);
         }
@@ -807,7 +807,7 @@ impl PhotonApp {
         let Some((token, held, our_tag)) = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| Some((c.conversation_token, c.era_index, c.era_tag()?))) else {
             return;
         };
-        if !self.owner_asks.insert((fid, ask.friend_tag.unwrap_or(our_tag), our_tag)) {
+        if !self.core.owner_asks.insert((fid, ask.friend_tag.unwrap_or(our_tag), our_tag)) {
             return;
         }
         let Some(kp) = self.core.device_keypair.as_ref() else {
@@ -842,7 +842,7 @@ impl PhotonApp {
             self.heal_era_mismatch(fid, t);
         }
         // Garbage is evidence only on the era both devices hold; a sibling on another era catches up by the era_pull this ask also is.
-        if ask.fork && held_tag == Some(our_tag) && self.owner_asks.insert((fid, our_tag, our_tag)) {
+        if ask.fork && held_tag == Some(our_tag) && self.core.owner_asks.insert((fid, our_tag, our_tag)) {
             crate::logf!("ERA: device {} reports garbage decrypts from the friend on {} at the era we share — acting as the ceremony owner", crate::fp(&from), hex::encode(&fid.as_bytes()[..4]));
             if bond {
                 self.initiate_friend_rekey(ci);

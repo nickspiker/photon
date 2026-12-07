@@ -274,7 +274,7 @@ impl PhotonApp {
         let locked = self.locked_devices();
         let siblings = super::sibling_presence_snapshot(&self.core.contacts);
         let locked_out: Vec<[u8; 32]> = self.core.contacts.iter().filter(|c| c.is_sibling && c.locked_out).filter_map(|c| c.device_key()).collect();
-        let fold = self.registry_converged_fold.clone();
+        let fold = self.core.registry_converged_fold.clone();
         let fallback = era_owner(ours, &fold, &locked, &siblings, &locked_out);
         let mut moved = 0usize;
         let mut discarded = 0usize;
@@ -374,7 +374,7 @@ impl PhotonApp {
             SiblingVerdict::NoSiblings
         } else if matches!(trigger, RepairTrigger::FleetAllMissed) {
             SiblingVerdict::AllMissed
-        } else if self.era_pull_sent.contains_key(&token) {
+        } else if self.core.era_pull_sent.contains_key(&token) {
             SiblingVerdict::Asked
         } else {
             SiblingVerdict::Unasked
@@ -391,7 +391,7 @@ impl PhotonApp {
             RepairVerdict::PullFleet => {
                 if let Some(kp) = self.core.device_keypair.as_ref() {
                     if let Ok(frame) = crate::network::fgtw::protocol::build_chain_pull_vsf(&token, kp.public.as_bytes(), kp.secret.as_bytes(), Some(held), held_tag) {
-                        self.era_pull_sent.insert(token, held);
+                        self.core.era_pull_sent.insert(token, held);
                         self.dispatch_frame_to_siblings(frame);
                         crate::logf!("ERA: era_pull for {} — asking the fleet for an era newer than #{}", fp, held);
                     }
@@ -502,7 +502,7 @@ impl PhotonApp {
                 };
                 if stranded {
                     let them = self.core.contacts[ci].handle_hash;
-                    if self.era_reclutched.insert(them) {
+                    if self.core.era_reclutched.insert(them) {
                         crate::logf!("ERA: {} Init ratchets from our RETIRED era {:08x} — their fleet lost our era; healing with a fresh ceremony", fp, prior_tag);
                         self.rekey_without_chains(ci);
                     } else {
@@ -656,7 +656,7 @@ impl PhotonApp {
     fn group_lockout_step(&mut self, why: &str) {
         let armed: Vec<(crate::types::molecule::MoleculeId, u64, u32)> = self.core.molecule_locals.iter().filter(|(_, l)| l.lockout_due != 0).map(|(g, l)| (*g, l.lockout_due, l.lockout_from)).collect();
         if armed.is_empty() {
-            self.lockout_group_busy = None;
+            self.core.lockout_group_busy = None;
             return;
         }
         let chains_of = |app: &Self, g: &crate::types::molecule::MoleculeId| {
@@ -672,11 +672,11 @@ impl PhotonApp {
                 });
             }
         }
-        if let Some(g) = self.lockout_group_busy {
+        if let Some(g) = self.core.lockout_group_busy {
             if self.core.molecule_locals.iter().any(|(id, l)| *id == g && l.lockout_due != 0) && chains_of(self, &g).is_some_and(|(_, pending)| pending) {
                 return;
             }
-            self.lockout_group_busy = None;
+            self.core.lockout_group_busy = None;
         }
         let folded = self.folded_fanout_now();
         let us = self.own_party_id();
@@ -688,7 +688,7 @@ impl PhotonApp {
         });
         if let Some((g, _)) = pick {
             crate::logf!("MOLECULE: {} lockout re-key: minting the next era without the locked device ({})", hex::encode(&g.0[..4]), why);
-            self.lockout_group_busy = Some(g);
+            self.core.lockout_group_busy = Some(g);
             self.mint_molecule_era(g, None);
         }
     }
@@ -812,10 +812,10 @@ impl PhotonApp {
 
     /// One sibling's era_pull answer was a MISS (an explicit chain_pull_miss, or a served blob that did not move our era — 2026-09-10). When every LIVE sibling has missed, the pull concludes and the repair table decides from FleetAllMissed.
     pub(super) fn era_pull_miss_from(&mut self, token: [u8; 32], sender_key: [u8; 32]) {
-        if !self.era_pull_sent.contains_key(&token) {
+        if !self.core.era_pull_sent.contains_key(&token) {
             return;
         }
-        let set = self.chain_pull_misses.entry(token).or_default();
+        let set = self.core.chain_pull_misses.entry(token).or_default();
         if !set.contains(&sender_key) {
             set.push(sender_key);
         }
@@ -824,7 +824,7 @@ impl PhotonApp {
 
     /// A sibling's presence verdict landed: every open era_pull is checked again (2026-11-01, the Mac's pull: the phone counted as present until its probe failed, the desktop's miss had already arrived, and with no further miss to come the pull waited forever).
     pub(super) fn conclude_era_pulls(&mut self) {
-        let open: Vec<[u8; 32]> = self.era_pull_sent.iter().map(|(t, _)| *t).collect();
+        let open: Vec<[u8; 32]> = self.core.era_pull_sent.iter().map(|(t, _)| *t).collect();
         for token in open {
             self.conclude_era_pull(token);
         }
@@ -832,17 +832,17 @@ impl PhotonApp {
 
     /// The pull concludes when every LIVE sibling has missed, and at least one answered — a fleet that is all away has said nothing, and the device waits for one to come back.
     fn conclude_era_pull(&mut self, token: [u8; 32]) {
-        let Some(&held) = self.era_pull_sent.get(&token) else { return };
+        let Some(&held) = self.core.era_pull_sent.get(&token) else { return };
         let all_missed = {
-            let Some(set) = self.chain_pull_misses.get(&token).filter(|s| !s.is_empty()) else { return };
+            let Some(set) = self.core.chain_pull_misses.get(&token).filter(|s| !s.is_empty()) else { return };
             // The quorum is the LIVE fleet: a sibling probed offline (a phone in a desk for a week, or a wiped device never released) cannot answer and needs nothing from this answer — replication carries the era to it on its return. Counting it froze every repair on "era_pull in flight" for as long as it stayed dark (2026-09-09).
             self.core.contacts.iter().filter(|c| c.is_sibling && !c.locked_out && !(c.presence_probed && !c.is_online)).all(|c| set.iter().any(|d| c.knows_device(d)))
         };
         if !all_missed {
             return;
         }
-        self.chain_pull_misses.remove(&token);
-        self.era_pull_sent.remove(&token);
+        self.core.chain_pull_misses.remove(&token);
+        self.core.era_pull_sent.remove(&token);
         crate::logf!("ERA: every live sibling answered the era_pull with a miss — no era newer than #{} in the fleet", held);
         // The token names a friend's BOND — the chains the era machinery runs on (docs/conversations.md §7).
         let ci = self.core.contacts.iter().position(|c| {

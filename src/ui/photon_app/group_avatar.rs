@@ -98,7 +98,7 @@ impl PhotonApp {
         }
         self.persist_molecule(&gid);
         let blob = crate::storage::molecule::roster_to_vsf_bytes(&gid, &posted).ok();
-        self.queue_molecule_post(super::molecules::MoleculePost { gid, signal: crate::types::molecule::MoleculeSignal::Records, blob, wrap: None, kem: None, text: None, queued: self.tick_serial, control: false });
+        self.queue_molecule_post(super::molecules::MoleculePost { gid, signal: crate::types::molecule::MoleculeSignal::Records, blob, wrap: None, kem: None, text: None, queued: self.core.tick_serial, control: false });
         match image {
             Some(h) => crate::logf!("GROUP AVATAR: {} now wears picture {}…", hex::encode(&gid.0[..4]), hex::encode(&h[..4])),
             None => crate::logf!("GROUP AVATAR: {}'s picture taken away", hex::encode(&gid.0[..4])),

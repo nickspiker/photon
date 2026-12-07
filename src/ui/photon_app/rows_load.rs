@@ -236,9 +236,9 @@ impl PhotonApp {
             })
             .is_ok();
         // A load still running (a second resume before the first one's rows landed): what waits on it carries over, and its conversations are in `ids` again, since they are still pending.
-        let carried = self.rows_load.take();
+        let carried = self.core.rows_load.take();
         let (frames, pages, persists, resends) = carried.map_or_else(Default::default, |c| (c.frames, c.pages, c.persists, c.resends));
-        self.rows_load = Some(RowsLoad {
+        self.core.rows_load = Some(RowsLoad {
             ask: ask_tx,
             rx,
             left: jobs,
@@ -283,26 +283,26 @@ impl PhotonApp {
 
     /// True until the last conversation's rows land.
     pub(super) fn rows_loading(&self) -> bool {
-        self.rows_load.is_some()
+        self.core.rows_load.is_some()
     }
 
     /// The conversation a frame on `token` lands in, while its rows are still loading.
     pub(super) fn rows_pending_for_token(&self, token: &[u8; 32]) -> Option<ConversationId> {
-        self.rows_load.as_ref()?;
+        self.core.rows_load.as_ref()?;
         let fid = self.core.friendship_chains.iter().find(|(_, c)| c.conversation_token == *token).map(|(id, _)| *id)?;
         self.core.conversations.iter().any(|v| v.id() == fid && v.rows_pending).then_some(fid)
     }
 
     /// The conversation a history page on `token` merges into, while its rows are still loading.
     pub(super) fn rows_pending_for_page(&self, token: &[u8; 32]) -> Option<ConversationId> {
-        self.rows_load.as_ref()?;
+        self.core.rows_load.as_ref()?;
         let id = self.conversation_for_token(token)?;
         self.core.conversations.iter().any(|v| v.id() == id && v.rows_pending).then_some(id)
     }
 
     /// Someone needs this conversation's rows now (it opened, or something waits on it): it jumps the worker's queue, newest page first.
     pub(super) fn want_rows_now(&mut self, id: ConversationId) {
-        let Some(load) = self.rows_load.as_mut() else { return };
+        let Some(load) = self.core.rows_load.as_mut() else { return };
         if load.asked.contains(&id) || !self.core.conversations.iter().any(|v| v.id() == id && v.rows_pending) {
             return;
         }
@@ -319,7 +319,7 @@ impl PhotonApp {
         ids.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         ids.dedup();
         crate::logf!("ROWS: {} frame(s) wait for the rows of {} conversation(s)", held.len(), ids.len());
-        match self.rows_load.as_mut() {
+        match self.core.rows_load.as_mut() {
             Some(load) => load.frames.extend(held),
             None => self.chat_replay_queue.extend(held.into_iter().map(|(_, u)| u)),
         }
@@ -330,7 +330,7 @@ impl PhotonApp {
 
     /// A history page whose conversation's rows are still loading: merged on that conversation's load edge (a merge against a partial row set reads every stored row as new, and rings for them).
     pub(super) fn hold_page_for_rows(&mut self, id: ConversationId, page: super::HistPageOpened) {
-        match self.rows_load.as_mut() {
+        match self.core.rows_load.as_mut() {
             Some(load) => load.pages.push((id, page)),
             None => {
                 crate::log_err!(self.hist_opened_tx.send(page), "requeue a history page");
@@ -341,7 +341,7 @@ impl PhotonApp {
 
     /// A persist of a conversation whose rows are still loading: written on its load edge, so the snapshot carries every stored row and no signalled row is refused.
     pub(super) fn hold_persist_for_rows(&mut self, id: ConversationId, signal_rows: Vec<i64>) {
-        match self.rows_load.as_mut() {
+        match self.core.rows_load.as_mut() {
             Some(load) => match load.persists.iter_mut().find(|(i, _)| *i == id) {
                 Some((_, rows)) => rows.extend(signal_rows),
                 None => load.persists.push((id, signal_rows)),
@@ -353,7 +353,7 @@ impl PhotonApp {
 
     /// A held-row flush of a conversation whose rows are still loading: owed until they land (the undelivered rows it re-queues are in them).
     pub(super) fn owe_resend_for_rows(&mut self, id: ConversationId) {
-        match self.rows_load.as_mut() {
+        match self.core.rows_load.as_mut() {
             Some(load) if !load.resends.contains(&id) => load.resends.push(id),
             Some(_) => {}
             None => return self.resend_held_rows(id),
@@ -363,7 +363,7 @@ impl PhotonApp {
 
     /// The row worker's landings, once per tick: pages shown, conversations hydrated and released, and the edge the last one lands.
     pub(super) fn drain_rows_landed(&mut self) -> bool {
-        let Some(load) = self.rows_load.as_ref() else { return false };
+        let Some(load) = self.core.rows_load.as_ref() else { return false };
         let landed: Vec<Landed> = load.rx.try_iter().collect();
         if landed.is_empty() {
             return false;
@@ -382,7 +382,7 @@ impl PhotonApp {
                         }
                         moved = stamps_moved(before, &conv.messages);
                     }
-                    if let Some(load) = self.rows_load.as_mut() {
+                    if let Some(load) = self.core.rows_load.as_mut() {
                         load.install += t.elapsed();
                         if load.first_page.is_none() {
                             load.first_page = Some(load.since.elapsed());
@@ -419,7 +419,7 @@ impl PhotonApp {
             conv.rows_pending = false;
         }
         self.census_line(id);
-        let (frames, pages, persists, resends) = match self.rows_load.as_mut() {
+        let (frames, pages, persists, resends) = match self.core.rows_load.as_mut() {
             Some(load) => {
                 load.left -= 1; // one Full per job, each job queued once
                 load.timing.add(&timing);
@@ -455,10 +455,10 @@ impl PhotonApp {
         if let Some(pos) = self.core.conversations.iter().position(|v| v.id() == id) {
             self.ask_frame_for_rows(pos, &moved, false);
         }
-        if let Some(load) = self.rows_load.as_mut() {
+        if let Some(load) = self.core.rows_load.as_mut() {
             load.install += t.elapsed();
         }
-        if self.rows_load.as_ref().is_some_and(|l| l.left == 0) {
+        if self.core.rows_load.as_ref().is_some_and(|l| l.left == 0) {
             self.rows_all_landed();
         }
     }
@@ -484,7 +484,7 @@ impl PhotonApp {
 
     /// The last conversation's rows landed: the PERF line, then the sweeps that are about every row at once.
     fn rows_all_landed(&mut self) {
-        let Some(load) = self.rows_load.take() else { return };
+        let Some(load) = self.core.rows_load.take() else { return };
         let t = &load.timing;
         let ms = |d: Duration| d.as_millis();
         let read = t.catalog + t.vault + t.decode + t.build;
@@ -517,10 +517,10 @@ impl PhotonApp {
         self.purge_empty_self_stubs();
         self.keep_trim("the rows loaded");
         // A Release armed while the rows loaded: its holdings check, refused then, runs now.
-        if self.settings_removeshred_armed && self.holdings_check.is_none() {
+        if self.settings_removeshred_armed && self.core.holdings_check.is_none() {
             self.holdings_check_start();
         }
-        if self.space_short {
+        if self.core.space_short {
             self.space_check("the rows loaded");
         }
     }

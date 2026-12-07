@@ -18,11 +18,11 @@ impl PhotonApp {
             return;
         }
         let hash = *blake3::hash(&manifest).as_bytes();
-        if self.peer_release.holds_hash(&hash) {
+        if self.core.peer_release.holds_hash(&hash) {
             // The copy we hold: the giver holds it too, so it is never handed back.
-            let stamp = self.peer_release.held().map(|h| h.stamp);
+            let stamp = self.core.peer_release.held().map(|h| h.stamp);
             if let Some(stamp) = stamp {
-                self.peer_release.heard(sender, ReleaseClaim::Holds(stamp));
+                self.core.peer_release.heard(sender, ReleaseClaim::Holds(stamp));
             }
             return;
         }
@@ -53,7 +53,7 @@ impl PhotonApp {
         };
         let stamp = rel.stamp;
         let version = crate::network::updates::our_row(&rel.rows).map(|r| r.version_string());
-        let taken = self.peer_release.take(rel, from, crate::network::updates::our_version());
+        let taken = self.core.peer_release.take(rel, from, crate::network::updates::our_version());
         if !taken.newer {
             return;
         }
@@ -68,7 +68,7 @@ impl PhotonApp {
             }
         );
         if let Some(due) = taken.check_due {
-            self.peer_release_due = Some(due);
+            self.core.peer_release_due = Some(due);
         }
         self.release_pass_on();
     }
@@ -83,7 +83,7 @@ impl PhotonApp {
                 }
             }
         }
-        for dev in self.peer_release.owed(&candidates) {
+        for dev in self.core.peer_release.owed(&candidates) {
             self.send_release_to(dev, "our manifest is newer");
         }
     }
@@ -93,7 +93,7 @@ impl PhotonApp {
         if !self.release_peer(&device) {
             return;
         }
-        if self.peer_release.heard(device, claim) {
+        if self.core.peer_release.heard(device, claim) {
             self.send_release_to(device, "its pong says it holds an older one");
         }
     }
@@ -101,10 +101,10 @@ impl PhotonApp {
     /// Hand our manifest to `device` in a `release_tell` frame: a sibling by its row's paths and relays, a friend's device at its own best addresses; with no path it stays owed for its next pong.
     fn send_release_to(&mut self, device: [u8; 32], why: &str) {
         let Some(frame) = self.release_frame() else {
-            self.peer_release.untold(&device);
+            self.core.peer_release.untold(&device);
             return;
         };
-        let stamp = self.peer_release.held().map(|h| h.stamp).unwrap_or_default();
+        let stamp = self.core.peer_release.held().map(|h| h.stamp).unwrap_or_default();
         if self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.device_key() == Some(device)) {
             crate::logf!("RELEASE: the manifest stamped {} to sibling {} ({})", stamp, crate::fp(&device), why);
             self.dispatch_frame_to_sibling(frame, Some(device));
@@ -118,14 +118,14 @@ impl PhotonApp {
             }
             None => {
                 crate::logf!("RELEASE: no path to {} for the manifest yet — its next pong carries it", crate::fp(&device));
-                self.peer_release.untold(&device);
+                self.core.peer_release.untold(&device);
             }
         }
     }
 
     /// The `release_tell` frame for the manifest held, built once per manifest and signed by this device.
     fn release_frame(&mut self) -> Option<Vec<u8>> {
-        let held = self.peer_release.held()?;
+        let held = self.core.peer_release.held()?;
         if let Some((stamp, frame)) = self.peer_release_frame.as_ref() {
             if *stamp == held.stamp {
                 return Some(frame.clone());

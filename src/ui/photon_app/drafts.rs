@@ -79,7 +79,7 @@ impl PhotonApp {
         let snapshot = self.drafts.clone();
         let pending = self.durable_pending.clone();
         *self.durable_pending.0.lock().unwrap() += 1;
-        queue_job(&self.seal_job_tx, move || {
+        queue_job(&self.core.seal_job_tx, move || {
             if let Err(e) = crate::storage::drafts::save_drafts(&snapshot, &storage) {
                 crate::logf!("STORAGE: drafts write failed ({} draft(s) stay in RAM, the next edge retries): {}", snapshot.len(), e);
             }
@@ -144,7 +144,7 @@ impl PhotonApp {
         crate::logf!("DRAFTS: {} draft change(s) to the fleet", changed);
         if let (Some(fs), Some(storage)) = (self.core.fleet_settings.as_ref(), self.core.storage.as_ref().cloned()) {
             let snapshot = fs.clone();
-            queue_job(&self.seal_job_tx, move || {
+            queue_job(&self.core.seal_job_tx, move || {
                 if let Err(e) = crate::storage::fleet_settings::save_fleet_settings(&snapshot, &storage) {
                     crate::logf!("SETTINGS: persist after draft sync failed: {}", e);
                 }
@@ -267,7 +267,7 @@ impl PhotonApp {
                 let (tx, rx) = std::sync::mpsc::channel();
                 self.drafts_rx = Some(rx);
                 let wake = self.event_proxy.clone();
-                queue_job(&self.seal_job_tx, move || {
+                queue_job(&self.core.seal_job_tx, move || {
                     let loaded = crate::storage::drafts::load_drafts(&storage);
                     crate::log_err!(tx.send(loaded), "the loaded drafts to the UI thread");
                     if let Some(w) = wake.as_ref() {

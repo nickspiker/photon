@@ -35,9 +35,9 @@ impl PhotonApp {
         }
         // Opening the Updates page auto-checks BOTH channels so each button shows its target version + colour.
         if *p == SettingsPage::Updates {
-            self.update_checked = false;
-            self.update_release = ChannelCheck::Idle;
-            self.update_dev = ChannelCheck::Idle;
+            self.core.update_checked = false;
+            self.core.update_release = ChannelCheck::Idle;
+            self.core.update_dev = ChannelCheck::Idle;
             self.check_update_channels();
         }
         // Opening the Fleet page refreshes the retired-device rows (chain history minus current members minus already-released brands).
@@ -77,12 +77,12 @@ impl PhotonApp {
     /// Kick an off-thread update check against `channel`'s manifest; `apply` = install on any version DIFFERENCE (the Get-latest buttons — explicit channel hop, downgrade allowed by user intent), else report-only (the Check button). One op at a time.
     /// Ensure the shared update channel exists; return a fresh Sender clone for a worker thread.
     pub(super) fn update_sender(&mut self) -> std::sync::mpsc::Sender<UpdateEvent> {
-        if self.update_tx.is_none() {
+        if self.core.update_tx.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
-            self.update_tx = Some(tx);
-            self.update_rx = Some(rx);
+            self.core.update_tx = Some(tx);
+            self.core.update_rx = Some(rx);
         }
-        self.update_tx.as_ref().unwrap().clone()
+        self.core.update_tx.as_ref().unwrap().clone()
     }
 
     /// On Updates-page open: fetch BOTH channel manifests (report-only) so each button can show its target version + colour. Idempotent per visit via `update_checked`.
@@ -97,33 +97,33 @@ impl PhotonApp {
 
     /// The AUTOMATIC update path (docs/updates.md): a jittered ~6–8h RELEASE-channel poll, gated by the `updates.auto` fleet setting (default ON). Any build — release or dev — that finds a NEWER RELEASE installs it thru the stamp window (Android: thru the installer session, idle and unmetered only). The DEV channel is never polled automatically, so a newer dev build is never installed on its own (Nick 2026-10-14: "if a release comes out that's newer and they have auto-update checked, update it! If a newer dev comes out, don't auto.").
     pub(super) fn drive_auto_update(&mut self) {
-        if !self.network_reachable() || self.update_busy || !self.auto_updates_enabled() {
+        if !self.network_reachable() || self.core.update_busy || !self.auto_updates_enabled() {
             return;
         }
         // Android: the FCM `updates` topic notice sets a one-shot flag from the messaging service; drain it only past the act-ability gates above so an offline/busy moment doesn't swallow it.
         #[cfg(target_os = "android")]
         if crate::platform::jni_android::check_fcm_update_notice() {
             crate::log("UPDATE: FCM release notice — manifest poll due now");
-            self.next_update_check_osc = 1;
+            self.core.next_update_check_osc = 1;
         }
         // A peer handed us a verified release manifest that offers a newer version (network/peer_release.rs): the check runs now with the manifest in hand, under the same policy as a poll's, and the host is not asked for a copy we already verified.
-        if let Some((stamp, row)) = self.peer_release_due.take() {
+        if let Some((stamp, row)) = self.core.peer_release_due.take() {
             crate::logf!("UPDATE: a peer's signed release manifest offers {} — update check due now", row.version_string());
             self.on_auto_update_check(stamp, Some(row));
             return;
         }
         let now = vsf::eagle_time_oscillations();
-        if self.next_update_check_osc == 0 {
+        if self.core.next_update_check_osc == 0 {
             // First check a jittered minute-or-two after launch — let attest + the network settle first.
-            self.next_update_check_osc =
+            self.core.next_update_check_osc =
                 now + 60 * crate::OSC_PER_SEC + crate::jitter(60 * crate::OSC_PER_SEC);
             return;
         }
-        if now < self.next_update_check_osc {
+        if now < self.core.next_update_check_osc {
             return;
         }
         // 4h + jitter(4h) → a 6–8h cadence, de-synchronized across the fleet.
-        self.next_update_check_osc =
+        self.core.next_update_check_osc =
             now + (4 * 3600 + crate::jitter(4 * 3600)) * crate::OSC_PER_SEC;
         let tx = self.update_sender();
         std::thread::spawn(move || {
@@ -197,7 +197,7 @@ impl PhotonApp {
                 if release_build { "a release" } else { "a dev" },
                 if cfg!(target_os = "android") { ", unmetered, idle — staging the APK for the installer session" } else { "" }
             );
-            self.update_release = ChannelCheck::Ready(Some(row));
+            self.core.update_release = ChannelCheck::Ready(Some(row));
             self.update_pressed = false;
             self.spawn_update_apply(crate::network::updates::Channel::Release);
         } else {
@@ -206,23 +206,23 @@ impl PhotonApp {
                 row.version_string(),
                 if android_busy { "a wave or ceremony is in progress" } else { "metered network" }
             );
-            self.next_update_check_osc = now_sys + (15 * 60 + crate::jitter(5 * 60)) * crate::OSC_PER_SEC;
+            self.core.next_update_check_osc = now_sys + (15 * 60 + crate::jitter(5 * 60)) * crate::OSC_PER_SEC;
             // A standing band, not a toast (Nick 2026-09-09): it stays until the update is on, and it stacks with the other bands.
             if self.update_toasted != Some(row.version) {
                 self.update_toasted = Some(row.version);
                 crate::logf!("UPDATE: {} available — standing band up", row.version_string());
             }
-            self.update_available = Some(row.version);
+            self.core.update_available = Some(row.version);
         }
     }
 
     pub(super) fn check_update_channels(&mut self) {
         use crate::network::updates::Channel;
-        self.update_checked = true;
+        self.core.update_checked = true;
         for channel in [Channel::Release, Channel::Dev] {
             let slot = match channel {
-                Channel::Release => &mut self.update_release,
-                Channel::Dev => &mut self.update_dev,
+                Channel::Release => &mut self.core.update_release,
+                Channel::Dev => &mut self.core.update_dev,
             };
             *slot = ChannelCheck::Checking;
             let tx = self.update_sender();
@@ -265,8 +265,8 @@ impl PhotonApp {
         if self.group_wave.is_some() {
             return Some("a group wave".into());
         }
-        if self.clutch_jobs_in_flight.get() > 0 {
-            return Some(format!("{} key ceremony job(s) still computing", self.clutch_jobs_in_flight.get()));
+        if self.core.clutch_jobs_in_flight.get() > 0 {
+            return Some(format!("{} key ceremony job(s) still computing", self.core.clutch_jobs_in_flight.get()));
         }
         // The person is here (a press, a key or a commit within ATTENTION_RECENCY): a swap under a hand reads as a crash (2026-11-30, Brittany's Windows device, seven seconds after her photon), so it waits for the lull the poke clock already measures.
         if self.last_poke.is_some_and(|t| t.elapsed() <= super::conversation::ATTENTION_RECENCY) {
@@ -293,12 +293,12 @@ impl PhotonApp {
     }
 
     pub(super) fn spawn_update_apply(&mut self, channel: crate::network::updates::Channel) {
-        if self.update_busy {
+        if self.core.update_busy {
             return;
         }
         let row = match channel {
-            crate::network::updates::Channel::Release => &self.update_release,
-            crate::network::updates::Channel::Dev => &self.update_dev,
+            crate::network::updates::Channel::Release => &self.core.update_release,
+            crate::network::updates::Channel::Dev => &self.core.update_dev,
         };
         let ChannelCheck::Ready(Some(row)) = row else {
             return;
@@ -307,8 +307,8 @@ impl PhotonApp {
             return; // already on it — the button is inert ("Already on …")
         }
         let row = row.clone();
-        self.update_busy = true;
-        self.update_active_dev = Some(matches!(channel, crate::network::updates::Channel::Dev));
+        self.core.update_busy = true;
+        self.core.update_active_dev = Some(matches!(channel, crate::network::updates::Channel::Dev));
         self.update_status = Some(
             tr(Msg::Installing { channel: channel.label(), ver: &dozenal_version_tuple(row.version) }).into_owned(),
         );
@@ -363,7 +363,7 @@ impl PhotonApp {
 
     /// Drain the update channel (called from tick): per-channel version state, apply status, staged-APK hand-off, re-exec flag.
     pub(super) fn drain_update_events(&mut self) -> bool {
-        let Some(rx) = self.update_rx.as_ref() else {
+        let Some(rx) = self.core.update_rx.as_ref() else {
             return false;
         };
         let mut changed = false;
@@ -375,7 +375,7 @@ impl PhotonApp {
             changed = true;
             match ev {
                 UpdateEvent::Notes(text) => {
-                    self.update_notes = Some(text);
+                    self.core.update_notes = Some(text);
                 }
                 UpdateEvent::Checked(channel, result) => {
                     let state = match result {
@@ -418,8 +418,8 @@ impl PhotonApp {
                         crate::logf!("UPDATE: {} check settled (failed)", channel.label());
                     }
                     match channel {
-                        crate::network::updates::Channel::Release => self.update_release = state,
-                        crate::network::updates::Channel::Dev => self.update_dev = state,
+                        crate::network::updates::Channel::Release => self.core.update_release = state,
+                        crate::network::updates::Channel::Dev => self.core.update_dev = state,
                     }
                 }
                 UpdateEvent::AutoChecked(stamp, row) => {
@@ -430,32 +430,32 @@ impl PhotonApp {
                 }
                 UpdateEvent::Progress(done, total) => {
                     // done == total (or the stream just ended on an unknown length) flips the label to the verify/swap phase.
-                    self.update_progress = Some((done, total));
+                    self.core.update_progress = Some((done, total));
                     self.update_status = None; // the bar IS the status while a download runs
                 }
                 #[cfg(not(target_os = "android"))]
                 UpdateEvent::Applied(exe) => {
-                    self.update_busy = false;
-                    self.update_progress = None;
+                    self.core.update_busy = false;
+                    self.core.update_progress = None;
                     self.update_status = Some(tr(Msg::UpdatedRestarting).into_owned());
                     // An automatic apply says so where the person is looking, since the restart that follows (held for a lull, update_swap_blocker) is otherwise a window vanishing.
                     if !self.update_pressed {
                         self.ready_toast = Some(tr(Msg::UpdatedRestarting).into_owned());
                     }
-                    self.update_available = None;
-                    self.update_reexec = Some(exe);
+                    self.core.update_available = None;
+                    self.core.update_reexec = Some(exe);
                 }
                 #[cfg(target_os = "android")]
                 UpdateEvent::ApkReady(path) => {
-                    self.update_busy = false;
-                    self.update_progress = None;
+                    self.core.update_busy = false;
+                    self.core.update_progress = None;
                     self.update_status = Some(tr(Msg::DownloadedConfirm).into_owned());
                     self.pending_apk_install = Some(path);
                     self.pending_apk_manual = self.update_pressed;
                 }
                 UpdateEvent::ApplyFailed(e) => {
-                    self.update_busy = false;
-                    self.update_progress = None;
+                    self.core.update_busy = false;
+                    self.core.update_progress = None;
                     self.update_status = Some(tr(Msg::UpdateFailed(&e)).into_owned());
                     crate::logf!("UPDATE: apply failed: {}", e);
                 }
@@ -494,7 +494,7 @@ impl PhotonApp {
         if let Some(pin) = self.ensure_avatar_pin_readonly() {
             crate::network::status::set_avatar_pin(&pin);
             // A new pin is a new avatar: every contact hears it now, not at its next ping (docs/phonebook-web.md "Changes travel to the people who care").
-            if self.published_pin.replace(pin).is_some_and(|old| old != pin) {
+            if self.core.published_pin.replace(pin).is_some_and(|old| old != pin) {
                 self.announce_profile();
             }
         }
@@ -581,7 +581,7 @@ impl PhotonApp {
             .unwrap_or_default();
         crate::network::status::set_profile_name(&name);
         self.publish_profile_records();
-        if self.published_name.replace(name.clone()).is_some_and(|old| old != name) {
+        if self.core.published_name.replace(name.clone()).is_some_and(|old| old != name) {
             self.announce_profile();
         }
     }
@@ -605,8 +605,8 @@ impl PhotonApp {
         crate::network::status::set_profile_records(records);
         // SELF owed: one of our own fields is newer here than what the identity space last said (an edit on this device, a sibling's merged edit, a fresh load), so a settle carries it there. A field SELF never held is owed only when it says something; an empty one would ask a settle that changes nothing.
         if !self.alias_alone() {
-            if self_owed_by(&self.own_profile_stamped(), &self.self_settled) {
-                self.self_owed = true;
+            if self_owed_by(&self.own_profile_stamped(), &self.core.self_settled) {
+                self.core.self_owed = true;
                 self.spawn_alias_settle("our profile changed");
             }
         }
@@ -2044,8 +2044,8 @@ impl PhotonApp {
         use crate::network::fgtw::fleet;
         // The change goes straight to our devices; the slot write below is the backup.
         self.fleet_state_push(None);
-        if self.roster_push_rx.is_some() {
-            self.roster_push_queued = true;
+        if self.core.roster_push_rx.is_some() {
+            self.core.roster_push_queued = true;
             return;
         }
         let entries = self.current_roster();
@@ -2066,7 +2066,7 @@ impl PhotonApp {
             .as_ref()
             .map(|fs| (fs.global.clone(), fs.devices.clone()));
         let (tx, rx) = std::sync::mpsc::channel::<()>();
-        self.roster_push_rx = Some(rx);
+        self.core.roster_push_rx = Some(rx);
         let wake = self.event_proxy.clone();
         std::thread::spawn(move || {
             if let Err(e) = fleet::push_roster_with_settings(&hp, &kp, &fleet_key, &entries, live) {

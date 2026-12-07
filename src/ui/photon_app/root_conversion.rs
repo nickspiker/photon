@@ -43,7 +43,7 @@ impl PhotonApp {
             match std::env::current_exe() {
                 Ok(exe) => {
                     crate::log("ROOT: moved; starting again on the papers (the session registers carry over: the desktop keeps them in RAM, not sealed to the root)");
-                    self.update_reexec = Some(exe);
+                    self.core.update_reexec = Some(exe);
                 }
                 Err(e) => crate::logf!("ROOT: moved, but this image cannot find itself to start again ({}); the next launch runs on the papers", e),
             }
@@ -64,7 +64,7 @@ impl PhotonApp {
             self.fleet_chain_push_to_contacts();
             self.fleet_chain_store();
         }
-        if self.root_conversion_started {
+        if self.core.root_conversion_started {
             return;
         }
         let Some(session) = self.core.session.as_ref() else {
@@ -77,7 +77,7 @@ impl PhotonApp {
             return;
         }
         let owed = OWED.lock().ok().and_then(|mut g| g.take());
-        self.root_conversion_started = true;
+        self.core.root_conversion_started = true;
         let Some(owed) = owed else {
             return;
         };

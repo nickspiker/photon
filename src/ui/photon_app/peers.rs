@@ -82,6 +82,7 @@ impl PhotonApp {
 
         // LAN slot: the beacon-observed address FIRST (kernel truth for the interface the beacon left on), the routing-trick detection only as the fallback — the trick names the internet-routing interface, which on a phone routing over cellular is the CLAT/CGNAT one while the Wi-Fi holds the real LAN address (a record without its LAN entry left the peer probing an unreachable-without-hairpin WAN, 2026-08-11).
         let local_ip = self
+            .core
             .our_lan_ip
             .or_else(crate::network::udp::get_local_ip)
             .map(std::net::IpAddr::V4);
@@ -109,9 +110,9 @@ impl PhotonApp {
             self.dispatch_frame_to_siblings(frame);
         }
         // Same edge, second registry: a fresh reflexive publish is also the moment to re-check the primary registry against the last-adopted fold (empty plan when in sync — one cheap GET).
-        if !self.registry_converged_fold.is_empty() {
+        if !self.core.registry_converged_fold.is_empty() {
             if let Some(our_hp) = self.our_handle_proof() {
-                self.spawn_registry_converge(our_hp, self.registry_converged_fold.clone());
+                self.spawn_registry_converge(our_hp, self.core.registry_converged_fold.clone());
             }
         }
         crate::logf!(
@@ -252,7 +253,7 @@ impl PhotonApp {
 
     /// Is anyone answering us without fgtw.org: a device beaconed on this network (cleared at a network change), or a device of ours or a friend's answers our pings? fgtw.org is asked only when this is false (the owner 2026-11-18: the bootstrap is the last rung).
     pub(super) fn mesh_heard(&self) -> bool {
-        !self.lan_answered.is_empty() || self.core.contacts.iter().any(|c| c.is_online && self.has_remote(c))
+        !self.core.lan_answered.is_empty() || self.core.contacts.iter().any(|c| c.is_online && self.has_remote(c))
     }
 
     /// Reachable, for the orb's ring and the gates that used to read `online` alone (owner 2026-11-29, "half the shit won't work if the bootstrap goes down"): fgtw.org answered OR any peer is heard, since a network of peers with the seed down is a network.
@@ -268,7 +269,7 @@ impl PhotonApp {
     /// Our own record, signed now: where peers see us (the reflexive address), else our LAN address, which is one-sided but enough to open a path from the side holding it. None with nothing honest to say.
     pub(super) fn own_peer_record(&self) -> Option<crate::network::fgtw::PeerRecord> {
         let (kp, hp) = (self.core.device_keypair.as_ref()?, self.our_handle_proof()?);
-        let local_ip = self.our_lan_ip.or_else(crate::network::udp::get_local_ip).map(std::net::IpAddr::V4);
+        let local_ip = self.core.our_lan_ip.or_else(crate::network::udp::get_local_ip).map(std::net::IpAddr::V4);
         let lan_sock = local_ip.zip(self.core.handle_query.as_ref().map(|hq| hq.port())).map(|(ip, port)| std::net::SocketAddr::new(ip, port));
         let addr = self.core.our_reflexive.or(lan_sock)?;
         if crate::network::traverse::gather::is_bogus_addr(&addr) {
@@ -331,7 +332,7 @@ impl PhotonApp {
     }
 
     pub(super) fn resolve_stalled_addresses_from_seed(&mut self) {
-        if self.pb_resolve_rx.is_some() {
+        if self.core.pb_resolve_rx.is_some() {
             return; // one in flight — a slow seed must not stack requests
         }
         // Per stalled contact: every device we know for it, fold included — `relay_device_list` alone missed the folded-but-never-contacted case (a device in the membership fold that never pinged us has no endpoint row, so it was never resolved and never punched).
@@ -376,7 +377,7 @@ impl PhotonApp {
         }
 
         let (tx, rx) = std::sync::mpsc::channel();
-        self.pb_resolve_rx = Some(rx);
+        self.core.pb_resolve_rx = Some(rx);
         crate::network::http::runtime().spawn(async move {
             let mut found = Vec::new();
             for (hp, devs) in wanted {
@@ -452,18 +453,18 @@ impl PhotonApp {
 
     /// Apply resolved seed addresses to the per-device endpoints, and ping so the punch fires at once.
     pub(super) fn drain_pb_resolve(&mut self) -> bool {
-        let Some(rx) = self.pb_resolve_rx.as_ref() else {
+        let Some(rx) = self.core.pb_resolve_rx.as_ref() else {
             return false;
         };
         let found = match rx.try_recv() {
             Ok(f) => f,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.pb_resolve_rx = None;
+                self.core.pb_resolve_rx = None;
                 return false;
             }
         };
-        self.pb_resolve_rx = None;
+        self.core.pb_resolve_rx = None;
         if found.is_empty() {
             return false;
         }
@@ -526,7 +527,7 @@ impl PhotonApp {
             std::sync::Arc<crate::storage::FlatStorage>,
             [u8; 32],
         );
-        let tx = self.peer_persist_tx.get_or_insert_with(|| {
+        let tx = self.core.peer_persist_tx.get_or_insert_with(|| {
             let (tx, rx) = std::sync::mpsc::channel::<PeerPersistItem>();
             std::thread::spawn(move || {
                 while let Ok(first) = rx.recv() {

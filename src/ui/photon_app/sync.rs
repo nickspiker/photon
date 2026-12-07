@@ -171,7 +171,7 @@ impl PhotonApp {
             c.last_pinged = None;
             c.ping_backoff = 0;
         }
-        self.last_presence_ping = None;
+        self.core.last_presence_ping = None;
         self.ping_contacts();
     }
 
@@ -304,7 +304,7 @@ impl PhotonApp {
                 c.ping_backoff = (c.ping_backoff + 1).min(PING_BACKOFF_MAX);
                 if c.is_sibling {
                     if let Some(dev) = c.public_identity.as_ref() {
-                        announce = self.announced_devices.insert(*dev.as_bytes());
+                        announce = self.core.announced_devices.insert(*dev.as_bytes());
                     }
                 }
                 // A profile change owed to this contact (announce_profile): one announce pong carries the new name and avatar pin.
@@ -1024,8 +1024,8 @@ impl PhotonApp {
                 self.mark_dirty();
                 crate::logf!("BRIDGE: command at eagle_time {} given up — prompt released", t);
             }
-            if self.bridge_int.map_or(false, |(t0, _)| t0 == t) {
-                self.bridge_int = None;
+            if self.core.bridge_int.map_or(false, |(t0, _)| t0 == t) {
+                self.core.bridge_int = None;
             }
         }
 
@@ -1176,8 +1176,8 @@ impl PhotonApp {
             if unconfirmed.contains(&fid_bytes) {
                 continue;
             }
-            let pushed = self.chain_pushed_osc.get(&fid_bytes).copied().unwrap_or(0);
-            let serve = self.era_serves.contains(&fid_bytes);
+            let pushed = self.core.chain_pushed_osc.get(&fid_bytes).copied().unwrap_or(0);
+            let serve = self.core.era_serves.contains(&fid_bytes);
             if chains.mutated_osc <= pushed && !serve {
                 continue; // coarse gate: nothing on this friendship moved since the last push
             }
@@ -1189,7 +1189,7 @@ impl PhotonApp {
                     let mut key = [0u8; 64];
                     key[..32].copy_from_slice(&fid_bytes);
                     key[32..].copy_from_slice(label);
-                    self.lane_pushed_pos.get(&key).copied().unwrap_or(0) < *pos
+                    self.core.lane_pushed_pos.get(&key).copied().unwrap_or(0) < *pos
                 })
                 .collect();
             if changed.is_empty() && serve {
@@ -1202,7 +1202,7 @@ impl PhotonApp {
                 // The roster rides every chains frame; push a lane-less frame whenever it changed since the last push, and a sibling that never held the group adopts it whole, keys included.
                 if chains.molecule && !chains.molecule_roster().is_empty() {
                     let digest = *blake3::hash(chains.molecule_roster()).as_bytes();
-                    if self.molecule_roster_pushed.get(&fid_bytes) != Some(&digest) {
+                    if self.core.molecule_roster_pushed.get(&fid_bytes) != Some(&digest) {
                         frames.push((fid_bytes, chains.mutated_osc, Vec::new(), Some(chains.replication_subset(&[]))));
                         continue;
                     }
@@ -1216,9 +1216,9 @@ impl PhotonApp {
             frames.push((fid_bytes, chains.mutated_osc, changed, Some(subset)));
         }
         for f in &frames {
-            self.era_serves.remove(&f.0);
+            self.core.era_serves.remove(&f.0);
         }
-        if frames.is_empty() && self.alias_chains_owed.is_empty() {
+        if frames.is_empty() && self.core.alias_chains_owed.is_empty() {
             return;
         }
         // Sibling targets once — identical for every frame this tick. EVERY sibling, reachable or not: direct legs race, the relay covers the rest. Each carries its seal: the pair key for an alias sibling, else the fleet's epoch key (none yet = not a target, see the hold above).
@@ -1268,27 +1268,27 @@ impl PhotonApp {
         for (fid_bytes, osc, changed, subset) in frames {
             // A subset-less entry is the "stamp moved but no lane did" case: record the coarse stamp and move on, no transmit.
             let Some(subset) = subset else {
-                self.chain_pushed_osc.insert(fid_bytes, osc);
+                self.core.chain_pushed_osc.insert(fid_bytes, osc);
                 continue;
             };
             crate::logf!("CHAIN-SYNC: pushing {} changed lane(s) for {} to {} sibling(s) ({} alias; per-lane checkpoint{})", changed.len(), crate::fp(&fid_bytes), targets.len(), alias_targets, if subset.molecule { ", group roster" } else { "" });
             if subset.molecule {
-                self.molecule_roster_pushed.insert(fid_bytes, *blake3::hash(subset.molecule_roster()).as_bytes());
+                self.core.molecule_roster_pushed.insert(fid_bytes, *blake3::hash(subset.molecule_roster()).as_bytes());
             }
             // Positions record at DISPATCH — the same optimism as before this moved off-thread (send_history only ever queued; delivery was never confirmed here). A worker failure is loud and impossible-class (deterministic encode + seal with a held key); the lane re-pushes the moment it advances again.
-            self.chain_pushed_osc.insert(fid_bytes, osc);
+            self.core.chain_pushed_osc.insert(fid_bytes, osc);
             for (label, pos) in &changed {
                 let mut key = [0u8; 64];
                 key[..32].copy_from_slice(&fid_bytes);
                 key[32..].copy_from_slice(label);
-                self.lane_pushed_pos.insert(key, *pos);
+                self.core.lane_pushed_pos.insert(key, *pos);
             }
             work.push((fid_bytes, subset, changed.len(), None));
         }
         // THE WHOLE SET to each alias sibling owed it (alias::owe_alias_chains): every friendship and group we hold, every lane, to that device alone, so a ferros Photon holds every friendship's chains from first contact, not only those that advance later. The fleet's watermarks stay as they are; a sibling holding a lane already adopts nothing from it.
         // One not reachable this tick stays owed for the next.
-        let (serve, later): (Vec<[u8; 32]>, Vec<[u8; 32]>) = std::mem::take(&mut self.alias_chains_owed).into_iter().partition(|d| targets.iter().any(|t| t.2 == *d && t.4.is_some()));
-        self.alias_chains_owed = later;
+        let (serve, later): (Vec<[u8; 32]>, Vec<[u8; 32]>) = std::mem::take(&mut self.core.alias_chains_owed).into_iter().partition(|d| targets.iter().any(|t| t.2 == *d && t.4.is_some()));
+        self.core.alias_chains_owed = later;
         if !serve.is_empty() {
             let mut whole = 0usize;
             for (fid, chains) in &self.core.friendship_chains {
@@ -1307,7 +1307,7 @@ impl PhotonApp {
         if work.is_empty() || targets.is_empty() {
             return;
         }
-        queue_job(&self.seal_job_tx, move || {
+        queue_job(&self.core.seal_job_tx, move || {
             for (fid_bytes, subset, lane_count, only) in work {
                 let bytes = match crate::storage::friendship::chains_to_vsf_bytes(&subset) {
                     Ok(b) => b,
@@ -1494,7 +1494,7 @@ impl PhotonApp {
         let kp_pub = *kp.public.as_bytes();
         let kp_sec = *kp.secret.as_bytes();
         let dispatch = checker.history_dispatch();
-        queue_job(&self.seal_job_tx, move || {
+        queue_job(&self.core.seal_job_tx, move || {
             // One frame per seal: the fleet's (built once, for every fleet sibling) and each alias sibling's own.
             let build = |key: &[u8; 32], epoch_k: u64| {
                 let skf = u32::from_le_bytes(blake3::hash(key).as_bytes()[..4].try_into().unwrap()) as u64;
@@ -1958,7 +1958,7 @@ impl PhotonApp {
             });
             let any_member = || {
                 others.iter().find_map(|p| {
-                    let dev = *super::molecules::member_devices(&self.core.contacts, &self.molecule_peers, p).first()?;
+                    let dev = *super::molecules::member_devices(&self.core.contacts, &self.core.molecule_peers, p).first()?;
                     let addrs = self.device_addresses(&dev);
                     Some((addrs.first().copied().unwrap_or(crate::network::status::RELAY_ADDR), addrs.get(1).copied(), dev, vec![dev]))
                 })
@@ -2008,7 +2008,7 @@ impl PhotonApp {
                 if now_osc - sent_osc > HIST_INFLIGHT_TIMEOUT_OSC { // our own request's stamp
                     rec.in_flight = None;
                     // The answer may be dying on a one-way reverse path: the next asks to this device want the relay copy too.
-                    self.hist_relay_wanted.insert(recipient_pubkey);
+                    self.core.hist_relay_wanted.insert(recipient_pubkey);
                     rec.expire_streak += 1; // u32, one per expired request — the doubling it drives is capped at 1 << 5 below
                     let backoff_mult = 1i64 << rec.expire_streak.min(5);
                     rec.next_request_osc = now_osc + HIST_TRICKLE_OSC * backoff_mult;
@@ -2030,7 +2030,7 @@ impl PhotonApp {
             let rid: [u8; 32] = rand::random();
             let before = rec.oldest_recovered_osc;
             // The relay copy only when needed: no trusted direct path (the ask itself rides the relay), or an earlier ask to this device went unanswered.
-            let relay_copy = !relay_to.is_empty() || self.hist_relay_wanted.contains(&recipient_pubkey);
+            let relay_copy = !relay_to.is_empty() || self.core.hist_relay_wanted.contains(&recipient_pubkey);
             match crate::network::fgtw::protocol::build_history_request_vsf(
                 &token,
                 before,
@@ -2047,11 +2047,11 @@ impl PhotonApp {
                     // Authoritative rid registry (see hist_rid_map): sweep stale entries, then register this request so its page merges even if another contact resolving the same peer re-arms this conversation's in_flight before the answer lands.
                     // The registry outlives the in-flight timeout ×8: an expired request is re-asked at the timeout, but its page may still be on its way (relay leg, PT ladder) — the rid is one WE minted and merging is idempotent, so a late answer merges instead of "DROPPED — rid unmatched" (Emma's new device, 2026-10-21: Nick's desktop answered after her 45 s window, every page dropped).
                     // An ANSWERED entry only has to outlive its own twin (the relay copy lands seconds after the PT copy), so it goes after one in-flight timeout and the linear map stays small.
-                    self.hist_rid_map.retain(|_, (_, sent, answered)| {
+                    self.core.hist_rid_map.retain(|_, (_, sent, answered)| {
                         let horizon = if answered.is_some() { HIST_INFLIGHT_TIMEOUT_OSC } else { 8 * HIST_INFLIGHT_TIMEOUT_OSC };
                         now_osc - *sent <= horizon
                     });
-                    self.hist_rid_map.insert(rid, (cid, now_osc, None));
+                    self.core.hist_rid_map.insert(rid, (cid, now_osc, None));
                     crate::logf!(
                         "HISTORY: requesting page before {} from {}",
                         if before == i64::MAX {

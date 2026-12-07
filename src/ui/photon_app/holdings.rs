@@ -164,7 +164,7 @@ impl PhotonApp {
 
     /// Recount the Release warning (rows_only_here) when an edge marked it stale: the arm, a landed row load, a sibling's testimony changing. Only while Release is armed or a copy-then-release waits; the counts are RAM, the digests cached on each conversation.
     fn release_unsynced_refresh(&mut self) {
-        if !self.release_unsynced_dirty || !(self.settings_removeshred_armed || self.release_when_copied) {
+        if !self.release_unsynced_dirty || !(self.settings_removeshred_armed || self.core.release_when_copied) {
             return;
         }
         self.release_unsynced_dirty = false;
@@ -188,10 +188,10 @@ impl PhotonApp {
             .map(|((f, _), (n, d))| (*f, *n, *d))
             .collect();
         let counted = rows_only_here(&ours, &seen);
-        if counted != self.release_unsynced {
+        if counted != self.core.release_unsynced {
             crate::logf!("HOLDINGS: {} rows in {} conversations may exist only on this device", counted.0, counted.1);
         }
-        self.release_unsynced = counted;
+        self.core.release_unsynced = counted;
     }
 
     /// LEAVER, on arming Release (or at launch while a copy-then-release is pending): list every attachment the rows point at and hand the presence probe to a worker; the ask goes out when it lands ([`Self::drain_holdings`]).
@@ -233,7 +233,7 @@ impl PhotonApp {
             }
         }), "the holdings-probe thread spawn");
         crate::logf!("HOLDINGS: check started over {} attachments", items.len());
-        self.holdings_check = Some(HoldingsCheck {
+        self.core.holdings_check = Some(HoldingsCheck {
             nonce: rand::random::<[u8; 32]>(),
             items,
             held: None,
@@ -251,15 +251,15 @@ impl PhotonApp {
     /// The holdings edges, once per tick: the leaver's probe landing (send the ask), a sibling's finished probes (answer, or start a pull), a silent sibling heard from again (its one re-ask), and a pending copy-then-release after launch (start the check). True when the page should repaint.
     pub(super) fn drain_holdings(&mut self) -> bool {
         let mut changed = false;
-        let before = self.release_unsynced;
+        let before = self.core.release_unsynced;
         self.release_unsynced_refresh();
-        changed |= self.release_unsynced != before;
+        changed |= self.core.release_unsynced != before;
         // Both halves list every attachment the rows point at, so both wait for the rows loading after Ready (rows_load.rs): a list short of rows would release blobs nobody copied, or answer a pull short.
         if self.rows_loading() {
             return changed;
         }
-        if self.release_when_copied
-            && self.holdings_check.is_none()
+        if self.core.release_when_copied
+            && self.core.holdings_check.is_none()
             && !self.depart_asking()
             && self.core.session.is_some()
             && self.core.device_keypair.is_some()
@@ -269,7 +269,7 @@ impl PhotonApp {
             self.holdings_check_start();
             changed = true;
         }
-        let landed = self.holdings_check.as_ref().and_then(|c| c.probe_rx.as_ref()).and_then(|rx| rx.try_recv().ok());
+        let landed = self.core.holdings_check.as_ref().and_then(|c| c.probe_rx.as_ref()).and_then(|rx| rx.try_recv().ok());
         if let Some(held) = landed {
             self.holdings_send_ask(held);
             changed = true;
@@ -283,7 +283,7 @@ impl PhotonApp {
             }
         }
         // A sibling that never answered and has since spoken to us gets the ask once more — it may have been offline, or the ask lost.
-        let reask: Vec<([u8; 32], Vec<u8>)> = match self.holdings_check.as_ref() {
+        let reask: Vec<([u8; 32], Vec<u8>)> = match self.core.holdings_check.as_ref() {
             Some(HoldingsCheck { ask_frame: Some(frame), asked_at: Some(at), asked, answers, reasked, .. }) => asked
                 .iter()
                 .filter(|d| !answers.contains_key(*d) && !reasked.contains(*d))
@@ -295,7 +295,7 @@ impl PhotonApp {
         for (d, frame) in reask {
             crate::logf!("HOLDINGS: {} is back and never answered — asking once more", crate::fp(&d));
             self.dispatch_frame_to_sibling(frame, Some(d));
-            if let Some(c) = self.holdings_check.as_mut() {
+            if let Some(c) = self.core.holdings_check.as_mut() {
                 c.reasked.insert(d);
             }
         }
@@ -312,7 +312,7 @@ impl PhotonApp {
             .filter(|c| c.is_sibling && !c.locked_out)
             .filter_map(|c| c.device_key())
             .collect();
-        let Some(check) = self.holdings_check.as_mut() else { return };
+        let Some(check) = self.core.holdings_check.as_mut() else { return };
         check.probe_rx = None;
         let mut list: Vec<[u8; 32]> = held.iter().copied().collect();
         list.sort_unstable();
@@ -348,7 +348,7 @@ impl PhotonApp {
     pub(super) fn holdings_serve(&mut self, kind: HoldingsKind, nonce: [u8; 32], sealed: Vec<u8>, from: [u8; 32], addr: std::net::SocketAddr) {
         let pull = kind == HoldingsKind::Pull;
         if pull {
-            if let Some(job) = self.holdings_pulls.iter().find(|j| j.leaver == from && j.nonce == nonce) {
+            if let Some(job) = self.core.holdings_pulls.iter().find(|j| j.leaver == from && j.nonce == nonce) {
                 let missing: Vec<[u8; 32]> = job.missing.iter().copied().collect();
                 self.holdings_send_missing(nonce, from, addr, &missing);
                 return;
@@ -415,9 +415,9 @@ impl PhotonApp {
         let mut job = PullJob { leaver: s.to, addr: s.addr, nonce: s.nonce, pending: SortedSet::new(), missing: s.missing.iter().copied().collect(), total: 0, landed: 0 };
         for h in &s.missing {
             let Some(&sci) = row_of.get(h) else { continue };
-            self.attach_fetch_prefer.insert(*h, s.to);
+            self.core.attach_fetch_prefer.insert(*h, s.to);
             // A fetch already rotating thru other candidates starts over, so its first ask goes to the leaver.
-            self.attach_fetch_inflight.remove(h);
+            self.core.attach_fetch_inflight.remove(h);
             job.pending.insert(*h);
             self.attach_fetch(sci, h);
         }
@@ -431,15 +431,15 @@ impl PhotonApp {
         );
         self.holdings_send_missing(s.nonce, s.to, s.addr, &s.missing);
         if !job.pending.is_empty() {
-            self.holdings_pulls.push(job);
+            self.core.holdings_pulls.push(job);
         }
     }
 
     /// SIBLING: a fetched blob is stored (`landed`) or its fetch was let go — settle it in every pull job, re-answer the leaver now and then (about thirty-two answers per pull, plus the last), and retire finished jobs.
     pub(super) fn holdings_pull_settled(&mut self, hash: &[u8; 32], landed: bool) {
-        self.attach_fetch_prefer.remove(hash);
+        self.core.attach_fetch_prefer.remove(hash);
         let mut answers: Vec<([u8; 32], [u8; 32], std::net::SocketAddr, Vec<[u8; 32]>)> = Vec::new();
-        for job in self.holdings_pulls.iter_mut() {
+        for job in self.core.holdings_pulls.iter_mut() {
             if !job.pending.remove(hash) {
                 continue;
             }
@@ -452,7 +452,7 @@ impl PhotonApp {
                 answers.push((job.nonce, job.leaver, job.addr, job.missing.iter().copied().collect()));
             }
         }
-        self.holdings_pulls.retain(|j| !j.pending.is_empty());
+        self.core.holdings_pulls.retain(|j| !j.pending.is_empty());
         for (nonce, to, addr, missing) in answers {
             self.holdings_send_missing(nonce, to, addr, &missing);
         }
@@ -461,7 +461,7 @@ impl PhotonApp {
     /// LEAVER, on a `holdings_missing`: file it under the sibling that sent it, if it answers OUR current ask; then a pending copy-then-release moves on (pull, or release). True when it landed.
     pub(super) fn holdings_answer(&mut self, nonce: [u8; 32], sealed: Vec<u8>, from: [u8; 32]) -> bool {
         let key = self.fleet_key_ram_only();
-        let Some(check) = self.holdings_check.as_mut() else { return false };
+        let Some(check) = self.core.holdings_check.as_mut() else { return false };
         if check.nonce != nonce || !check.asked.contains(&from) {
             return false;
         }
@@ -472,8 +472,8 @@ impl PhotonApp {
         crate::logf!("HOLDINGS: {} lacks {} of ours", crate::fp(&from), missing.len());
         let pulled = check.pull.as_ref().filter(|(t, _)| *t == from).map(|(_, set)| set);
         merge_answer(&mut check.answers, from, pulled, missing);
-        if self.release_when_copied {
-            if !self.holdings_release_if_safe() && self.holdings_check.as_ref().is_some_and(|c| c.pull.is_none()) {
+        if self.core.release_when_copied {
+            if !self.holdings_release_if_safe() && self.core.holdings_check.as_ref().is_some_and(|c| c.pull.is_none()) {
                 self.holdings_pull_start();
             }
         }
@@ -484,7 +484,7 @@ impl PhotonApp {
     fn holdings_pull_start(&mut self) -> bool {
         let key = self.fleet_key_ram_only();
         let me = self.core.device_keypair.as_ref().map(|kp| (kp.public.to_bytes(), *kp.secret.as_bytes()));
-        let Some(check) = self.holdings_check.as_mut() else { return false };
+        let Some(check) = self.core.holdings_check.as_mut() else { return false };
         let (Some(held), Some(target)) = (check.held.as_ref(), pull_target(&check.answers)) else { return false };
         let lacks = &check.answers[&target];
         let set: SortedSet<[u8; 32]> = at_risk(&check.items, held, &check.answers)
@@ -516,10 +516,10 @@ impl PhotonApp {
 
     /// LEAVER: with copy-then-release pending and nothing at risk any more, clear the flag and send the departure request. True when it released.
     fn holdings_release_if_safe(&mut self) -> bool {
-        if !self.release_when_copied || self.depart_asking() {
+        if !self.core.release_when_copied || self.depart_asking() {
             return false;
         }
-        let safe = view(self.holdings_check.as_ref(), &self.core.contacts).is_some_and(|s| matches!(s.view, HoldingsView::Safe));
+        let safe = view(self.core.holdings_check.as_ref(), &self.core.contacts).is_some_and(|s| matches!(s.view, HoldingsView::Safe));
         if safe {
             crate::log("HOLDINGS: every item has a second home — sending the departure request");
             self.set_release_when_copied(false);
@@ -531,10 +531,10 @@ impl PhotonApp {
     /// The Release card's slot-5 pill: start copy-then-release, or stop waiting.
     /// Starting it takes the handle typed above, as Unbind does (owner, 2026-11-22): its proof runs, and a match holds the removal for the copies (holdings_copy_then_release_begin). Stopping drops the held removal too.
     pub(super) fn holdings_copy_then_release_tap(&mut self) {
-        if self.release_when_copied {
+        if self.core.release_when_copied {
             crate::log("HOLDINGS: copy-then-release cancelled — this device stays");
             self.set_release_when_copied(false);
-            if let Some(c) = self.holdings_check.as_mut() {
+            if let Some(c) = self.core.holdings_check.as_mut() {
                 c.pull = None;
             }
             if matches!(self.depart.as_ref().map(|m| m.removal()), Some(fgtw::flow::depart::Removal::Held { .. })) {
@@ -555,7 +555,7 @@ impl PhotonApp {
 
     /// Persist the copy-then-release flag (device-local: it is THIS device that waits to leave).
     pub(super) fn set_release_when_copied(&mut self, on: bool) {
-        self.release_when_copied = on;
+        self.core.release_when_copied = on;
         if !self.ensure_fleet_settings() {
             return;
         }
@@ -571,7 +571,7 @@ impl PhotonApp {
 
     /// The flag as stored (absent = off), read where settings apply.
     pub(super) fn load_release_when_copied(&mut self) {
-        self.release_when_copied = self
+        self.core.release_when_copied = self
             .core
             .fleet_settings
             .as_ref()

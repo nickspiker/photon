@@ -30,7 +30,7 @@ impl PhotonApp {
             let Some(key) = c.device_key() else {
                 continue;
             };
-            if Some(key) == me || self.fleet_retired.contains(&key) || others.iter().any(|o| o.key == key) {
+            if Some(key) == me || self.core.fleet_retired.contains(&key) || others.iter().any(|o| o.key == key) {
                 continue;
             }
             others.push(Other { key, revoked: c.locked_out || locked.contains(&key) });
@@ -243,7 +243,7 @@ impl PhotonApp {
         tohu::clear_session();
         self.core.session = None;
         self.core.private_s = crate::crypto::blind::PrivateS::None;
-        self.pending_broadcast_signal = -1;
+        self.core.pending_broadcast_signal = -1;
         self.state = self.not_signed_in_screen();
         self.clear_handle_for_reproof();
         crate::log("SECURITY: locked — session cleared, vault kept; re-type handle to unlock");
@@ -255,14 +255,14 @@ impl PhotonApp {
             return;
         };
         if reinstate {
-            self.pending_unlock = Some((pk, hp, name.clone()));
+            self.core.pending_unlock = Some((pk, hp, name.clone()));
         } else {
-            self.pending_lock = Some((pk, hp, name.clone()));
+            self.core.pending_lock = Some((pk, hp, name.clone()));
         }
         tohu::clear_session();
         self.core.session = None;
         self.core.private_s = crate::crypto::blind::PrivateS::None;
-        self.pending_broadcast_signal = -1;
+        self.core.pending_broadcast_signal = -1;
         self.state = AppState::Launch(LaunchState::Error(words));
         self.clear_handle_for_reproof();
         // The page is left with the session: nothing of it stands.

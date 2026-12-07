@@ -1081,7 +1081,7 @@ impl FluorApp<Px> for PhotonApp {
                                                 &format!("fleet.released.{}", hex::encode(pk)),
                                                 vsf::VsfType::ke(pk.to_vec()),
                                             );
-                                            self.fleet_retired.retain(|d| d != &pk);
+                                            self.core.fleet_retired.retain(|d| d != &pk);
                                             self.ready_toast = Some(tr(fgtw::text::Msg::DeviceReleased(&name)).into_owned());
                                         }
                                         Err(e) => {
@@ -1133,13 +1133,13 @@ impl FluorApp<Px> for PhotonApp {
                         crate::flush_log_buffer();
                         #[cfg(target_os = "android")]
                         {
-                            self.pending_broadcast_signal = -2;
+                            self.core.pending_broadcast_signal = -2;
                         }
                         #[cfg(not(target_os = "android"))]
                         std::process::exit(0);
                     } else if slot == 5 {
                         // "Shell: on/off" (UPW-027): the host-side switch for the bridge shell, device-local, one tap.
-                        let on = !self.bridge_shell;
+                        let on = !self.core.bridge_shell;
                         self.set_bridge_shell(on);
                         crate::logf!("SECURITY: bridge shell switch → {}", if on { "on" } else { "off" });
                     } else if slot == 6 {
@@ -1185,14 +1185,14 @@ impl FluorApp<Px> for PhotonApp {
                     #[cfg(target_os = "android")]
                     let staged = self.pending_apk_install.is_some();
                     #[cfg(not(target_os = "android"))]
-                    let staged = self.update_reexec.is_some();
+                    let staged = self.core.update_reexec.is_some();
                     if staged && (slot == 1 || slot == 2) {
                         self.update_pressed = true;
                         #[cfg(target_os = "android")]
                         {
                             self.pending_apk_manual = true;
                         }
-                        self.update_reexec_held_logged = false;
+                        self.core.update_reexec_held_logged = false;
                         crate::log("UPDATE: pressed with an update already downloaded — swapping now");
                     } else if slot == 1 {
                         self.update_pressed = true;
@@ -1571,7 +1571,7 @@ impl FluorApp<Px> for PhotonApp {
                                 .and_then(|c| c.messages.iter().find(|m| m.timestamp == ts && m.is_outgoing == out && !m.is_outgoing && !m.deleted))
                                 .and_then(|m| m.file.as_ref().map(|f| f.stored_names()));
                             if let Some(names) = names {
-                                queue_job(&self.attach_job_tx, move || names.iter().for_each(crate::storage::blob_delete));
+                                queue_job(&self.core.attach_job_tx, move || names.iter().for_each(crate::storage::blob_delete));
                                 crate::log("msg-details: pigeon lofted — local bytes dropped, the row and re-fetch stay");
                             }
                             self.mark_dirty();
@@ -2248,7 +2248,7 @@ impl FluorApp<Px> for PhotonApp {
                 crate::platform::desktop_notify::set_window_focused(*focused);
                 // On focus GAIN, force an immediate presence sweep so rings are fresh the instant the user looks — clearing last_presence_ping makes the next tick treat a sweep as due without waiting out the 30 s refresh.
                 if *focused {
-                    self.last_presence_ping = None;
+                    self.core.last_presence_ping = None;
                     ctx.window.request_redraw();
                 }
                 // Chrome's edges + title + orb dim when the window loses focus (palette swap to `WINDOW_*_UNFOCUSED` + `TEXT_COLOUR_UNFOCUSED` + `ORB_DARKEN_UNFOCUSED`). The host independently dims the drop shadow via its own `is_focused` tracker; this handler just propagates to chrome's internal flag so the chrome layer re-rasterizes with the dimmed palette.
@@ -3217,7 +3217,7 @@ impl FluorApp<Px> for PhotonApp {
             }
         }
         // Frame fence for the deferred send drain: entries queued during THIS tick's input pass wait until the next one, guaranteeing the pending bubble a rendered frame before the wire half runs.
-        self.tick_serial += 1; // u64 per tick — centuries at any frame rate
+        self.core.tick_serial += 1; // u64 per tick — centuries at any frame rate
         // Storage-failure latch → the amber banner. Writer threads and open paths can only set a static (no &mut self there); this mirror is how a fence error or a dead vault open reaches the screen — 1,276 of them once ran for hours as log lines while the UI claimed all was well (2026-08-24).
         dirty_checkpoint!();
         if crate::storage::vault_sick() && !self.vault_degraded {
@@ -3344,7 +3344,7 @@ impl FluorApp<Px> for PhotonApp {
                 }
             }
             if !shred.is_empty() {
-                queue_job(&self.seal_job_tx, move || {
+                queue_job(&self.core.seal_job_tx, move || {
                     for h in shred {
                         crate::storage::blob_delete(&h);
                     }
@@ -3412,11 +3412,11 @@ impl FluorApp<Px> for PhotonApp {
 
         // Android sticky-session freshness: while signed in, on a fresh resume/attest (deadline None) and every jittered 30–60 min after, fire the "ensure" signal — Kotlin reads the sticky and only re-posts if the OS evicted it. Keeps the reinstall-survival capsule alive against Samsung's sticky eviction, cheaply (the read-then-skip means no churn when it's already there). Only overrides an idle signal so a fresh attest's force-post (1) or a nuke (-1) is never clobbered.
         #[cfg(target_os = "android")]
-        if self.core.session.is_some() && self.pending_broadcast_signal == 0 {
-            let due = self.next_session_broadcast.map_or(true, |t| now >= t);
+        if self.core.session.is_some() && self.core.pending_broadcast_signal == 0 {
+            let due = self.core.next_session_broadcast.map_or(true, |t| now >= t);
             if due {
-                self.pending_broadcast_signal = 2;
-                self.next_session_broadcast =
+                self.core.pending_broadcast_signal = 2;
+                self.core.next_session_broadcast =
                     Some(now + std::time::Duration::from_secs(crate::jitter(3600).max(60) as u64));
             }
         }
@@ -3483,15 +3483,15 @@ impl FluorApp<Px> for PhotonApp {
         // Pairing v2 beacon scan (docs/pairing-v2.md): scan exactly while the Add machine asks for it (its Radios), diffed per tick so the radio follows its state without scattered call sites.
         // The scanner is identity-agnostic — it collects photon-magic service UUIDs and the machine resolves each to a candidate by keyed tag.
         let want_scan = self.add_radios.0;
-        if want_scan != self.beacon_scan_active {
+        if want_scan != self.core.beacon_scan_active {
             if want_scan {
                 crate::network::pairing_beacon::start_scan();
-                self.beacon_scan_active = true;
+                self.core.beacon_scan_active = true;
                 // The scan clears its heard list on start, so every hearing from here on is new to the machine.
                 self.add_ble_fed = None;
             } else {
                 crate::network::pairing_beacon::stop_scan();
-                self.beacon_scan_active = false;
+                self.core.beacon_scan_active = false;
             }
         }
         // The NFC reader: while the Add machine asks for it (a joiner's tap), and while a departure request is pending on an attested device (owner, 2026-11-10: a tap of the leaving device, which serves its request's salt, is Approve; the reverse of add).
@@ -3915,12 +3915,12 @@ impl FluorApp<Px> for PhotonApp {
             { needs_redraw = true; self.note_redraw(); }
         }
         // The swap waits out a live wave, group wave or ceremony (update_swap_blocked, Nick 2026-11-04): the new binary is on disk and verified, so the wave's end is the edge that lets it go.
-        if let Some(blocker) = self.update_reexec.as_ref().filter(|_| !self.update_pressed).and_then(|_| self.update_swap_blocker()) {
-            if !self.update_reexec_held_logged {
-                self.update_reexec_held_logged = true;
+        if let Some(blocker) = self.core.update_reexec.as_ref().filter(|_| !self.update_pressed).and_then(|_| self.update_swap_blocker()) {
+            if !self.core.update_reexec_held_logged {
+                self.core.update_reexec_held_logged = true;
                 crate::logf!("UPDATE: the new binary is ready — holding the swap for {}", blocker);
             }
-        } else if let Some(exe) = self.update_reexec.take() {
+        } else if let Some(exe) = self.core.update_reexec.take() {
             crate::log("UPDATE: re-exec into the new binary");
             // The open draft first (2026-10-06): drafts persist on blur/leave/quit and a 60 s deadline, so without this up to a minute of typing died with the image.
             self.flush_draft();
@@ -4813,30 +4813,30 @@ impl PhotonApp {
             self.clutch_keygen_rx = krx;
             let (etx, erx) = std::sync::mpsc::channel();
             self.clutch_kem_encap_tx = etx;
-            self.clutch_kem_encap_rx = erx;
+            self.core.clutch_kem_encap_rx = erx;
             let (ctx_, crx) = std::sync::mpsc::channel();
             self.clutch_ceremony_tx = ctx_;
-            self.clutch_ceremony_rx = crx;
+            self.core.clutch_ceremony_rx = crx;
             let (dtx, drx) = std::sync::mpsc::channel();
             self.clutch_kem_decap_tx = dtx;
-            self.clutch_kem_decap_rx = drx;
+            self.core.clutch_kem_decap_rx = drx;
             // A job still running sends into the replaced channel and is never drained, so the count starts over with the channels.
-            self.clutch_jobs_in_flight.set(0);
+            self.core.clutch_jobs_in_flight.set(0);
             let (atx, arx) = std::sync::mpsc::channel();
             self.avatar_dl_tx = atx;
             self.avatar_dl_rx = arx;
             let (aitx, airx) = std::sync::mpsc::channel();
             self.attach_installed_tx = aitx;
-            self.attach_installed_rx = airx;
+            self.core.attach_installed_rx = airx;
             let (pltx, plrx) = std::sync::mpsc::channel();
-            self.pigeon_landed_tx = pltx;
-            self.pigeon_landed_rx = plrx;
+            self.core.pigeon_landed_tx = pltx;
+            self.core.pigeon_landed_rx = plrx;
             let (pptx, pprx) = std::sync::mpsc::channel();
-            self.pigeon_prepared_tx = pptx;
-            self.pigeon_prepared_rx = pprx;
+            self.core.pigeon_prepared_tx = pptx;
+            self.core.pigeon_prepared_rx = pprx;
             let (aptx, aprx) = std::sync::mpsc::channel();
             self.attach_prepared_tx = aptx;
-            self.attach_prepared_rx = aprx;
+            self.core.attach_prepared_rx = aprx;
             let (idtx, idrx) = std::sync::mpsc::channel();
             self.img_decoded_tx = idtx;
             self.img_decoded_rx = idrx;
@@ -4845,30 +4845,30 @@ impl PhotonApp {
             self.img_view_rx = ivrx;
             let (prtx, prrx) = std::sync::mpsc::channel();
             self.presence_tx = prtx;
-            self.presence_rx = prrx;
+            self.core.presence_rx = prrx;
             let (hptx, hprx) = std::sync::mpsc::channel();
             self.hist_opened_tx = hptx;
-            self.hist_opened_rx = hprx;
+            self.core.hist_opened_rx = hprx;
             let (cstx, csrx) = std::sync::mpsc::channel();
             self.chain_sync_opened_tx = cstx;
-            self.chain_sync_opened_rx = csrx;
+            self.core.chain_sync_opened_rx = csrx;
             let (brtx, brrx) = std::sync::mpsc::channel();
             self.braid_rx_tx = brtx;
-            self.braid_rx_rx = brrx;
+            self.core.braid_rx_rx = brrx;
             self.chat_replay_queue.clear();
             let (bttx, btrx) = std::sync::mpsc::channel();
             self.braid_tx_tx = bttx;
-            self.braid_tx_rx = btrx;
-            self.send_encrypt_busy.clear();
+            self.core.braid_tx_rx = btrx;
+            self.core.send_encrypt_busy.clear();
             let (frtx, frrx) = std::sync::mpsc::channel();
             self.fleet_rotated_tx = frtx;
-            self.fleet_rotated_rx = frrx;
+            self.core.fleet_rotated_rx = frrx;
             let (cctx, ccrx) = std::sync::mpsc::channel();
             self.clock_check_tx = cctx;
             self.clock_check_rx = ccrx;
             let (ictx, icrx) = std::sync::mpsc::channel();
             self.inbox_check_tx = ictx;
-            self.inbox_check_rx = icrx;
+            self.core.inbox_check_rx = icrx;
         }
 
         // One-shot wall-clock sanity check via nunc-time, a few seconds behind attest (off-thread, so the several-seconds consensus query never blocks the UI). Warns via banner if the system clock is grossly wrong — never corrects it. Mid-session re-checks fire from the jump detector in `update`. On Android the wake handle is `None` (redraws come thru the JNI/Choreographer path); the result is drained on a subsequent tick.
@@ -4888,7 +4888,7 @@ impl PhotonApp {
                 .clone()
                 .expect("device_keypair set above"),
             self.contact_pubkeys.clone(),
-            self.sync_records.clone(),
+            self.core.sync_records.clone(),
             self.pong_seal_keys.clone(),
             proxy.clone(),
             peer_store.clone(),
@@ -4900,7 +4900,7 @@ impl PhotonApp {
                 .clone()
                 .expect("device_keypair set above"),
             self.contact_pubkeys.clone(),
-            self.sync_records.clone(),
+            self.core.sync_records.clone(),
             self.pong_seal_keys.clone(),
             peer_store.clone(),
         );
@@ -4968,18 +4968,18 @@ impl PhotonApp {
                     })
                     .is_ok();
                 if spawned {
-                    self.resume_vault_rx = Some((rx, Some(remembered), t_boot));
+                    self.core.resume_vault_rx = Some((rx, Some(remembered), t_boot));
                     crate::log("RESUME: vault opening off the UI thread");
                     self.show_opening();
                 } else {
                     // No thread: open inline, the old way, rather than never becoming Ready.
                     let opened = super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(identity_seed, crate::storage::key_root_for(&identity_seed, &vault_seed), device_secret), &pids, t_boot);
-                    self.resume_vault_rx = None;
+                    self.core.resume_vault_rx = None;
                     self.finish_resume_load(Some(remembered), opened, t_boot);
                 }
             }
             // The vault worker finishes the resume (Ready, the announce, the first pings) when the handle lands; only the no-thread fallback reached Ready synchronously above.
-            if self.resume_vault_rx.is_none() && !matches!(self.state, AppState::Ready) {
+            if self.core.resume_vault_rx.is_none() && !matches!(self.state, AppState::Ready) {
             self.state = AppState::Ready;
             if let Some(hq) = self.core.handle_query.as_ref() {
                 crate::log("UI: resumed to Ready from local session roots (tohu) — FGTW announce + presence run in background");
@@ -5349,7 +5349,7 @@ impl PhotonApp {
 
     /// Polls the vault-open worker; true when the resume finished this tick (a frame is owed).
     pub(super) fn poll_resume_vault(&mut self) -> bool {
-        let ready = match self.resume_vault_rx.as_ref() {
+        let ready = match self.core.resume_vault_rx.as_ref() {
             Some((rx, _, _)) => match rx.try_recv() {
                 Ok(opened) => Some(opened),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
@@ -5360,7 +5360,7 @@ impl PhotonApp {
         let Some(opened) = ready else {
             return false;
         };
-        let (_, remembered, t_boot) = self.resume_vault_rx.take().unwrap();
+        let (_, remembered, t_boot) = self.core.resume_vault_rx.take().unwrap();
         self.finish_resume_load(remembered, opened, t_boot);
         true
     }

@@ -148,8 +148,8 @@ impl PhotonApp {
                 sl.set_value(slider_from_limit(i % 2 == 0, limit));
             }
         }
-        if limits != self.keep_limits {
-            self.keep_limits = limits;
+        if limits != self.core.keep_limits {
+            self.core.keep_limits = limits;
             self.keep_trim("the limits changed");
         }
     }
@@ -203,26 +203,26 @@ impl PhotonApp {
     /// Would this device hold the row's bytes at all? False past its kind's age limit, and for bytes trimmed or evicted here, so automatic fetches skip them.
     pub(super) fn keep_wants(&self, m: &crate::types::ChatMessage) -> bool {
         let Some(f) = m.file.as_ref() else { return true };
-        if self.space_evicted.contains(&f.addr()) {
+        if self.core.space_evicted.contains(&f.addr()) {
             return false;
         }
         let Some(k) = KeepKind::of(m) else { return true };
         // WHY/PROOF: as in `select`, a row's time may be a peer's stamp (any i64).
         let age = vsf::eagle_time_oscillations().saturating_sub(m.timestamp);
-        m.star_osc > 0 || self.keep_limits.age[k.index()].is_none_or(|a| !past(age, a))
+        m.star_osc > 0 || self.core.keep_limits.age[k.index()].is_none_or(|a| !past(age, a))
     }
 
     /// The trim, on an edge (the session up, a limit changed, a recording or file landed or kept): the candidates go to a worker, which reads what is held here and lets go of what is past a limit.
     pub(super) fn keep_trim(&mut self, why: &str) {
-        if !self.keep_limits.any() || self.core.session.is_none() {
+        if !self.core.keep_limits.any() || self.core.session.is_none() {
             return;
         }
         // The trim weighs every held row of a kind together, oldest first; while the rows still load after Ready (rows_load.rs) it would let go of the oldest rows it can SEE, which are not the oldest held. The last conversation landing runs it.
         if self.rows_loading() {
             return;
         }
-        if self.keep_rx.is_some() {
-            self.keep_again = true;
+        if self.core.keep_rx.is_some() {
+            self.core.keep_again = true;
             return;
         }
         let rows: Vec<KeepRow> = self
@@ -232,13 +232,13 @@ impl PhotonApp {
             .flat_map(|c| c.messages.iter())
             .filter(|m| !m.deleted && m.star_osc <= 0)
             .filter_map(|m| Some((KeepKind::of(m)?, m.timestamp, m.file.as_ref()?.addr(), m.file.as_ref()?.size)))
-            .filter(|r| !self.space_evicted.contains(&r.2))
+            .filter(|r| !self.core.space_evicted.contains(&r.2))
             .collect();
         if rows.is_empty() {
             return;
         }
         crate::logf!("KEEP: weighing {} held rows against the limits ({})", rows.len(), why);
-        let limits = self.keep_limits;
+        let limits = self.core.keep_limits;
         let now = vsf::eagle_time_oscillations();
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.event_proxy.clone();
@@ -252,18 +252,18 @@ impl PhotonApp {
                 wake_ui(&w);
             }
         }), "spawn the keep worker");
-        self.keep_rx = Some(rx);
+        self.core.keep_rx = Some(rx);
     }
 
     /// A finished trim, once per tick: its hashes join the evicted list. True when something was let go.
     pub(super) fn drain_keep(&mut self) -> bool {
-        let landed = match self.keep_rx.as_ref().map(|rx| rx.try_recv()) {
+        let landed = match self.core.keep_rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(out)) => Some(out),
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Some(Vec::new()),
             _ => None,
         };
         let Some(out) = landed else { return false };
-        self.keep_rx = None;
+        self.core.keep_rx = None;
         let freed = !out.is_empty();
         if freed {
             let mut count = [0u64; 3];
@@ -272,7 +272,7 @@ impl PhotonApp {
                 count[k.index()] += 1;
                 // WHY/PROOF: a peer-claimed size (any u64) summed for the log line; a wrap would misreport, never act.
                 bytes[k.index()] = bytes[k.index()].saturating_add(*size);
-                self.space_evicted.insert(*h);
+                self.core.space_evicted.insert(*h);
             }
             crate::logf!(
                 "KEEP: let go of {} wave recordings ({} bytes), {} beam videos ({} bytes), {} pigeons ({} bytes) on this device",
@@ -280,7 +280,7 @@ impl PhotonApp {
             );
             self.persist_space_evicted();
         }
-        if std::mem::take(&mut self.keep_again) {
+        if std::mem::take(&mut self.core.keep_again) {
             self.keep_trim("again, an edge came in during the last trim");
         }
         freed

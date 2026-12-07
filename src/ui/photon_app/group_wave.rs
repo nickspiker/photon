@@ -257,7 +257,7 @@ impl PhotonApp {
         };
         let devices: Vec<[u8; 32]> = match to {
             Some(dev) => vec![dev],
-            None => roster.standing().into_iter().filter(|p| Some(*p) != us).flat_map(|p| super::molecules::member_devices(&self.core.contacts, &self.molecule_peers, &p)).collect(),
+            None => roster.standing().into_iter().filter(|p| Some(*p) != us).flat_map(|p| super::molecules::member_devices(&self.core.contacts, &self.core.molecule_peers, &p)).collect(),
         };
         // PEER TO PEER ONLY (Nick 2026-11-01: "Relay peer-peer only, no thru fgtw.org and only if no direct path"): express goes straight to each device's own addresses and never thru the fgtw.org relay. A device with no address here still gets the signal on the group's lane row (which rides the relay pipe only when no member path exists), and a member already in the wave hands a join or a leave on to the others (hand_on_targets).
         let mut direct = 0usize;
@@ -338,13 +338,13 @@ impl PhotonApp {
         }
         self.express_seen.push(nonce);
         // The group key proves the sender stands in the group's era; the device signature proves which device — and the roster must still say that device's person stands.
-        let Some((party, ci)) = super::molecules::group_member_of(&self.core.contacts, &self.molecule_peers, &self.core.molecule_rosters, &gid, &device) else {
+        let Some((party, ci)) = super::molecules::group_member_of(&self.core.contacts, &self.core.molecule_peers, &self.core.molecule_rosters, &gid, &device) else {
             // A member we never friended whose fold we do not hold yet (it lives in RAM, so a restart forgets it): the signal waits for the fold, which is asked for now.
             crate::logf!("WAVE: group express {} signed by {}, which no member fold names yet — held for the folds being fetched", sig.kind(), crate::fp(&device));
-            if self.group_signals_parked.len() >= PARKED_SIGNALS_KEPT {
-                self.group_signals_parked.remove(0);
+            if self.core.group_signals_parked.len() >= PARKED_SIGNALS_KEPT {
+                self.core.group_signals_parked.remove(0);
             }
-            self.group_signals_parked.push(ParkedGroupSignal { gid, ts, lane_key, sig, device, raw: bytes.to_vec() });
+            self.core.group_signals_parked.push(ParkedGroupSignal { gid, ts, lane_key, sig, device, raw: bytes.to_vec() });
             self.fold_molecule_members("a group signal from a device we cannot name");
             return true;
         };
@@ -381,17 +381,17 @@ impl PhotonApp {
 
     /// A member fold landed (protocol.rs): every held group signal whose device it now names is taken, oldest first; the rest wait on.
     pub(super) fn replay_parked_group_signals(&mut self) {
-        if self.group_signals_parked.is_empty() {
+        if self.core.group_signals_parked.is_empty() {
             return;
         }
-        let parked = std::mem::take(&mut self.group_signals_parked);
+        let parked = std::mem::take(&mut self.core.group_signals_parked);
         for p in parked {
-            match super::molecules::group_member_of(&self.core.contacts, &self.molecule_peers, &self.core.molecule_rosters, &p.gid, &p.device) {
+            match super::molecules::group_member_of(&self.core.contacts, &self.core.molecule_peers, &self.core.molecule_rosters, &p.gid, &p.device) {
                 Some((party, ci)) => {
                     crate::logf!("WAVE: held group express {} from {} (device {}) taken now that its fold landed (id {})", p.sig.kind(), crate::fp(&party), crate::fp(&p.device), hex::encode(&p.sig.wave_id()[..4]));
                     self.take_group_signal(p.gid, party, ci, p.device, p.sig, p.lane_key, p.ts, &p.raw);
                 }
-                None => self.group_signals_parked.push(p),
+                None => self.core.group_signals_parked.push(p),
             }
         }
     }
@@ -523,8 +523,8 @@ impl PhotonApp {
             crate::log("WAVE: the running group wave holds only our own devices — nothing to join here");
             return;
         };
-        self.ended_waves.remove(&l.wave_id);
-        self.rejected_waves.remove(&l.wave_id);
+        self.core.ended_waves.remove(&l.wave_id);
+        self.core.rejected_waves.remove(&l.wave_id);
         self.freshen_clock_for_wave();
         let mut w = Self::ringing_group_wave(gid, l.wave_id, l.offer_osc, l.key, origin);
         w.joined = others;
@@ -580,7 +580,7 @@ impl PhotonApp {
                 if let Some(key) = rx_lane_key {
                     self.note_live_offer(gid, wave_id, row_ts, key, GroupMember { device, party, nonce, at: row_ts });
                 }
-                if self.ended_waves.contains(&wave_id) || self.rejected_waves.contains(&wave_id) {
+                if self.core.ended_waves.contains(&wave_id) || self.core.rejected_waves.contains(&wave_id) {
                     return;
                 }
                 match self.group_wave.as_ref() {
@@ -592,7 +592,7 @@ impl PhotonApp {
                             let ours = w.wave_id;
                             crate::logf!("WAVE: group glare — folding our {} into joining {}", hex::encode(&ours[..4]), hex::encode(&wave_id[..4]));
                             self.send_group_wave_signal(gid, WaveSignal::Hangup { wave_id: ours }, vsf::eagle_time_oscillations());
-                            self.ended_waves.insert(ours);
+                            self.core.ended_waves.insert(ours);
                             self.group_wave = Some(Self::ringing_group_wave(gid, wave_id, row_ts, key, GroupMember { device, party, nonce, at: row_ts }));
                             self.join_group_wave();
                         }
@@ -709,7 +709,7 @@ impl PhotonApp {
         if let WaveSignal::Answer { wave_id, device, .. } = sig {
             if self.group_wave.as_ref().is_some_and(|w| w.wave_id == wave_id && w.phase == GroupPhase::Ringing) {
                 crate::log("WAVE: a sibling joined the group wave — ring stops here");
-                self.ended_waves.insert(wave_id);
+                self.core.ended_waves.insert(wave_id);
                 self.group_wave = None;
                 Self::stop_group_ring_platform();
                 self.mark_dirty();
@@ -739,7 +739,7 @@ impl PhotonApp {
         let ringing = self.group_wave.as_ref().filter(|w| w.phase == GroupPhase::Ringing && w.offer_osc + 1 == row_ts).map(|w| w.wave_id);
         if let Some(wave_id) = ringing {
             crate::log("WAVE: our fleet answered the group ring elsewhere — ring stops here");
-            self.ended_waves.insert(wave_id);
+            self.core.ended_waves.insert(wave_id);
             self.group_wave = None;
             Self::stop_group_ring_platform();
             self.mark_dirty();
@@ -919,10 +919,10 @@ impl PhotonApp {
             self.live_group_waves.retain(|l| l.gid != w.gid);
             self.live_group_waves.push(LiveGroupWave { gid: w.gid, wave_id: w.wave_id, offer_osc: w.offer_osc, key, joined: w.joined.clone() });
         }
-        if self.ended_waves.len() > 256 {
-            self.ended_waves.clear();
+        if self.core.ended_waves.len() > 256 {
+            self.core.ended_waves.clear();
         }
-        self.ended_waves.insert(w.wave_id);
+        self.core.ended_waves.insert(w.wave_id);
         let had_links = !w.links.is_empty();
         if had_links {
             crate::platform::audio::play_end_sweep();
@@ -1075,7 +1075,7 @@ impl PhotonApp {
             let same_nat = ours.is_some() && rec_v4 == ours;
             if let (Some(ip), true) = (rec.local_ip, rec.local_port != 0) {
                 let lan = std::net::SocketAddr::new(ip, rec.local_port);
-                let shares_subnet = self.our_lan_ip.is_some_and(|l| matches!(ip, std::net::IpAddr::V4(v4) if v4.octets()[..3] == l.octets()[..3]));
+                let shares_subnet = self.core.our_lan_ip.is_some_and(|l| matches!(ip, std::net::IpAddr::V4(v4) if v4.octets()[..3] == l.octets()[..3]));
                 if same_nat || (ours.is_none() && shares_subnet) {
                     out.push(lan);
                 }

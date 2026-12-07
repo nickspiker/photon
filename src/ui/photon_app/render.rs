@@ -483,9 +483,9 @@ impl PhotonApp {
         // Same hoist for the Fleet page's locked set (treat-as-stolen rows): the row loop can't re-borrow self.
         let fleet_locked_set = self.locked_devices();
         // And which rows are Photons on the alias alone (Lock out, never Revoke), and whether this one is (its About page signs it out).
-        let alias_only_set: Vec<[u8; 32]> = self.alias_listed_devices().into_iter().chain(self.chain_listed_locked.iter().copied()).filter(|d| self.is_alias_only_device(d)).collect();
+        let alias_only_set: Vec<[u8; 32]> = self.alias_listed_devices().into_iter().chain(self.core.chain_listed_locked.iter().copied()).filter(|d| self.is_alias_only_device(d)).collect();
         let alias_alone = self.alias_alone();
-        let fleet_schemes = self.fleet_schemes.clone();
+        let fleet_schemes = self.core.fleet_schemes.clone();
         // Hoisted for the wave overlay (the chrome borrow below outlives it): SHOW the ☎ pill for any real friend conversation (discoverable, dimmed when it can't connect); ENABLE it only when the friend is online with a usable chain. Also whether a wave is live (phase + peer name for the bar). All read before the chrome `as_mut` since the overlay draws early, under-blend-topmost, on every screen.
         // A MOLECULE waves too (docs/group-waves.md): the pill shows once the conversation stands, and lights when any other standing member is online.
         let molecule_wave = conv_hdr.as_ref().filter(|h| h.roster).map(|h| (h.woven, h.woven && h.online));
@@ -3073,7 +3073,7 @@ impl PhotonApp {
                         let block = fluor::region::Region::new(rows[0].x, rows[0].y, rows[0].w, rows[0].h * 5.0);
                         let (cx, cy) = (block.center_x(), block.center_y());
                         let contact = person_ci.map(|ci| &self.core.contacts[ci]);
-                        let peer = self.molecule_peers.iter().find(|p| p.party == party);
+                        let peer = self.core.molecule_peers.iter().find(|p| p.party == party);
                         let granted = roster_src.as_ref().and_then(|(_, r, ..)| r.members.get(&party)).map(|m| m.name.clone()).unwrap_or_default();
                         match contact.and_then(|c| c.avatar_scaled.as_ref()) {
                             // No picture where the page skips its face rows (ferros: the orb above is this person).
@@ -3212,7 +3212,7 @@ impl PhotonApp {
                                 } else if held {
                                     v.decoding.then(|| f32::from_bits(v.decode_frac.load(std::sync::atomic::Ordering::Relaxed)))
                                 } else {
-                                    self.attach_chunk_progress.get(&v.hash).map(|(have, total)| frac_of(*have as u64, *total as u64))
+                                    self.core.attach_chunk_progress.get(&v.hash).map(|(have, total)| frac_of(*have as u64, *total as u64))
                                 };
                                 if let Some(frac) = frac {
                                     let bar_x = pad_x as isize;
@@ -3382,7 +3382,7 @@ impl PhotonApp {
                     let is_self_contact = hdr.remote == 0;
                     // BRIDGE locus strip inputs (2026-08-23, the blind-cwd fix): the host-reported host:cwd for THIS sibling device, plus whether a command is in flight — which puts the Stop pill in the band.
                     let bridge_strip_txt: Option<String> = if hdr.sibling {
-                        self.bridge_locus
+                        self.core.bridge_locus
                             .as_ref()
                             .filter(|(d, _, _)| Some(*d) == hdr.device_key)
                             .map(|(_, h, c)| format!("{h}:{c}"))
@@ -3988,7 +3988,7 @@ impl PhotonApp {
                                 if !self.img_cache.contains_key(&key) && !self.img_pending.contains(&key) && !self.img_wants.iter().any(|(_, h, _, _)| *h == key) {
                                     // An original's presence must be KNOWN held before a render is asked for (an optimistic read would queue a decode of bytes that are not here).
                                     let held = if from_original { crate::storage::blob_present_known(&key) == Some(true) } else { crate::storage::blob_present_or_pending(&key) };
-                                    if held || (!from_original && !self.attach_auto_fetched.contains(&key)) {
+                                    if held || (!from_original && !self.core.attach_auto_fetched.contains(&key)) {
                                         self.img_wants.push((peer_handle_hash, key, held, from_original));
                                     }
                                 }
@@ -4039,8 +4039,8 @@ impl PhotonApp {
                                 finished = complete && self.attach_bar_shown.contains(&hash);
                                 // Chunk progress by HASH first (a chunked blob's own count), the direction-matched PT snapshot as the whole-value fallback. OUTBOUND chunked: (total − in flight) done, plus the in-flight transfers' own fractions, over the total we dispatched.
                                 // Progress of THIS blob only: its own chunk count by hash first, then — outbound — the PT transfers tagged with its hash. A transfer nobody tagged is never guessed onto a bar (2026-09-25: the old direction-matched guess drew any concurrent send's progress onto every bar).
-                                let chunk_frac = self.attach_chunk_progress.get(&hash).map(|(have, total)| frac_of(*have as u64, *total as u64)).or_else(|| {
-                                    want_outbound.then(|| blob_send_frac(&self.attach_progress, self.attach_send_total.get(&hash).copied(), &hash)).flatten()
+                                let chunk_frac = self.core.attach_chunk_progress.get(&hash).map(|(have, total)| frac_of(*have as u64, *total as u64)).or_else(|| {
+                                    want_outbound.then(|| blob_send_frac(&self.core.attach_progress, self.core.attach_send_total.get(&hash).copied(), &hash)).flatten()
                                 });
                                 if relevant {
                                     bar_frac = chunk_frac;
@@ -4053,6 +4053,7 @@ impl PhotonApp {
                             if matches!(msg.reference, Some((crate::types::RefKind::BridgePigeon, _))) {
                                 if let Some(dev) = hdr.device_key {
                                     bar_frac = self
+                                        .core
                                         .pigeon_progress
                                         .values()
                                         .filter(|pp| pp.device == dev && pp.name == msg.content && pp.got < pp.of)
@@ -4777,7 +4778,7 @@ impl PhotonApp {
                                     if cy + bh * 0.5 >= list_top && cy - bh * 0.5 <= list_bottom {
                                         // A PIGEON IN FLIGHT FILLS IN (Nick 2026-09-14): an outgoing picture still being sent shows only the slice that has gone — the preview wipes in from the left as the chunks land, the rest of the band stays bare until it does.
                                         let send_frac = if msg.is_outgoing && !self.attach_confirmed.contains(&hash_of_row) {
-                                            blob_send_frac(&self.attach_progress, self.attach_send_total.get(&hash_of_row).copied(), &hash_of_row)
+                                            blob_send_frac(&self.core.attach_progress, self.core.attach_send_total.get(&hash_of_row).copied(), &hash_of_row)
                                         } else {
                                             None
                                         };
@@ -6305,15 +6306,15 @@ impl PhotonApp {
                             flow.gap(hspan2 * 0.6);
                         }
                         // DEVICE-REMOVAL SAFETY (holdings.rs): while Release is armed or a copy-then-release is pending, what exists only on this device — so the second tap is an informed one — and the pill that copies it away first.
-                        if self.settings_removeshred_armed || self.release_when_copied {
+                        if self.settings_removeshred_armed || self.core.release_when_copied {
                             // Messages first (owner 2026-11-22: a release is never blocked by them, only warned about): what this device holds past every sibling's testimony.
-                            let (rows, conversations) = self.release_unsynced;
+                            let (rows, conversations) = self.core.release_unsynced;
                             if rows > 0 {
                                 let (rows, conversations) = (crate::fmt_num64(rows), crate::fmt_num64(conversations));
                                 flow.prose(&mut canvas, ctx.text, &tr(Msg::ReleaseRowsOnlyHere { rows: &rows, conversations: &conversations }), hspan2 * 0.9, *theme::ERROR_TEXT_COLOUR, 600);
                                 flow.gap(hspan2 * 0.6);
                             }
-                            if let Some(holdings::HoldingsShown { view, waiting, target }) = holdings::view(self.holdings_check.as_ref(), &self.core.contacts) {
+                            if let Some(holdings::HoldingsShown { view, waiting, target }) = holdings::view(self.core.holdings_check.as_ref(), &self.core.contacts) {
                                 let at_risk = matches!(view, holdings::HoldingsView::AtRisk { .. });
                                 let (line, colour) = match view {
                                     holdings::HoldingsView::Checking => (tr(Msg::HoldingsChecking).into_owned(), *theme::LABEL_COLOUR),
@@ -6330,8 +6331,8 @@ impl PhotonApp {
                                 }
                                 flow.gap(hspan2 * 0.6);
                                 // Phase 3: copy what exists only here to the most complete sibling, then release by itself — or stop waiting.
-                                if let Some(name) = target.filter(|_| at_risk || self.release_when_copied) {
-                                    if self.release_when_copied {
+                                if let Some(name) = target.filter(|_| at_risk || self.core.release_when_copied) {
+                                    if self.core.release_when_copied {
                                         action(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map,
                                             &tr(Msg::HoldingsStopWaiting),
                                             &tr(Msg::HoldingsCopyingTo(&name)),
@@ -6354,9 +6355,9 @@ impl PhotonApp {
                         // SHELL (security audit UPW-027, Nick 2026-11-03): the bridge shell's host-side switch, off by default, one tap flips it; set here on this device only, never synced (docs/bridge.md Law 3).
                         #[cfg(all(unix, not(target_os = "android")))]
                         action(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map,
-                            &tr(Msg::SecurityShell { on: self.bridge_shell }),
+                            &tr(Msg::SecurityShell { on: self.core.bridge_shell }),
                             &tr(Msg::SecurityShellHint),
-                            5, if self.bridge_shell { *theme::PILL_GREEN } else { *theme::PILL_GREY }, false, true);
+                            5, if self.core.bridge_shell { *theme::PILL_GREEN } else { *theme::PILL_GREY }, false, true);
                         flow.gap(hspan2 * 0.4);
                         // LEAVER's pending departure (owner, 2026-11-10): it is asking the person's devices, approve on any of them. No words, and nothing about which devices answered or how they are reached. A denied request says so; asking again (Release) makes a new request.
                         if self.depart.as_ref().is_some_and(|m| m.asking()) {
@@ -6602,9 +6603,9 @@ impl PhotonApp {
                         }
                     };
                     // Status: the download bar while bytes stream (label flips "Downloading" → "Updating…" at the end), else the last APPLY outcome — drawn RIGHT UNDER the channel pill that started it (Nick 2026-09-10), at the page bottom only for an auto-update nobody pressed.
-                    let update_progress = self.update_progress;
+                    let update_progress = self.core.update_progress;
                     let update_status = self.update_status.clone();
-                    let update_active_dev = self.update_active_dev;
+                    let update_active_dev = self.core.update_active_dev;
                     let draw_update_status = |flow: &mut Flow, canvas: &mut Canvas, text: &mut fluor::text::TextRenderer| {
                         if let Some((done, total)) = update_progress {
                             let finishing = total > 0 && done >= total;
@@ -6633,7 +6634,7 @@ impl PhotonApp {
                             flow.line(canvas, text, status, hspan2, *theme::CONTACT_NAME_COLOUR, 500);
                         }
                     };
-                    let (rl, rf, re) = pill_state("release", *theme::PILL_GREEN, &self.update_release, self.update_busy);
+                    let (rl, rf, re) = pill_state("release", *theme::PILL_GREEN, &self.core.update_release, self.core.update_busy);
                     flow_pills(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, ctx.pressed_hit, hspan2 * 0.9, &[
                         (&rl, (btn_base + 1), re, Some(rf)),
                     ], "Oxanium");
@@ -6642,13 +6643,14 @@ impl PhotonApp {
                     }
                     {
                         // The release the green pill names: its minor is the notes section. Fetched notes first (they describe releases newer than this build); the compiled-in copy covers the case where the offered release IS this build (or the fetch hasn't landed).
-                        let offered_minor: Option<usize> = match &self.update_release {
+                        let offered_minor: Option<usize> = match &self.core.update_release {
                             ChannelCheck::Ready(Some(row)) => Some(row.version.1),
                             _ => None,
                         };
                         if let Some(minor) = offered_minor {
                             let sect = format!("v{minor}");
                             let mut items = self
+                                .core
                                 .update_notes
                                 .as_deref()
                                 .map(|t| crate::ui::release_notes::section_of(t, &sect))
@@ -6666,7 +6668,7 @@ impl PhotonApp {
                         }
                     }
                     flow.gap(hspan2 * 0.6);
-                    let (dl, df, de) = pill_state("dev", *theme::PILL_AMBER, &self.update_dev, self.update_busy);
+                    let (dl, df, de) = pill_state("dev", *theme::PILL_AMBER, &self.core.update_dev, self.core.update_busy);
                     flow_pills(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, ctx.pressed_hit, hspan2 * 0.9, &[
                         (&dl, (btn_base + 2), de, Some(df)),
                     ], "Oxanium");
@@ -8155,7 +8157,7 @@ impl PhotonApp {
             v.push((tr(Msg::ClockOff { pretty: &pretty, ahead: offset_secs < 0 }).into_owned(), *theme::CLOCK_TEXT));
         }
         // Update available: persistent, and ONLY while automatic checking is on — a user who turned the check off asked not to be told (Nick 2026-09-09).
-        if let Some(ver) = self.update_available {
+        if let Some(ver) = self.core.update_available {
             if self.auto_updates_enabled() && ver != crate::network::updates::our_version() {
                 v.push((tr(Msg::UpdateAvailableToast(&dozenal_version_tuple(ver))).into_owned(), *theme::SEARCH_FOUND_COLOUR));
             }

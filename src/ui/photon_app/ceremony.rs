@@ -15,7 +15,7 @@ impl PhotonApp {
         let progress = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
         let worker_progress = progress.clone();
         let tx = self.clutch_keygen_tx.clone();
-        self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() + 1);
+        self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() + 1);
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
 
@@ -58,7 +58,7 @@ impl PhotonApp {
         use crate::crypto::clutch::ClutchKemResponsePayload;
 
         let tx = self.clutch_kem_encap_tx.clone();
-        self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() + 1);
+        self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() + 1);
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
 
@@ -110,7 +110,7 @@ impl PhotonApp {
         use crate::network::ClutchKemDecapResult;
 
         let tx = self.clutch_kem_decap_tx.clone();
-        self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() + 1);
+        self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() + 1);
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
 
@@ -160,8 +160,8 @@ impl PhotonApp {
         )> = None;
         let mut ceremony_completions: Vec<usize> = Vec::new();
 
-        while let Ok(result) = self.clutch_kem_decap_rx.try_recv() {
-            self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
+        while let Ok(result) = self.core.clutch_kem_decap_rx.try_recv() {
+            self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
             let Some(idx) = self.core.contacts.iter().position(|c| c.id == result.contact_id) else {
                 crate::log("CLUTCH: decap result for a contact that no longer exists — dropped");
                 continue;
@@ -316,7 +316,7 @@ impl PhotonApp {
         use crate::crypto::clutch::clutch_complete_full;
 
         let tx = self.clutch_ceremony_tx.clone();
-        self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() + 1);
+        self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() + 1);
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
 
@@ -431,7 +431,7 @@ impl PhotonApp {
         let mut claimed_ownership = false;
         let alias_alone = self.alias_alone();
         while let Ok(result) = self.clutch_keygen_rx.try_recv() {
-            self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
+            self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
             let result_id_hex = hex::encode(&result.contact_id.as_bytes()[..4]);
             crate::logf!(
                 "CLUTCH: Processing keygen result for contact_id {}...",
@@ -832,8 +832,8 @@ impl PhotonApp {
             .secret
             .as_bytes();
 
-        while let Ok(result) = self.clutch_kem_encap_rx.try_recv() {
-            self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
+        while let Ok(result) = self.core.clutch_kem_encap_rx.try_recv() {
+            self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
             let result_id_hex = hex::encode(&result.contact_id.as_bytes()[..4]);
             crate::logf!(
                 "CLUTCH: Processing KEM encap result for contact_id {}...",
@@ -978,8 +978,8 @@ impl PhotonApp {
             .secret
             .as_bytes();
 
-        while let Ok(result) = self.clutch_ceremony_rx.try_recv() {
-            self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
+        while let Ok(result) = self.core.clutch_ceremony_rx.try_recv() {
+            self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
             let result_id_hex = hex::encode(&result.contact_id.as_bytes()[..4]);
             crate::logf!(
                 "CLUTCH: Processing ceremony result for contact_id {}...",
@@ -1047,10 +1047,10 @@ impl PhotonApp {
                         // The Fleet page's remembered egged probe is stale the moment a pair mints.
                         self.egged_cache.remove(&their_device);
                         // A scoped slot's ADDRESS is derived from this secret, so re-minting it moves the reader to an address nothing was ever written to — their avatar silently stops resolving. Re-grant on the mint edge: one ~80 byte slot write against the blob we already published, no re-upload.
-                        self.scoped_regrant_pending.push(result.fanout_pair_secret);
+                        self.core.scoped_regrant_pending.push(result.fanout_pair_secret);
                         // A newly egged SIBLING just completed its consent ceremony — GROW the fan-out so its wrap exists (same key, docs/fleet-key.md). Idempotent by the worker's monotonic revision guard; a race loser refetches. A friend's secret changes no fleet state, so no publish.
                         if is_sibling {
-                            self.fanout_grow_pending = true;
+                            self.core.fanout_grow_pending = true;
                             // An alias sibling's frames seal under this pair: read the pairs again.
                             self.refresh_alias_pairs();
                         }

@@ -20,7 +20,7 @@ impl PhotonApp {
             return AddrBook::default();
         };
         let held = self.core.peer_store.as_ref().map(|s| s.lock().unwrap().get_all_peers()).unwrap_or_default();
-        let mut book = book_from(&held, &self.core.contacts, &self.molecule_peers, own_hp, own_dev, to);
+        let mut book = book_from(&held, &self.core.contacts, &self.core.molecule_peers, own_hp, own_dev, to);
         if let Some(own) = self.own_peer_record() {
             book.records.insert(0, own);
         }
@@ -75,7 +75,7 @@ impl PhotonApp {
         };
         let got = {
             let mut s = store.lock().unwrap();
-            adopt_book(book, &mut s, &mut self.core.contacts, &self.molecule_peers, own_hp, own_dev)
+            adopt_book(book, &mut s, &mut self.core.contacts, &self.core.molecule_peers, own_hp, own_dev)
         };
         crate::logf!(
             "ADDRBOOK: from sibling {}: {} record(s) newer than held, {} endpoint(s) learned, {} heard address(es) to probe, {} refused{}",
@@ -93,7 +93,7 @@ impl PhotonApp {
             return got.merged > 0;
         }
         // The same edge a record from fgtw.org raises: punch now, and every fetch that found nobody to ask asks again.
-        self.stalled_refetch_streak = 0;
+        self.core.stalled_refetch_streak = 0;
         self.ping_contacts();
         self.attach_address_edge("a sibling's address book");
         true

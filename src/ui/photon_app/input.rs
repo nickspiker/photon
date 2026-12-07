@@ -1003,23 +1003,23 @@ impl PhotonApp {
     /// The wipe's last edge, once per tick (draw or headless): the disk half and the contacts backup sweep are both done (every sender of `wipe_exit_rx` is gone), so the log is flushed and the process ends.
     /// Android closes Photon and does not start it again (owner 2026-11-22: "Just close Photon"): signal -3 has Kotlin clear the session broadcast, finish the task and end the process. A desktop re-execs into a pristine image.
     pub(super) fn wipe_exit_tick(&mut self) {
-        let Some(rx) = self.wipe_exit_rx.as_ref() else { return };
+        let Some(rx) = self.core.wipe_exit_rx.as_ref() else { return };
         if let Err(std::sync::mpsc::TryRecvError::Empty) = rx.try_recv() {
             return;
         }
-        self.wipe_exit_rx = None;
+        self.core.wipe_exit_rx = None;
         #[cfg(target_os = "android")]
         {
             crate::log("CLEAN: the vault is discarded and the contacts backup sweep is done; closing Photon");
             crate::flush_log_buffer();
-            self.pending_broadcast_signal = -3;
+            self.core.pending_broadcast_signal = -3;
         }
         #[cfg(not(target_os = "android"))]
         {
             crate::log("CLEAN: the vault is discarded and the contacts backup sweep is done; starting again as a blank slate");
             crate::flush_log_buffer();
             match std::env::current_exe() {
-                Ok(exe) => self.update_reexec = Some(exe),
+                Ok(exe) => self.core.update_reexec = Some(exe),
                 Err(e) => crate::logf!("CLEAN: this image cannot find itself to start again ({}); the next launch starts blank", e),
             }
         }
@@ -1040,7 +1040,7 @@ impl PhotonApp {
         // Best-effort and off the critical path: an already-absent blob is the goal state, and a failure must never block the wipe.
         // The process ends only once it is done (wipe_exit_tick), so the one moment the v0 blob is deletable is never cut short.
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-        self.wipe_exit_rx = Some(done_rx);
+        self.core.wipe_exit_rx = Some(done_rx);
         self.sweep_contacts_backup_blobs(done_tx.clone());
         // The disk half on a worker (the UI thread makes no vault call): the binding on the live vault, then the engine retired and its files discarded thru kete, then the strays. The exit waits for it too.
         let wake = self.event_proxy.clone();
@@ -1096,21 +1096,21 @@ impl PhotonApp {
         // THE RESURRECTION CLASS (field 2026-08-25, Android): the wipe deleted the vault and the FGTW backup, then the un-cleared RAM re-persisted everything — `conversations` still held every message row (a stuck un-ACK'd note came back with its attempt counter intact) and the next roster push re-uploaded the roster the wipe had just deleted. Until the process ends, this in-place list IS the wipe: every identity-flavoured slot below must die or the identity survives the seconds before the exit.
         self.core.conversations.clear();
         // A row load still running belongs to the identity just wiped: its landings would hydrate nothing, and what it holds must never replay.
-        self.rows_load = None;
+        self.core.rows_load = None;
         self.chat_replay_queue.clear();
         self.core.pending_sends.clear();
-        self.send_encrypt_busy.clear();
-        if let Ok(mut sr) = self.sync_records.lock() {
+        self.core.send_encrypt_busy.clear();
+        if let Ok(mut sr) = self.core.sync_records.lock() {
             sr.clear(); // pong testimony of the OLD identity's rows
         }
-        self.lane_rearm_cycles.clear();
-        self.lane_reserve_bursts.clear();
-        self.chain_pushed_osc.clear();
-        self.lane_pushed_pos.clear();
-        self.hist_rid_map.clear();
-        self.history_serve.clear();
-        self.blind_flip.clear();
-        self.attach_progress.clear();
+        self.core.lane_rearm_cycles.clear();
+        self.core.lane_reserve_bursts.clear();
+        self.core.chain_pushed_osc.clear();
+        self.core.lane_pushed_pos.clear();
+        self.core.hist_rid_map.clear();
+        self.core.history_serve.clear();
+        self.core.blind_flip.clear();
+        self.core.attach_progress.clear();
         self.attach_confirmed.clear();
         // Conversation view + drafts: a composed draft is identity content too.
         self.msg_hit_rows.clear();
@@ -1144,18 +1144,18 @@ impl PhotonApp {
         self.orb_had_avatar = false;
         // Fleet plane: epochs, claims, spine machinery, roster cycle — all keyed to the old fleet.
         self.core.fleet_epoch = None;
-        self.fleet_epoch_prev = None;
+        self.core.fleet_epoch_prev = None;
         self.fleet_focus_claim = None;
         self.fleet_attention = None;
         self.ckpt_mint_due = false;
-        self.ckpt_spineless_holds = 0;
-        self.ckpt_rows_base = None;
-        self.ckpt_busy = false;
-        self.ckpt_rx = None;
-        self.ckpt_loaded = false;
-        self.ckpt_last_attempt = None;
-        self.roster_pull_rx = None;
-        self.chain_heads_sent.clear();
+        self.core.ckpt_spineless_holds = 0;
+        self.core.ckpt_rows_base = None;
+        self.core.ckpt_busy = false;
+        self.core.ckpt_rx = None;
+        self.core.ckpt_loaded = false;
+        self.core.ckpt_last_attempt = None;
+        self.core.roster_pull_rx = None;
+        self.core.chain_heads_sent.clear();
         // The Octopus page belonged to the identity that opened it.
         self.octopus_open = false;
         self.octopus_view = None;
@@ -1167,27 +1167,27 @@ impl PhotonApp {
             tb.clear();
         }
         self.octopus_armed = None;
-        self.roster_push_rx = None;
-        self.roster_push_queued = false;
-        self.needs_initial_roster_pull = true;
-        self.roster_pull_parked_under = None;
-        self.roster_pull_exhausted = false;
-        self.fleet_retired.clear();
+        self.core.roster_push_rx = None;
+        self.core.roster_push_queued = false;
+        self.core.needs_initial_roster_pull = true;
+        self.core.roster_pull_parked_under = None;
+        self.core.roster_pull_exhausted = false;
+        self.core.fleet_retired.clear();
         self.fleet_release_armed = None;
         self.sibling_rows_seen.clear();
-        self.release_unsynced = (0, 0);
+        self.core.release_unsynced = (0, 0);
         self.release_unsynced_dirty = false;
         self.fleet_lock_armed = None;
         self.fleet_unlock_armed = None;
-        self.pending_unlock = None;
-        self.pending_lock = None;
+        self.core.pending_unlock = None;
+        self.core.pending_lock = None;
         self.settings_fleet_selected = None;
-        self.successor_inflight.clear();
-        self.scoped_regrant_pending.clear();
+        self.core.successor_inflight.clear();
+        self.core.scoped_regrant_pending.clear();
         self.self_avatar_recover_pending = None;
-        self.fanout_grow_pending = false;
+        self.core.fanout_grow_pending = false;
         self.keygen_fleet_gate_holding = false;
-        self.seed_identity_count = 0;
+        self.core.seed_identity_count = 0;
         self.published_bell = None;
         // Peer registry: the old identity's mirrored phonebook slice.
         if let Some(ps) = self.core.peer_store.as_ref() {
@@ -1197,16 +1197,16 @@ impl PhotonApp {
         }
         self.core.peer_store_loaded = false;
         self.core.peer_store_persisted_len = 0;
-        self.registry_converged_fold.clear();
+        self.core.registry_converged_fold.clear();
         self.core.self_record_published_for = None;
         // Live wave dies with the identity.
         self.active_wave = None;
         // Bridge: locus/interrupt client state everywhere; host-side maps where the shell host exists.
-        self.bridge_locus = None;
-        self.bridge_int = None;
+        self.core.bridge_locus = None;
+        self.core.bridge_int = None;
         #[cfg(all(unix, not(target_os = "android")))]
         {
-            if let Some(p) = self.bridge_partials.as_ref() {
+            if let Some(p) = self.core.bridge_partials.as_ref() {
                 if let Ok(mut m) = p.lock() {
                     m.clear();
                 }
@@ -1229,13 +1229,13 @@ impl PhotonApp {
         self.add_key_held = false;
         self.add_ble_fed = None;
         self.add_device_wordcheck_text.clear();
-        self.beacon_scan_active = false;
+        self.core.beacon_scan_active = false;
         // Departure state, both sides: no request of ours stands on a wiped device, and none of the old fleet's is ours to answer.
         self.depart = None;
         self.depart_nfc_serve = None;
         self.depart_was_denied = false;
         while self.flow_rx.try_recv().is_ok() {}
-        self.lan_heard.clear();
+        self.core.lan_heard.clear();
         self.add_join_status.clear();
         self.add_join_words = None;
         self.add_join_rx = None;
@@ -1245,41 +1245,41 @@ impl PhotonApp {
         self.joiner_selected = false;
         // Drain every worker-result channel: an in-flight result of the OLD identity (a keygen completing, a decrypted row, a durable verdict) must not land in the NEW session.
         while self.clutch_keygen_rx.try_recv().is_ok() {
-            self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() - 1);
+            self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1);
         }
-        while self.clutch_kem_encap_rx.try_recv().is_ok() {
-            self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() - 1);
+        while self.core.clutch_kem_encap_rx.try_recv().is_ok() {
+            self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1);
         }
-        while self.clutch_ceremony_rx.try_recv().is_ok() {
-            self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() - 1);
+        while self.core.clutch_ceremony_rx.try_recv().is_ok() {
+            self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1);
         }
-        while self.clutch_kem_decap_rx.try_recv().is_ok() {
-            self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() - 1);
+        while self.core.clutch_kem_decap_rx.try_recv().is_ok() {
+            self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1);
         }
         while self.avatar_dl_rx.try_recv().is_ok() {}
-        while self.attach_installed_rx.try_recv().is_ok() {}
-        while self.hist_opened_rx.try_recv().is_ok() {}
-        while self.chain_sync_opened_rx.try_recv().is_ok() {}
-        while self.braid_rx_rx.try_recv().is_ok() {}
-        while self.braid_tx_rx.try_recv().is_ok() {}
+        while self.core.attach_installed_rx.try_recv().is_ok() {}
+        while self.core.hist_opened_rx.try_recv().is_ok() {}
+        while self.core.chain_sync_opened_rx.try_recv().is_ok() {}
+        while self.core.braid_rx_rx.try_recv().is_ok() {}
+        while self.core.braid_tx_rx.try_recv().is_ok() {}
         while self.persist_done.1.try_recv().is_ok() {}
-        while self.fleet_rotated_rx.try_recv().is_ok() {}
-        while self.inbox_check_rx.try_recv().is_ok() {}
+        while self.core.fleet_rotated_rx.try_recv().is_ok() {}
+        while self.core.inbox_check_rx.try_recv().is_ok() {}
         if let Some(rx) = self.contact_members_rx.as_ref() {
             while rx.try_recv().is_ok() {}
         }
-        if let Some(rx) = self.successor_rx.as_ref() {
+        if let Some(rx) = self.core.successor_rx.as_ref() {
             while rx.try_recv().is_ok() {}
         }
-        if let Some(rx) = self.fleet_evt_rx.as_ref() {
+        if let Some(rx) = self.core.fleet_evt_rx.as_ref() {
             while rx.try_recv().is_ok() {}
         }
-        self.pb_resolve_rx = None;
+        self.core.pb_resolve_rx = None;
         self.pb_resolve_cursor = 0;
         self.diag_log_close();
         crate::network::status::set_profile_name(""); // pong slots: empty/zero = omitted
         crate::network::status::set_avatar_pin(&[0u8; 64]);
-        self.pending_broadcast_signal = -1; // Android: drop the sticky session broadcast now; -3 follows when the sweep is done
+        self.core.pending_broadcast_signal = -1; // Android: drop the sticky session broadcast now; -3 follows when the sweep is done
         self.state = self.not_signed_in_screen();
         // A wipe is the ultimate re-proof teardown: a retained handle turned "attest fresh" into "press the button" (field 2026-08-25 — Shred left the handle sitting in the attest field).
         self.clear_handle_for_reproof();
@@ -1417,7 +1417,7 @@ impl PhotonApp {
                 tohu::clear_session();
                 self.core.session = None;
                 self.core.private_s = crate::crypto::blind::PrivateS::None; // zeroized on overwrite — no identity, no S
-                self.pending_broadcast_signal = -1; // Android: drop the sticky session broadcast.
+                self.core.pending_broadcast_signal = -1; // Android: drop the sticky session broadcast.
                 self.state = self.not_signed_in_screen();
                 self.clear_handle_for_reproof();
                 crate::logf!("[]u de-attested; session cleared — re-type handle to re-attest");

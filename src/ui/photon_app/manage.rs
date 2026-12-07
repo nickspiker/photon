@@ -19,7 +19,7 @@ impl PhotonApp {
             return;
         };
         let snapshot = self.booted.clone();
-        queue_job(&self.seal_job_tx, move || {
+        queue_job(&self.core.seal_job_tx, move || {
             if let Err(e) = crate::storage::booted::save_booted(&snapshot, &storage) {
                 crate::logf!("BOOT: booted ledger write failed ({} entr(ies) stay in RAM, the next boot or merge retries): {}", snapshot.len(), e);
             }
@@ -111,7 +111,7 @@ impl PhotonApp {
         }
         // Each blob is a distinct vault object: delete it outright, off the UI thread (a kept recording is chunked, one vault commit per chunk). Idempotent, and every sibling applying the tombstones deletes its own copies.
         if !discard_blobs.is_empty() {
-            queue_job(&self.seal_job_tx, move || {
+            queue_job(&self.core.seal_job_tx, move || {
                 for h in discard_blobs {
                     crate::storage::blob_delete(&h);
                 }

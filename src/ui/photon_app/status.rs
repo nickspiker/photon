@@ -591,7 +591,7 @@ impl PhotonApp {
                     profile_records,
                 } => {
                     // A peer answered: the network is up, so an alias settle owed to fgtw.org may go again (taken by the tick: the checker is borrowed here).
-                    self.alias_peer_answered = true;
+                    self.core.alias_peer_answered = true;
                     // A pong is the edge a fetch aimed at this device moves on at when its answer was lost (fetch_pong_from, applied after the batch).
                     if is_online {
                         fetch_pongs_after.push(peer_pubkey.key);
@@ -671,7 +671,7 @@ impl PhotonApp {
                                 crate::logf!("CHAT: re-armed {} given-up pending msg(s) past peer lane tip {} (stall recovery)", n, tip);
                                 // STUCK-TIP WEDGE — the anchor wedge in disguise (round-9 field, 2026-08-17): the peer's head for our lane is NONZERO but never moves (its lane stalled exactly where ours wedged; the rows above it reached the fleet as forwards nobody can re-ACK), so exhaust → re-arm → exhaust loops forever below the tip-0 detector. Two FULL retry ladders re-armed at the very same advertised head = the peer provably cannot advance past it; rotate, and the re-serve converges rows by identity exactly like the anchor heal.
                                 let ladders = {
-                                    let e = self.lane_rearm_cycles.entry(*fid).or_insert((tip, 0));
+                                    let e = self.core.lane_rearm_cycles.entry(*fid).or_insert((tip, 0));
                                     if e.0 == tip {
                                         // WHY/PROOF: a u8 of re-arm cycles at an unmoved tip — a wedged lane passes 255 in an afternoon, and a wrap would restart the escalation it gates.
                                         e.1 = e.1.saturating_add(1);
@@ -687,7 +687,7 @@ impl PhotonApp {
                                     if let Some((dead, fresh, retired)) = chains.rotate_our_lane() {
                                         crate::logf!("LANE: peer's head for our lane STUCK at {} thru {} exhaust→re-arm ladders ({} pending(s)) — rotated {}... to {}..., re-serving on the fresh lane", tip, ladders, retired, hex::encode(&dead[..4]), hex::encode(&fresh[..4]));
                                         rotated_fids.push(*fid);
-                                        self.lane_rearm_cycles.remove(fid);
+                                        self.core.lane_rearm_cycles.remove(fid);
                                     }
                                 }
                             }
@@ -786,6 +786,7 @@ impl PhotonApp {
                                             // Convergence rule (field 2026-08-21, the hours-long loop): the spend is against the peer device's EXACT testimony (tip, row_count, row_digest), and only a testimony CHANGE re-arms it — re-serving into unchanged testimony is evidence the peer already holds (and dedups) the rows, so the count deficit is a counting divergence, not a delivery hole. Device-keyed because sibling devices pong different lane views; the old fid-keyed tip slot reset on every alternation.
                                             let allowed = {
                                                 let e = self
+                                                    .core
                                                     .lane_reserve_bursts
                                                     .entry((fid, peer_pubkey.key))
                                                     .or_insert((
@@ -837,7 +838,7 @@ impl PhotonApp {
                                                             && !m.deleted
                                                             && m.timestamp > tip
                                                             && !pending_times.contains(&m.timestamp)
-                                                            && !self.lane_reserved_rows.contains(&(fid, m.timestamp))
+                                                            && !self.core.lane_reserved_rows.contains(&(fid, m.timestamp))
                                                     })
                                                     .map(|m| {
                                                         (
@@ -857,7 +858,7 @@ impl PhotonApp {
                                                         crate::logf!("CHAT: tip 0 from {} — our label {} vs their {} lane head(s) [{}] (record last_received_osc {}, {} rows)", crate::fp(&peer_pubkey.key), chains.our_label().map(|l| hex::encode(&l[..4])).unwrap_or_else(|| "NONE".into()), theirs.len(), theirs.join(" "), record.last_received_osc, record.row_count);
                                                     }
                                                     reserve_jobs.push((ci, (fid, peer_pubkey.key), rows));
-                                                } else if n_rows > record.row_count && self.lane_reserved_rows.iter().any(|(f, _)| *f == fid) {
+                                                } else if n_rows > record.row_count && self.core.lane_reserved_rows.iter().any(|(f, _)| *f == fid) {
                                                     crate::logf!("CHAT: peer device {} still {} row(s) behind at tip {} but every candidate row was already re-served once — a counting divergence, not a delivery hole; not re-serving", crate::fp(&peer_pubkey.key), n_rows - record.row_count, tip);
                                                 }
                                             }
@@ -950,7 +951,7 @@ impl PhotonApp {
                                 if refusals_moved {
                                     if let Some(storage) = self.core.storage.as_ref().cloned() {
                                         let snapshot = contact.clone();
-                                        queue_job(&self.seal_job_tx, move || {
+                                        queue_job(&self.core.seal_job_tx, move || {
                                             if let Err(e) = crate::storage::contacts::save_contact(&snapshot, &storage) {
                                                 crate::logf!("FRIEND-REFUSE: refusal persist failed: {}", e);
                                             }
@@ -1355,11 +1356,11 @@ impl PhotonApp {
                         }
                     }
                     // BREADCRUMB (the other silent drop): a signature-verified presence verdict whose device matches NO contact — today this fell off the loop with zero trace. Session-deduped; bounded because only sig-verified devices reach this arm.
-                    if !verdict_matched && !self.unknown_verdict_logged.contains(&peer_pubkey.key) {
-                        if self.unknown_verdict_logged.len() >= 64 {
-                            self.unknown_verdict_logged.clear();
+                    if !verdict_matched && !self.core.unknown_verdict_logged.contains(&peer_pubkey.key) {
+                        if self.core.unknown_verdict_logged.len() >= 64 {
+                            self.core.unknown_verdict_logged.clear();
                         }
-                        self.unknown_verdict_logged.insert(peer_pubkey.key);
+                        self.core.unknown_verdict_logged.insert(peer_pubkey.key);
                         crate::logf!("Status: presence verdict from device {} matched no contact (their fold ahead of ours, or a departed device) — dropped", crate::fp(&peer_pubkey.key));
                     }
                 }
@@ -1419,7 +1420,7 @@ impl PhotonApp {
                         // For 2-party chats, infer sender as the "other" participant. A GROUP frame (docs/molecules.md §2) has no "other": the sender is whichever STANDING member's folded devices include the signer — v1 resolves thru the Contact fold (field-test members are mutual friends); the MoleculePeer fold for never-friended members layers in with eras. Post-decrypt attribution (pkg.molecule.from) must agree with this resolution or the row is refused there.
                         // A GROUP's sender is a MEMBER (molecules::group_member_of): a friend's contact, or a member we never friended, by their folded devices — `group_ci` is the contact when there is one.
                         // ONE ATTRIBUTION at any size (molecules::member_by_device): the member whose device signed — a pair's other participant, a roster conversation's standing member by their fold.
-                        let (from_handle_hash, group_ci) = match super::molecules::member_by_device(&self.core.contacts, &self.molecule_peers, &self.core.molecule_rosters, chains, &our_handle_hash, &sender_pubkey.key) {
+                        let (from_handle_hash, group_ci) = match super::molecules::member_by_device(&self.core.contacts, &self.core.molecule_peers, &self.core.molecule_rosters, chains, &our_handle_hash, &sender_pubkey.key) {
                             Some(m) => m,
                             None if chains.molecule => {
                                 let gid = crate::types::molecule::MoleculeId(*fid_ref.as_bytes());
@@ -1497,7 +1498,7 @@ impl PhotonApp {
                             }
                         };
                         // Where an ACK for this frame goes, any size (molecules::ack_target): the very device that signed it, every device of the member on the relay.
-                        let (ack_dev, member_relay) = super::molecules::ack_target(&self.core.contacts, &self.molecule_peers, &from_handle_hash, contact_idx, &sender_pubkey.key);
+                        let (ack_dev, member_relay) = super::molecules::ack_target(&self.core.contacts, &self.core.molecule_peers, &from_handle_hash, contact_idx, &sender_pubkey.key);
                         let ack_target: Option<([u8; 32], Vec<[u8; 32]>)> = Some((ack_dev, member_relay.clone()));
 
                         // KNOWN∧NOT-REFUSED, the same gate ChainSyncReceived applies (knows_device already excludes refused_devices; locked_out is the sibling case). The RX worker proved only "some contact knows this signing key"; here we prove the signer is a current device of THIS conversation's peer and not one the fold has refused or the fleet has locked — so a stolen/refused device cannot inject frames that drive the fork detectors.
@@ -1730,7 +1731,7 @@ impl PhotonApp {
                         let their_last_plaintext = chains.last_plaintext(&lane).to_vec();
                         let tx = self.braid_rx_tx.clone();
                         let wake = self.event_proxy.clone();
-                        queue_job(&self.braid_job_tx, move || {
+                        queue_job(&self.core.braid_job_tx, move || {
                             use crate::crypto::chain::{
                                 decrypt_layers, derive_salt, generate_scratch, CURRENT_KEY_INDEX,
                             };
@@ -1837,7 +1838,7 @@ impl PhotonApp {
                             continue;
                         };
                         // ONE ATTRIBUTION at any size (molecules::member_by_device): the member whose device signed the ACK (a roster conversation's ACKs left for on_molecule_ack above).
-                        let Some((from_handle_hash, member_ci)) = super::molecules::member_by_device(&self.core.contacts, &self.molecule_peers, &self.core.molecule_rosters, chains, &our_handle_hash, &sender_pubkey) else {
+                        let Some((from_handle_hash, member_ci)) = super::molecules::member_by_device(&self.core.contacts, &self.core.molecule_peers, &self.core.molecule_rosters, chains, &our_handle_hash, &sender_pubkey) else {
                             crate::log("CHAT: Could not determine ACK sender");
                             continue;
                         };
@@ -3285,8 +3286,8 @@ impl PhotonApp {
                     // THE ANSWER THAT REPLACES THE CADENCE (Nick 2026-11-07, "no timer unless proof"): a device first heard on this network gets one beacon back, straight to it, so two devices find each other in one exchange and nobody beacons on a clock.
                     // Ours goes out at session start and after a network change; everything after that is an answer.
                     if let Some(dk) = device_pubkey {
-                        if !self.lan_answered.contains(&dk) {
-                            self.lan_answered.push(dk);
+                        if !self.core.lan_answered.contains(&dk) {
+                            self.core.lan_answered.push(dk);
                             let to = lan_addr;
                             if !joiner_beacon_reply.contains(&to) {
                                 joiner_beacon_reply.push(to);
@@ -3298,27 +3299,27 @@ impl PhotonApp {
                     if Some(handle_proof) == own_hp {
                         if let Some(dk) = device_pubkey {
                             let now = std::time::Instant::now();
-                            self.lan_heard
+                            self.core.lan_heard
                                 .retain(|(_, t)| now.duration_since(*t) < LAN_HEARD_FRESH);
                             let from = lan_addr;
-                            match self.lan_heard_addr.iter_mut().find(|(k, _)| *k == dk) {
+                            match self.core.lan_heard_addr.iter_mut().find(|(k, _)| *k == dk) {
                                 Some(e) => e.1 = from,
-                                None => self.lan_heard_addr.push((dk, from)),
+                                None => self.core.lan_heard_addr.push((dk, from)),
                             }
                             // A device under our handle that is none of ours is a joiner: its binding request rides PT, which opens a transfer only for a device vouched for.
                             if !self.core.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(dk)) {
                                 crate::network::status::admit_lan_device(dk, crate::network::status::BIND_REQ_MAX);
                             }
-                            if !self.core.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(dk)) && !self.lan_heard.iter().any(|(k, _)| *k == dk) {
+                            if !self.core.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(dk)) && !self.core.lan_heard.iter().any(|(k, _)| *k == dk) {
                                 let to = lan_addr;
                                 if !joiner_beacon_reply.contains(&to) {
                                     joiner_beacon_reply.push(to);
                                 }
                             }
-                            match self.lan_heard.iter_mut().find(|(k, _)| *k == dk) {
+                            match self.core.lan_heard.iter_mut().find(|(k, _)| *k == dk) {
                                 Some(e) => e.1 = now,
                                 None => {
-                                    self.lan_heard.push((dk, now));
+                                    self.core.lan_heard.push((dk, now));
                                     crate::logf!(
                                         "LAN: own-handle device {} broadcasting on this network",
                                         hex::encode(&dk[..4])
@@ -3605,6 +3606,7 @@ impl PhotonApp {
 
                     // Per-conversation dedup (rid) + cadence cap (≥500ms between served pages).
                     let entry = self
+                        .core
                         .history_serve
                         .entry(conversation_token)
                         .or_insert_with(|| (0, std::collections::VecDeque::new()));
@@ -3623,7 +3625,7 @@ impl PhotonApp {
                         let friend_route: Option<([u8; 32], [u8; 32], Option<u64>)> = our_pid.and_then(|us| {
                             let (_, chains) = self.core.friendship_chains.iter().find(|(_, c)| c.conversation_token == conversation_token && !c.bond)?;
                             let key = chains.history_key().copied()?;
-                            let (_, ci) = super::molecules::member_by_device(&self.core.contacts, &self.molecule_peers, &self.core.molecule_rosters, chains, &us, &sender_pubkey.key)?;
+                            let (_, ci) = super::molecules::member_by_device(&self.core.contacts, &self.core.molecule_peers, &self.core.molecule_rosters, chains, &us, &sender_pubkey.key)?;
                             if chains.molecule {
                                 // A friend member still has to own the asking device and be mutual; a stranger passed by their fold.
                                 if ci.is_some_and(|ci| !self.core.contacts[ci].knows_device(&sender_pubkey.key) || !self.core.contacts[ci].is_mutual()) {
@@ -3677,7 +3679,7 @@ impl PhotonApp {
                             let device_secret = *kp.secret.as_bytes();
                             let recipient = *sender_pubkey.as_bytes();
                             let via_relay = sender_addr == crate::network::status::RELAY_ADDR;
-                            queue_job(&self.seal_job_tx, move || {
+                            queue_job(&self.core.seal_job_tx, move || {
                                 use crate::network::history_pages::{
                                     seal_history_page, HistoryPagePlain, HistoryRow,
                                 };
@@ -3809,7 +3811,7 @@ impl PhotonApp {
                     let seed = self.messenger_root();
                     // The sender is not quiet: every ask aimed at it waits on (attach_fetch_retry_tick).
                     if known {
-                        self.attach_heard.insert(sender_pubkey.key, std::time::Instant::now());
+                        self.core.attach_heard.insert(sender_pubkey.key, std::time::Instant::now());
                     }
                     if !known {
                         crate::log("ATTACH: blob from unknown device — dropped");
@@ -3824,7 +3826,7 @@ impl PhotonApp {
                             .flat_map(|c| c.messages.iter())
                             .find_map(|m| m.file.as_ref().filter(|f| f.addr() == content_hash).map(|f| f.name.clone()))
                             .unwrap_or_default();
-                        queue_job(&self.attach_job_tx, move || {
+                        queue_job(&self.core.attach_job_tx, move || {
                             match kete::decrypt_bytes(&sealed, &wire_key) {
                                 // Raw bytes that hash to the name, or a WRAPPER whose header hb it is (storage/wrapped.rs) — either binding is cryptographic.
                                 Ok(plain) if crate::storage::blob_binds(&plain, &content_hash) => {
@@ -3873,7 +3875,7 @@ impl PhotonApp {
                     let wire_key = self.attach_wire_key(&sender_pubkey.key, &conversation_token);
                     let seed = self.messenger_root();
                     if known {
-                        self.attach_heard.insert(sender_pubkey.key, std::time::Instant::now());
+                        self.core.attach_heard.insert(sender_pubkey.key, std::time::Instant::now());
                     }
                     if !known {
                         crate::log("ATTACH: manifest from unknown device — dropped");
@@ -3893,7 +3895,7 @@ impl PhotonApp {
                             .unwrap_or_default();
                         // A WRAPPER this device asked for (a row names it as its `fw`): its first chunk is a VSF header, never sniffed.
                         let is_wrapper_fetch = self.core.conversations.iter().flat_map(|c| c.messages.iter()).any(|m| m.file.as_ref().is_some_and(|f| f.wrap == Some(content_hash)));
-                        queue_job(&self.attach_job_tx, move || {
+                        queue_job(&self.core.attach_job_tx, move || {
                             match kete::decrypt_bytes(&sealed, &wire_key).ok().and_then(|p| crate::storage::BlobManifest::from_bytes(&p)) {
                                 Some(m) if m.size <= super::attachments::MAX_ATTACH as u64 && m.chunk_size as usize == crate::storage::BLOB_CHUNK_SIZE => {
                                     let total = m.chunks.len() as u32;
@@ -3961,7 +3963,7 @@ impl PhotonApp {
                     let wire_key = self.attach_wire_key(&sender_pubkey.key, &conversation_token);
                     let seed = self.messenger_root();
                     if known {
-                        self.attach_heard.insert(sender_pubkey.key, std::time::Instant::now());
+                        self.core.attach_heard.insert(sender_pubkey.key, std::time::Instant::now());
                     }
                     if !known {
                         crate::log("ATTACH: chunk from unknown device — dropped");
@@ -3980,8 +3982,8 @@ impl PhotonApp {
                         let is_wrapper_fetch = self.core.conversations.iter().flat_map(|c| c.messages.iter()).any(|m| m.file.as_ref().is_some_and(|f| f.wrap == Some(content_hash)));
                         // Gathered, not stored one by one: the attach worker's drain lands every chunk that arrived meanwhile under one vault commit (see ChunkIntake).
                         intake_chunk(
-                            &self.attach_chunk_intake,
-                            &self.attach_job_tx,
+                            &self.core.attach_chunk_intake,
+                            &self.core.attach_job_tx,
                             PendingChunk { conversation_token, content_hash, index, sealed, sender_pubkey, sender_addr, wire_key, seed, sniff_name, is_wrapper_fetch, tx },
                         );
                     } else {
@@ -4002,7 +4004,7 @@ impl PhotonApp {
                 }
                 // Throttled PT transfer progress — drives the pill progress bars.
                 StatusUpdate::AttachProgress(snap) => {
-                    self.attach_progress = snap;
+                    self.core.attach_progress = snap;
                     if matches!(self.state, AppState::Conversation) {
                         changed!();
                     }
@@ -4023,7 +4025,7 @@ impl PhotonApp {
                         .any(|c| c.knows_device(&sender_pubkey.key))
                     {
                         self.attach_confirmed.insert(content_hash);
-                        self.attach_send_total.remove(&content_hash);
+                        self.core.attach_send_total.remove(&content_hash);
                         self.msg_wrap = None;
                         changed!();
                     }
@@ -4047,7 +4049,7 @@ impl PhotonApp {
                 StatusUpdate::ForeignResponder { responder, pinged } => {
                     // The address we hold for `pinged` is another device's: a file ask aimed there will be answered by the wrong device or not at all, so it ends now and the tick asks the next (2026-11-01: an ask for Emma's offline phone sat four hours while her other devices answered its pings).
                     wrong_responders_after.push((pinged.key, responder.key));
-                    if !self.core.contacts.iter().any(|c| c.knows_device(&responder.key)) && self.stale_fold_refreshed.insert(responder.key) {
+                    if !self.core.contacts.iter().any(|c| c.knows_device(&responder.key)) && self.core.stale_fold_refreshed.insert(responder.key) {
                         if let Some(c) = self.core.contacts.iter().find(|c| c.knows_device(&pinged.key)) {
                             crate::logf!(
                                 "FLEET: device {} answered for {}'s device {} but no fold knows it — refreshing {}'s fleet",
@@ -4061,7 +4063,7 @@ impl PhotonApp {
                     } else if let Some(c) = self.core.contacts.iter().find(|c| !c.is_sibling && c.knows_device(&pinged.key) && c.knows_device(&responder.key)) {
                         // A KNOWN device of the same friend keeps answering for the one we pinged: the pinged key may be one their fleet has released, which only a fresh fold drops (Brittany 2026-11-12: 865 pongs for c9b5f417 answered by 9ffdecc9, never re-read because both were known).
                         // The edge is the first such answer for this pinged device since a fold last changed; the fold drain clears it.
-                        if self.cross_answer_refreshed.insert(pinged.key) {
+                        if self.core.cross_answer_refreshed.insert(pinged.key) {
                             crate::logf!(
                                 "FLEET: {}'s device {} answered for their device {} — refreshing {}'s fleet in case that key was released",
                                 c.display_name(),
@@ -4106,7 +4108,7 @@ impl PhotonApp {
                     const ASKS_SEEN_CAP: usize = 512;
                     let copy = self.attach_asks_seen.contains(&frame_hash);
                     let served_key = (sender_pubkey.key, content_hash);
-                    let racing = !copy && want.is_none() && self.attach_serving.lock().is_ok_and(|s| s.contains(&served_key));
+                    let racing = !copy && want.is_none() && self.core.attach_serving.lock().is_ok_and(|s| s.contains(&served_key));
                     if known && !copy {
                         self.attach_asks_seen.push_back(frame_hash);
                         if self.attach_asks_seen.len() > ASKS_SEEN_CAP {
@@ -4130,12 +4132,12 @@ impl PhotonApp {
                         let dispatch = checker.history_dispatch();
                         // A whole-blob serve holds its place in `attach_serving` until its job ends, however it returns.
                         let serving = want.is_none().then(|| {
-                            if let Ok(mut s) = self.attach_serving.lock() {
+                            if let Ok(mut s) = self.core.attach_serving.lock() {
                                 s.insert(served_key);
                             }
-                            super::AttachServing { set: self.attach_serving.clone(), key: served_key }
+                            super::AttachServing { set: self.core.attach_serving.clone(), key: served_key }
                         });
-                        queue_job(&self.attach_job_tx, move || {
+                        queue_job(&self.core.attach_job_tx, move || {
                             // Held to the end of the job: its Drop frees this serve's slot.
                             let _serving = serving;
                             // CHUNKED (Phase 1): a manifest here means the blob is served as manifest + chunks — all of them, or only the requester's WANT bitmap (a resume, which already holds the manifest).
@@ -4269,7 +4271,7 @@ impl PhotonApp {
                     // An ALIAS sibling's frame (a ferros Photon's, or the fleet's to one) opens under the pair key our sibling ceremony made with it (alias_seal_key, 2026-11-18), whatever epoch it names; it never asks for spine state, which an alias sibling neither holds nor serves.
                     let alias_key = self.alias_seal_key(&sender_pubkey.key, b"chain_sync");
                     // The B3 re-seal: a fleet sibling's blob opens under the chain_sync key of the epoch it names — current, or prev across a checkpoint crossing. A frame ahead of our spine means we lag; ask the sender to serve its state and drop (the chain re-pushes on its next advance).
-                    let epoch = match (self.core.fleet_epoch, self.fleet_epoch_prev) {
+                    let epoch = match (self.core.fleet_epoch, self.core.fleet_epoch_prev) {
                         (Some((k, e)), _) if k == epoch_k => Some(e),
                         (_, Some((k, e))) if k == epoch_k => Some(e),
                         _ => None,
@@ -4297,7 +4299,7 @@ impl PhotonApp {
                     // OFF-THREAD: the kete open + VSF decode ran inline — 17KB+ per lane, and a fresh sibling join repushes EVERY friendship at once (an adopt storm on the render thread). The worker opens and decodes; the adopt (cheap position compares) runs in drain_chain_syncs.
                     let tx = self.chain_sync_opened_tx.clone();
                     let wake = self.event_proxy.clone();
-                    queue_job(&self.seal_job_tx, move || {
+                    queue_job(&self.core.seal_job_tx, move || {
                         let Some(plain) = super::sync::open_chain_sync(&sealed, &keys) else {
                             crate::log("CHAIN-SYNC: blob failed to open under the pair key or the epoch chain_sync key — dropped (stale epoch?)");
                             return;
@@ -4393,7 +4395,7 @@ impl PhotonApp {
                         fanout_epoch,
                         k,
                     );
-                    self.fleet_epoch_prev = Some((our_k, our_epoch));
+                    self.core.fleet_epoch_prev = Some((our_k, our_epoch));
                     self.core.fleet_epoch = Some((k, epoch));
                     self.fleet_epoch_store();
                     // Pong tails ride the epoch key — flip on the same edge as the spine.
@@ -4423,11 +4425,11 @@ impl PhotonApp {
                     });
                     let Some(ci) = matched else {
                         // A stranger's knock is unresolvable by construction — silence on the wire, but the TOKEN is kept: if we add them later, that add completes the mutuality the other way round (see stranger_knocks).
-                        if !self.stranger_knocks.contains(&conversation_token) {
-                            if self.stranger_knocks.len() >= 32 {
-                                self.stranger_knocks.remove(0);
+                        if !self.core.stranger_knocks.contains(&conversation_token) {
+                            if self.core.stranger_knocks.len() >= 32 {
+                                self.core.stranger_knocks.remove(0);
                             }
-                            self.stranger_knocks.push(conversation_token);
+                            self.core.stranger_knocks.push(conversation_token);
                         }
                         continue;
                     };
@@ -4699,7 +4701,7 @@ impl PhotonApp {
                     let state = crate::network::fgtw::fleet::ckpt_state_bytes(
                         our_k,
                         &our_epoch,
-                        self.fleet_epoch_prev,
+                        self.core.fleet_epoch_prev,
                     );
                     let custody_sealed = {
                         // The same custody sealing the slot uses — one key derivation, one ciphertext shape, whichever bearer serves it.
@@ -4775,7 +4777,7 @@ impl PhotonApp {
                     if sk <= our_k {
                         continue;
                     }
-                    self.fleet_epoch_prev = prev;
+                    self.core.fleet_epoch_prev = prev;
                     self.core.fleet_epoch = Some((sk, epoch));
                     self.fleet_epoch_store();
                     // Pong tails ride the epoch key — flip on the same edge as the spine.
@@ -4845,7 +4847,7 @@ impl PhotonApp {
                     sender_addr,
                 } => {
                     // A page that came straight to us proves the direct path answers: this device's asks stop wanting the relay copy.
-                    if sender_addr != crate::network::status::RELAY_ADDR && self.hist_relay_wanted.remove(&sender_pubkey.key) {
+                    if sender_addr != crate::network::status::RELAY_ADDR && self.core.hist_relay_wanted.remove(&sender_pubkey.key) {
                         crate::logf!("HISTORY: a page from {} arrived direct — its answers ride the direct path only again", crate::fp(&sender_pubkey.key));
                     }
                     let from_sibling = self.core.contacts.iter().any(|c| {
@@ -4857,7 +4859,7 @@ impl PhotonApp {
                         (Some(k), self.contact_idx_for_conversation_token(&conversation_token))
                     } else if from_sibling {
                         // Fleet-route pages seal under the EPOCH hist_page key (the B-arc re-seal): `ek` names the sealing epoch; we open at our k or k−1 across a checkpoint crossing. Behind the sender → request spine state (the chain_sync catch-up move) and drop; the request re-fires and self-heals. `ek` absent from a sibling = a pre-epoch build — flag-day drop, loudly.
-                        let key = match (epoch_k, self.core.fleet_epoch, self.fleet_epoch_prev) {
+                        let key = match (epoch_k, self.core.fleet_epoch, self.core.fleet_epoch_prev) {
                             (Some(ek), Some((k, e)), _) if ek == k => Some(
                                 crate::crypto::clutch::fleet_epoch_seal_key(&e, b"hist_page"),
                             ),
@@ -4927,7 +4929,7 @@ impl PhotonApp {
                             }
                         }
                     }
-                    let molecule_page = group.is_some_and(|gid| from_sibling || super::molecules::group_member_of(&self.core.contacts, &self.molecule_peers, &self.core.molecule_rosters, &gid, &sender_pubkey.key).is_some());
+                    let molecule_page = group.is_some_and(|gid| from_sibling || super::molecules::group_member_of(&self.core.contacts, &self.core.molecule_peers, &self.core.molecule_rosters, &gid, &sender_pubkey.key).is_some());
                     let routable = contact_idx.is_some() || molecule_page;
                     if key.is_none() || !routable {
                         // Torch the drop: a page dying here is indistinguishable from "sync doesn't work" in the field ("fleet sync with self is not working", 2026-07-26 — every drop in this arm was silent).
@@ -4952,7 +4954,7 @@ impl PhotonApp {
                         let sealer_fp_str = sealer_key_fp
                             .map(|f| format!("{:08x}", f as u32))
                             .unwrap_or_else(|| "-".into());
-                        queue_job(&self.seal_job_tx, move || {
+                        queue_job(&self.core.seal_job_tx, move || {
                             match crate::network::history_pages::open_history_page(&sealed, &key) {
                                 Ok(page) => {
                                     crate::log_err!(tx.send(HistPageOpened {
@@ -5117,7 +5119,7 @@ impl PhotonApp {
                                     .map(|(_, b, _)| b.clone());
                                 let flip_key = (self.core.contacts[idx].handle_proof, sender_pubkey.key);
                                 if current.as_ref() == Some(&blob) {
-                                    self.blind_flip.remove(&flip_key);
+                                    self.core.blind_flip.remove(&flip_key);
                                     if let (Some(kp), Some(checker)) =
                                         (self.core.device_keypair.as_ref(), self.core.status_checker.as_ref())
                                     {
@@ -5152,6 +5154,7 @@ impl PhotonApp {
                                     let cur_hash = *blake3::hash(cur).as_bytes();
                                     let incoming_hash = *blake3::hash(&blob).as_bytes();
                                     let (prev_hash, flips) = self
+                                        .core
                                         .blind_flip
                                         .get(&flip_key)
                                         .copied()
@@ -5161,7 +5164,7 @@ impl PhotonApp {
                                     } else {
                                         0
                                     };
-                                    self.blind_flip.insert(flip_key, (cur_hash, flips));
+                                    self.core.blind_flip.insert(flip_key, (cur_hash, flips));
                                     if flips >= 3 && flips % 8 != 0 {
                                         if flips == 3 {
                                             crate::logf!("BLIND: deposit WAR from {} device {} — alternating values (two installs on one device key?); decimating commits 8:1 until it stabilizes", crate::fp(&flip_key.0), crate::fp(&sender_pubkey.key));
@@ -5196,7 +5199,7 @@ impl PhotonApp {
                                     .unwrap_or((sender_addr, None));
                                 let relay_to = self.core.contacts[idx].relay_device_list(); // BLIND frames always ride the relay — a validated path can be one-directional, and a lost answer stalls S-recovery silently (see drive_blind_ops)
                                 let dispatch = checker.history_dispatch();
-                                queue_job(&self.seal_job_tx, move || {
+                                queue_job(&self.core.seal_job_tx, move || {
                                     if let Err(e) = crate::storage::contacts::save_contact_state(
                                         &snapshot, &storage,
                                     ) {
@@ -5289,7 +5292,7 @@ impl PhotonApp {
                             // OFF-THREAD, snapshot pattern: this inline save was the `BlindFrameReceived 890ms (UI thread)` arm in the 2026-08-21 hang capture — a full vault write on the render thread for a flag only WE read (no ack depends on it, unlike the deposit path above; a crash before the write just re-runs the confirm, idempotent).
                             if let Some(storage) = self.core.storage.as_ref().cloned() {
                                 let snapshot = self.core.contacts[idx].clone();
-                                queue_job(&self.seal_job_tx, move || {
+                                queue_job(&self.core.seal_job_tx, move || {
                                     if let Err(e) = crate::storage::contacts::save_contact_state(
                                         &snapshot, &storage,
                                     ) {
@@ -5426,7 +5429,7 @@ impl PhotonApp {
                                                     self.core.storage.as_ref().cloned()
                                                 {
                                                     let snapshot = self.core.contacts[idx].clone();
-                                                    queue_job(&self.seal_job_tx, move || {
+                                                    queue_job(&self.core.seal_job_tx, move || {
                                                         crate::log_err!(crate::storage::contacts::save_contact_state(
                                                             &snapshot, &storage,
                                                         ), "save contact state");
@@ -5478,23 +5481,24 @@ impl PhotonApp {
                     //
                     // STICKY across interfaces: a multi-homed device loops a beacon back on EVERY interface each round, so a naive `our_lan_ip != Some(ip)` flipped the published address between them every beacon — and each flip re-signed, re-published, and re-persisted the record on a loop (a measured 0.5–4.4s phonebook-persist freeze, repeating). Track the observed set with last-seen times, keep the current address while it's still observed, and only re-pick when it ages out. The record's single LAN slot then holds one stable address instead of thrashing.
                     let now = std::time::Instant::now();
-                    self.our_lan_ips.insert(ip, now);
+                    self.core.our_lan_ips.insert(ip, now);
                     // Age out an interface that stopped beaconing (unplugged / roamed off). Generous TTL — a couple of missed beacon rounds must not drop a live interface.
                     const OWN_LAN_TTL: std::time::Duration = std::time::Duration::from_secs(120);
-                    self.our_lan_ips
+                    self.core.our_lan_ips
                         .retain(|_, seen| now.duration_since(*seen) < OWN_LAN_TTL);
                     let keep_current = self
+                        .core
                         .our_lan_ip
-                        .is_some_and(|cur| self.our_lan_ips.contains_key(&cur));
+                        .is_some_and(|cur| self.core.our_lan_ips.contains_key(&cur));
                     // Deterministic tie-break (lowest address) only when we must actually choose — so two devices, or the same device twice, never disagree on which of several live addresses to publish.
                     let chosen = if keep_current {
-                        self.our_lan_ip
+                        self.core.our_lan_ip
                     } else {
-                        self.our_lan_ips.keys().copied().min()
+                        self.core.our_lan_ips.keys().copied().min()
                     };
-                    if self.our_lan_ip != chosen {
-                        let moved = self.our_lan_ip.is_some();
-                        self.our_lan_ip = chosen;
+                    if self.core.our_lan_ip != chosen {
+                        let moved = self.core.our_lan_ip.is_some();
+                        self.core.our_lan_ip = chosen;
                         if let Some(chosen_ip) = chosen {
                             crate::logf!(
                                 "TRAVERSE: our LAN address = {} (from our own looped-back beacon)",
@@ -5508,10 +5512,10 @@ impl PhotonApp {
                             self.core.our_reflexive_other = None;
                             crate::network::traverse::request_reflexive_reset();
                             // A new network: the fleet-history sweep runs again on it (its one edge besides session start).
-                            self.last_fleet_sweep = None;
+                            self.core.last_fleet_sweep = None;
                             // And the LAN beacon goes again, answering anew whoever is here.
-                            self.last_lan_beacon = None;
-                            self.lan_answered.clear();
+                            self.core.last_lan_beacon = None;
+                            self.core.lan_answered.clear();
                         }
                         // A move — or the FIRST learn after a network change wiped everything (18:51: the flip cleared our_lan_ip, so the new interface's address read as a first learn, not a move, and the reseed edge never fired) — re-asks FGTW while we hold nothing public.
                         if moved || self.core.our_reflexive.is_none() {
@@ -5757,11 +5761,11 @@ impl PhotonApp {
                 let bw = self.bridge_wire_for_row(ci, ts);
                 if self.chain_transmit(ci, &content, ts, reference, bw.as_ref()) {
                     served += 1;
-                    self.lane_reserved_rows.insert((fid, ts));
+                    self.core.lane_reserved_rows.insert((fid, ts));
                 }
             }
             // Charge the cap for what actually LEFT — attempts the serial-send gate swallowed cost nothing, so the deficit keeps draining across pongs instead of parking two rows in. A ZERO-served burst still charges 1: chain_transmit refusing every row (no chain / no address / stale-era token lane) repeated forever otherwise — the tip-0 're-serving 8' spam every ~45s, 2026-09-01 — and a lane that cannot transmit at all is exactly what the park exists for.
-            if let Some(e) = self.lane_reserve_bursts.get_mut(&cap_key) {
+            if let Some(e) = self.core.lane_reserve_bursts.get_mut(&cap_key) {
                 // WHY/PROOF: a u8 burst charge that a long deficit can push past 255 — saturating keeps the cap engaged instead of wrapping it open.
                 e.3 = e.3.saturating_add((served as u8).max(1));
             }
@@ -5804,7 +5808,7 @@ impl PhotonApp {
                 .iter()
                 .any(|c| c.is_sibling && !c.locked_out);
             if have_live_sibling {
-                if self.chain_pull_sent.insert(token) {
+                if self.core.chain_pull_sent.insert(token) {
                     crate::logf!(
                         "CLUTCH: {} claims Complete but holds NO chains — asking the fleet (chain_pull) before any re-key",
                         crate::fp(&self.core.contacts[ci].handle_proof)
@@ -5861,10 +5865,10 @@ impl PhotonApp {
             if let Some(fid) = have_fid {
                 let fb = *fid.as_bytes();
                 if held_era.is_some() {
-                    self.era_serves.insert(fb);
+                    self.core.era_serves.insert(fb);
                 }
-                self.chain_pushed_osc.remove(&fb);
-                self.lane_pushed_pos.retain(|k, _| k[..32] != fb);
+                self.core.chain_pushed_osc.remove(&fb);
+                self.core.lane_pushed_pos.retain(|k, _| k[..32] != fb);
                 crate::logf!(
                     "CHAIN-PULL: sibling {} lacks chains for a friendship we hold — watermarks cleared, full re-push next tick",
                     crate::fp(&sender_key)
@@ -5918,15 +5922,15 @@ impl PhotonApp {
         }
         for (token, sender_key) in chain_pull_misses_after {
             // A miss answering an era_pull means "no sibling holds a newer era" — a repair-decision input, never the wipe-debris re-key below.
-            if self.era_pull_sent.contains_key(&token) {
+            if self.core.era_pull_sent.contains_key(&token) {
                 self.era_pull_miss_from(token, sender_key);
                 continue;
             }
             // Only meaningful if WE asked (the miss broadcast reaches every sibling; non-askers drop here).
-            if !self.chain_pull_sent.contains(&token) {
+            if !self.core.chain_pull_sent.contains(&token) {
                 continue;
             }
-            let misses = self.chain_pull_misses.entry(token).or_default();
+            let misses = self.core.chain_pull_misses.entry(token).or_default();
             if !misses.contains(&sender_key) {
                 misses.push(sender_key);
             }
@@ -5960,14 +5964,14 @@ impl PhotonApp {
                 || chains_present
                 || self.core.contacts[ci].clutch_keygen_in_progress
             {
-                self.chain_pull_misses.remove(&token);
+                self.core.chain_pull_misses.remove(&token);
                 continue;
             }
             crate::logf!(
                 "CLUTCH: {} — every live sibling answered chain_pull_miss; the fleet holds no chains (wipe debris confirmed) — re-keying",
                 crate::fp(&self.core.contacts[ci].handle_proof)
             );
-            self.chain_pull_misses.remove(&token);
+            self.core.chain_pull_misses.remove(&token);
             self.rekey_without_chains(ci);
         }
 
@@ -6005,9 +6009,9 @@ impl PhotonApp {
                 crate::logf!("FLEET: a signed frame from device {}, which the phonebook names for {} contact(s) whose fold does not — re-reading their fleet", crate::fp(&stranger), owners.len());
                 self.spawn_contact_fleet_refresh(owners);
             }
-            if !self.fleet_asked.is_empty() {
-                crate::logf!("FLEET: a signed frame from unknown device {} — asking the seed for the {} contact(s) whose chain the mesh never sent", crate::fp(&stranger), self.fleet_asked.len());
-                let standing = self.fleet_asked.clone();
+            if !self.core.fleet_asked.is_empty() {
+                crate::logf!("FLEET: a signed frame from unknown device {} — asking the seed for the {} contact(s) whose chain the mesh never sent", crate::fp(&stranger), self.core.fleet_asked.len());
+                let standing = self.core.fleet_asked.clone();
                 self.spawn_contact_fleet_refresh(standing);
             }
         }
@@ -6061,7 +6065,7 @@ impl PhotonApp {
         for (bytes, from, sender) in bind_reqs_after {
             let before = self.add_view.clone();
             // Nearby only when its device beaconed on this network: a request handed over the internet (or the relay) is held as fgtw.org's copy would be, picked by Bluetooth, NFC or its words, never by a touch.
-            let near = from != crate::network::status::RELAY_ADDR && self.lan_heard.iter().any(|(k, _)| *k == sender);
+            let near = from != crate::network::status::RELAY_ADDR && self.core.lan_heard.iter().any(|(k, _)| *k == sender);
             crate::logf!("ADD-DEVICE: a binding request from {} ({})", crate::fp(&sender), if near { "on this network" } else { "from another network" });
             self.add_step(fgtw::flow::Event::Frame { bytes: &bytes, from: near.then_some(from) });
             if self.add_view != before {
@@ -6106,7 +6110,7 @@ impl PhotonApp {
         }
         // Releases peer to peer (network/peer_release.rs): a device that went offline is a fresh link when it is back, a manifest handed to us is verified off this thread, and a pong claiming less than we hold is answered with ours.
         for dev in &wave_devices_offline {
-            self.peer_release.forget(dev);
+            self.core.peer_release.forget(dev);
         }
         for (manifest, sender) in releases_told_after {
             self.release_told(manifest, sender);
@@ -6220,13 +6224,13 @@ impl PhotonApp {
         }
 
         // A contact answered, but our ask for its chain over the mesh never was (2026-10-29: Josh asked Nick's desktop directly through a NAT that never let it in, so his app knew one of Nick's devices and ignored the rest): the seed folds it now. Dropped from the standing set once sent, so a failed seed fetch waits for the next refresh edge rather than repeating on every pong.
-        let seed_due: Vec<[u8; 32]> = fold_unanswered.into_iter().filter(|hp| self.fleet_asked.contains(hp)).collect();
+        let seed_due: Vec<[u8; 32]> = fold_unanswered.into_iter().filter(|hp| self.core.fleet_asked.contains(hp)).collect();
         if !seed_due.is_empty() {
             for hp in &seed_due {
                 crate::logf!("FLEET: {} answered but never sent its chain over the mesh — asking the seed", crate::fp(hp));
             }
             self.spawn_contact_fleet_refresh(seed_due.clone());
-            self.fleet_asked.retain(|h| !seed_due.contains(h));
+            self.core.fleet_asked.retain(|h| !seed_due.contains(h));
         }
 
         // BRAID MIGRATION — REMOVED (field 2026-09-28): it armed a heavy weave whenever the FRIEND's devices all showed v2, but the friend claims v2 only when OURS all do, so with any older or refused device of ours the weave could never reach v2 and re-armed on every restart; its churn tripped the ceremony breaker and stranded Emma's chains. v2 now arrives with any natural ceremony (both offers claim it once both fleets are ready). A migration trigger comes back only when it can see BOTH fleets are v2.
@@ -6479,7 +6483,7 @@ impl PhotonApp {
                         c.clone()
                     })
                     .collect();
-                queue_job(&self.seal_job_tx, move || {
+                queue_job(&self.core.seal_job_tx, move || {
                     for snapshot in &snapshots {
                         if let Err(e) =
                             crate::storage::contacts::save_contact_state(snapshot, &storage)
@@ -6520,7 +6524,7 @@ impl PhotonApp {
                         avatar_pin: c.avatar_pin,
                     })
                     .collect();
-                queue_job(&self.seal_job_tx, move || {
+                queue_job(&self.core.seal_job_tx, move || {
                     if let Err(e) = crate::storage::contacts::save_contact_list(&index, &storage) {
                         crate::logf!("CONTACT: avatar-pin persist failed: {}", e);
                     }

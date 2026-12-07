@@ -221,7 +221,7 @@ impl PhotonApp {
             msg.author = Some(us);
         }
         // A staged attachment's typed extras land on the row BEFORE the transmit reads it (attach_send_now stages them).
-        if let Some((a, p, f)) = self.attach_stage.take() {
+        if let Some((a, p, f)) = self.core.attach_stage.take() {
             msg.attach = Some(a);
             msg.preview = p;
             msg.file = Some(f);
@@ -245,7 +245,7 @@ impl PhotonApp {
         }
         self.persist_conversation_async(id);
         // The wire half is DEFERRED to the next tick: the bubble above can only reach the screen when this handler returns, so running the transmit inline — crypto, chains persist, dispatch — held the frame hostage for its whole duration.
-        self.core.pending_sends.push(super::PendingSend { conv: id, text: text.to_string(), ts, reference, bridge, control: None, queued: self.tick_serial });
+        self.core.pending_sends.push(super::PendingSend { conv: id, text: text.to_string(), ts, reference, bridge, control: None, queued: self.core.tick_serial });
         true
     }
 
@@ -358,7 +358,7 @@ impl PhotonApp {
         // The verdict must WAKE the loop, not just queue: on an idle app nothing else pumps events, so a posted verdict sat undrained until an unrelated ping or keystroke — the field's "self-notes stick or take forever to go bright" (2026-08-25). The bridge executor learned this edge first; same law here.
         let wake = self.event_proxy.clone();
         let pending = self.durable_pending.clone();
-        let tx = self.persist_tx.get_or_insert_with(|| {
+        let tx = self.core.persist_tx.get_or_insert_with(|| {
             let (tx, rx) = std::sync::mpsc::channel::<PersistItem>();
             std::thread::spawn(move || {
                 while let Ok(first) = rx.recv() {
@@ -423,7 +423,7 @@ impl PhotonApp {
         {
             // The writer thread is dead. Respawn and retry once — the fresh channel's receiver is alive by construction, so the retry cannot loop.
             crate::log("STORAGE: message persist writer was DEAD — respawning and retrying");
-            self.persist_tx = None;
+            self.core.persist_tx = None;
             self.persist_conversation_snapshot(conv, signal_rows);
         } else {
             // Enqueue accounting for the quit drain (increment only on a SENT item — the respawn path above re-enters and counts its own retry).
@@ -510,7 +510,7 @@ impl PhotonApp {
             Vec<ChainsPostDurable>,
         );
         let pending = self.durable_pending.clone();
-        let tx = self.chains_persist_tx.get_or_insert_with(|| {
+        let tx = self.core.chains_persist_tx.get_or_insert_with(|| {
             let (tx, rx) = std::sync::mpsc::channel::<ChainsItem>();
             std::thread::spawn(move || {
                 while let Ok(first) = rx.recv() {
@@ -604,8 +604,8 @@ impl PhotonApp {
 
     /// Commit finished send encrypts: CAS-advance the lane (prepare_send_commit), then ride the durable-transmit writer — the frame leaves only after the chains land on disk (the C2 law). A CAS miss (an era adopt landed mid-encrypt) voids the ciphertext and re-fires the held row at the fresh position. Always clears the per-friendship encrypt gate, success or not.
     pub(super) fn drain_braid_tx(&mut self) {
-        while let Ok(done) = self.braid_tx_rx.try_recv() {
-            self.send_encrypt_busy.remove(done.friendship_id.as_bytes());
+        while let Ok(done) = self.core.braid_tx_rx.try_recv() {
+            self.core.send_encrypt_busy.remove(done.friendship_id.as_bytes());
             let contact_idx = self
                 .core
                 .contacts
@@ -739,7 +739,7 @@ impl PhotonApp {
             return false;
         }
         // FRAME FENCE: only take entries queued on an EARLIER tick. The drain runs in the same tick pass that renders, so an entry queued by this pass's input handler would still hold the frame hostage thru the whole wire half -- exactly the void this deferral exists to kill (field-observed surviving the first version of it).
-        let serial = self.tick_serial;
+        let serial = self.core.tick_serial;
         // WHY/PROOF: a PARKED send is queued at u64::MAX, our own sentinel — a plain `+ 1` wraps it to 0, which is below every serial, and the parked send would fire.
         let (sends, keep): (Vec<super::PendingSend>, Vec<super::PendingSend>) = std::mem::take(&mut self.core.pending_sends).into_iter().partition(|p| p.queued.saturating_add(1) < serial);
         self.core.pending_sends = keep;
@@ -844,7 +844,7 @@ impl PhotonApp {
                 continue;
             }
             let bridge = sibling.and_then(|ci| self.bridge_wire_for_row(ci, ts));
-            self.core.pending_sends.push(super::PendingSend { conv: id, text, ts, reference, bridge, control, queued: self.tick_serial });
+            self.core.pending_sends.push(super::PendingSend { conv: id, text, ts, reference, bridge, control, queued: self.core.tick_serial });
             n += 1;
         }
         if n > 0 {
@@ -896,7 +896,7 @@ impl PhotonApp {
         if let Some(c) = self.core.contacts.iter().find(|c| c.handle_hash == *party && !c.locked_out) {
             return Self::route_to_contact(c);
         }
-        let peer = self.molecule_peers.iter().find(|p| p.party == *party)?;
+        let peer = self.core.molecule_peers.iter().find(|p| p.party == *party)?;
         let first = *peer.devices.first()?;
         let addrs = self.device_addresses(&first);
         Some(Route { peer_addr: addrs.first().copied().unwrap_or(crate::network::status::RELAY_ADDR), alt_addr: addrs.get(1).copied(), recipient_pubkey: first, relay_to: peer.devices.clone(), party: Some(*party) })
@@ -941,7 +941,7 @@ impl PhotonApp {
             let wrap_row = matches!(control, Some(crate::types::RowControl::Molecule(crate::types::molecule::MoleculeSignal::Wrap)));
             let pending = !wrap_row && self.core.friendship_chains.iter().any(|(fid2, c)| *fid2 == fid && c.pending_era().is_some());
             let all = routes.len();
-            let routes: Vec<Route> = routes.into_iter().filter(|r| !pending || !r.party.is_some_and(|p| self.molecule_era_joiners.contains(&(gid, p)))).collect();
+            let routes: Vec<Route> = routes.into_iter().filter(|r| !pending || !r.party.is_some_and(|p| self.core.molecule_era_joiners.contains(&(gid, p)))).collect();
             if all > 0 && routes.is_empty() {
                 crate::logf!("MOLECULE: {} — every member we would reach waits for the pending era; the row goes at the cutover", hex::encode(&gid.0[..4]));
                 return false;
@@ -1202,7 +1202,7 @@ impl PhotonApp {
 
         // Build the MESSAGE PACKAGE the receiver parses: a complete framed VSF document (AGENT.md "COMPLETE VSF FILES ONLY") — body, incorporated hp, woven strand times, the typed reference, and a random pad, every one a named schema field. Describing something new about a message is adding a field, never an encoding trick.
         // ENCRYPT-IN-FLIGHT GATE: one braid encrypt per friendship at a time — a second dispatch would mint a second frame at the SAME lane position, and the commit CAS would void it. Returning false keeps the row held-undelivered (the bubble stays); the commit edge re-fires it thru resend_held_messages.
-        if self.send_encrypt_busy.contains(friendship_id.as_bytes()) {
+        if self.core.send_encrypt_busy.contains(friendship_id.as_bytes()) {
             crate::log("CHAT: braid encrypt already in flight for this friendship — row held for the commit edge");
             return false;
         }
@@ -1264,12 +1264,12 @@ impl PhotonApp {
             let token = chains.conversation_token;
             (chains.clone(), payload, salt_text, token)
         };
-        self.send_encrypt_busy.insert(*friendship_id.as_bytes());
+        self.core.send_encrypt_busy.insert(*friendship_id.as_bytes());
         let tx = self.braid_tx_tx.clone();
         let wake = self.event_proxy.clone();
         let text_len = text.len();
         let control_owned = control.cloned();
-        queue_job(&self.braid_job_tx, move || {
+        queue_job(&self.core.braid_job_tx, move || {
             let era = snapshot.era_tag();
             let result = snapshot.prepare_send_encrypt(&payload, eagle_time).map(
                 |(ciphertext, prev_msg_hp, msg_hp, plaintext_hash, lane, expected_key)| {

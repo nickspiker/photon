@@ -137,7 +137,7 @@ impl PhotonApp {
         match crate::storage::blob_present_known(&hash) {
             Some(true) => {}
             Some(false) => {
-                if self.attach_auto_fetched.insert(hash) {
+                if self.core.attach_auto_fetched.insert(hash) {
                     self.attach_fetch_conversation(conv, &hash);
                 }
                 return;
@@ -149,7 +149,7 @@ impl PhotonApp {
         v.decode_frac.store(0, std::sync::atomic::Ordering::Relaxed);
         let frac = v.decode_frac.clone();
         let tx = self.img_view_tx.clone();
-        queue_job(&self.seal_job_tx, move || {
+        queue_job(&self.core.seal_job_tx, move || {
             let report = |p: f32| frac.store(p.to_bits(), std::sync::atomic::Ordering::Relaxed);
             // The poison mark (storage::decode_mark): a row whose decode ended the process last time is refused here, not decoded again into the same death.
             if crate::storage::decode_poisoned(&hash) {
@@ -311,7 +311,7 @@ impl PhotonApp {
     /// PRESENCE PROBES OFF THE UI THREAD (field 2026-09-18, the ANR): every hash the render asked about with no cached answer goes to the seal worker in one job; when it reports back the wrap re-measures (a band may have appeared) and the screen repaints. The render never waits on the vault for a presence answer again.
     pub(super) fn drain_presence_probes(&mut self) {
         let mut landed = false;
-        while self.presence_rx.try_recv().is_ok() {
+        while self.core.presence_rx.try_recv().is_ok() {
             landed = true;
         }
         if landed {
@@ -328,7 +328,7 @@ impl PhotonApp {
         }
         let tx = self.presence_tx.clone();
         let wake = self.event_proxy.clone();
-        queue_job(&self.seal_job_tx, move || {
+        queue_job(&self.core.seal_job_tx, move || {
             for h in &wanted {
                 crate::storage::blob_present_probe_now(h);
             }
@@ -361,13 +361,13 @@ impl PhotonApp {
                 Some(true) => {
                     self.head_pending.insert(hh);
                     let tx = self.head_tx.clone().unwrap();
-                    queue_job(&self.seal_job_tx, move || {
+                    queue_job(&self.core.seal_job_tx, move || {
                         let head = crate::storage::blob_load(&seed, &hh).and_then(|b| crate::types::AttachHead::parse(&b));
                         crate::log_err!(tx.send((hh, head)), "hand an attachment head to the UI");
                     });
                 }
                 Some(false) => {
-                    if self.attach_auto_fetched.insert(hh) {
+                    if self.core.attach_auto_fetched.insert(hh) {
                         if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == peer) {
                             crate::logf!("attach: head {}… not on this device — fetching it", hex::encode(&hh[..4]));
                             self.attach_fetch(ci, &hh);
@@ -393,7 +393,7 @@ impl PhotonApp {
                         for m in conv.messages.iter_mut().filter(|m| m.file.as_ref().and_then(|f| f.head) == Some(hh)) {
                             m.hydrate(hh, &h);
                             // Our own sniff of bytes that already landed outranks the head's claim (a program dressed as a picture reads as a program).
-                            if let (Some(local), Some(a)) = (m.file.as_ref().and_then(|f| self.attach_sniffed.get(&f.addr())).copied(), m.attach.as_mut()) {
+                            if let (Some(local), Some(a)) = (m.file.as_ref().and_then(|f| self.core.attach_sniffed.get(&f.addr())).copied(), m.attach.as_mut()) {
                                 a.kind = crate::types::AttachKind::reconcile(local, a.kind);
                             }
                         }
@@ -432,7 +432,7 @@ impl PhotonApp {
             if held {
                 self.img_pending.insert(hash);
                 let tx = self.img_decoded_tx.clone();
-                queue_job(&self.seal_job_tx, move || {
+                queue_job(&self.core.seal_job_tx, move || {
                     let out = crate::storage::blob_load(&seed, &hash).and_then(|b| {
                         if from_original {
                             crate::ui::attach_preview::preview_from_original(&b, crate::types::sniff(&b, ""))
@@ -447,7 +447,7 @@ impl PhotonApp {
             } else if from_original {
                 // The original itself is missing: the fleet replication sweep fetches it; the picture follows once it lands.
                 continue;
-            } else if self.attach_auto_fetched.insert(hash) {
+            } else if self.core.attach_auto_fetched.insert(hash) {
                 if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == peer) {
                     self.attach_fetch(ci, &hash);
                 }
