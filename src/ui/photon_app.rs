@@ -83,6 +83,7 @@ mod manage;
 #[cfg(all(unix, not(target_os = "android")))]
 pub mod lifeline;
 pub mod headless_api;
+mod app_core;
 mod messaging;
 mod music_play;
 mod peers;
@@ -1771,6 +1772,8 @@ pub fn scheme_words(mask: fgtw::fleet::scheme::Mask) -> String {
 }
 
 pub struct PhotonApp {
+    /// The core: state and protocol, no pixels (app_core.rs). Fields move over a group at a time and are read as `self.core.field`.
+    core: app_core::Core,
     chrome: Option<DefaultChrome<Px>>,
     hit_counter: HitId,
     event_proxy: Option<Arc<dyn WakeSender<PhotonEvent>>>,
@@ -1833,8 +1836,6 @@ pub struct PhotonApp {
     stalled_refetch_streak: u32,
     /// The last stalled-address pulse asked the peers for their phonebooks; the next one, if no gossiped record has cleared this, asks fgtw.org instead (peers first, the seed only when they do not answer).
     stalled_gossip_asked: bool,
-    /// Shared peer store (self-signed routing records), cloned from HandleQuery's. Populated by fgtw fetches AND by phonebook-gossip responses (see status.rs); the app harvests learned addresses from it for stalled contacts whose own fgtw fetch keeps failing. `None` until init.
-    peer_store: Option<std::sync::Arc<std::sync::Mutex<crate::network::fgtw::PeerStore>>>,
     /// HandleQuery client — owns the UDP socket, device keypair, and FGTW peer store. Submission calls `handle_query.query(handle)`; `tick()` polls `try_recv()` for results. `None` until init.
     handle_query: Option<HandleQuery>,
     /// Per-contact presence + CLUTCH ceremony driver. Shares HandleQuery's UDP socket; pings contacts, receives pongs (→ `is_online`), and runs the slot-based CLUTCH offer/KEM/complete exchange. `None` until init. Ported from the retired `app.rs` — the fluor migration left this whole subsystem behind, so contacts showed offline and CLUTCH never started.
@@ -2502,10 +2503,6 @@ pub struct PhotonApp {
             [u8; 32],
         )>,
     >,
-    /// The phonebook has unpersisted changes. Set by `request_peer_persist`, cleared by the tick's debounce gate (`PEER_PERSIST_DEBOUNCE`) which fires the off-thread write. Coalesces a burst of gossip merges / address re-publishes into at most one write per interval — the store is a cache, so a delayed write loses nothing a re-exchange won't restore.
-    peer_persist_dirty: bool,
-    /// When the phonebook was last flushed to the worker — the debounce clock for `peer_persist_dirty`.
-    last_peer_persist: Option<std::time::Instant>,
     /// Recently observed OWN LAN addresses (from our looped-back discovery beacons) with last-seen times. A multi-homed device loops a beacon back on EVERY interface each round, so `our_lan_ip` used to flip between them every round — and each flip cleared `self_record_published_for`, re-signing + re-publishing + persisting the record on a loop. This set makes the published choice sticky: keep the current address while it's still observed, only switch when it ages out. See `OurLanAddrObserved`.
     our_lan_ips: crate::linear_map::LinearMap<std::net::Ipv4Addr, std::time::Instant>,
     /// Last zoom value actually persisted. A touch device saves on the pinch-release edge (FluorApp::on_zoom_end, from Android's onScaleEnd or ferros's first finger up); desktop saves on modifier release. This tracker suppresses redundant re-saves of the restored value.
@@ -3224,22 +3221,12 @@ pub struct PhotonApp {
     /// The live readings as last seen by tick() (the clock, the since-opened counter, a selected message's age), concatenated — tick repaints only when this string changes, so a digit edge lands exactly one frame and an unrelated tick (a cursor blink) lands none.
     live_last: String,
 
-    /// This node's own reflexive (public) address, learned via peer-echoed reflection (see [`crate::network::traverse::reflexive`]). `None` until the first signed pong / `ReflectResponse` echo. Fed forward to candidate gathering and the FGTW announce so our published address is the one seen on the live UDP data socket — not fgtw.org's TLS-flow `cf-connecting-ip`, which is only right for cone NATs.
-    our_reflexive: Option<std::net::SocketAddr>,
-    /// The last PUBLIC reflexive of the other family than `our_reflexive` (docs/addresses.md stage 2): a dual-stack device is reachable at a v4 mapping and a v6 address at once, and the one slot kept whichever echo came last. Published in the address set beside it; cleared with it on a network change.
-    our_reflexive_other: Option<std::net::SocketAddr>,
     /// Stop flag of the live port-mapping worker (see `start_portmap`); a LAN move retires it and starts one for the new gateway.
     portmap_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// This node's own LAN address, learned from our OWN looped-back discovery beacon (its source is kernel truth for the interface the beacon left on). The LAN counterpart of `our_reflexive`, and the record's LAN slot prefers it over `get_local_ip` — the routing trick asks which interface reaches the INTERNET, which on a phone routing internet over cellular names the CLAT/CGNAT interface while the Wi-Fi holds the real LAN address (the published record then carried no LAN entry and the peer parked on relay, 2026-08-11).
     our_lan_ip: Option<std::net::Ipv4Addr>,
-    /// The address we last published a signed self-record for. Differs from `our_reflexive` exactly when the record peers hold for us is stale — on first learn, on a network change, or when the first echo beat attestation and there was no `handle_proof` to sign against yet.
-    self_record_published_for: Option<std::net::SocketAddr>,
-    /// Whether the persisted phonebook has been merged into the live store this session. One-shot: also stops an unreadable vault entry being retried every tick.
-    peer_store_loaded: bool,
     /// The last OWN fold the primary registry was converged onto — the fold-change edge detector (same fold again = no converge spawn; the plan would be empty anyway, this just saves the round trip).
     registry_converged_fold: Vec<[u8; 32]>,
-    /// Store size at the last vault persist — gossip merges land on the checker thread, so the tick that OBSERVES growth writes the store down. Before this, only our own address change persisted: a session that merged rows but never moved address lost them at exit.
-    peer_store_persisted_len: usize,
 }
 
 impl PhotonApp {
@@ -3265,6 +3252,7 @@ impl PhotonApp {
         let fleet_key_ram = std::sync::Arc::new(std::sync::Mutex::new(None));
         crate::crypto::pin_in_ram("the fleet key", &*fleet_key_ram);
         Self {
+            core: app_core::Core::new(),
             start_in_background,
             resident_mode,
             bridge_shell: false,
@@ -3288,14 +3276,9 @@ impl PhotonApp {
             chrome: None,
             hit_counter: 0,
             event_proxy: None,
-            our_reflexive: None,
-            our_reflexive_other: None,
             portmap_stop: None,
             our_lan_ip: None,
-            self_record_published_for: None,
-            peer_store_loaded: false,
             registry_converged_fold: Vec::new(),
-            peer_store_persisted_len: 0,
             zoom_saved_ru: 1.0,
             #[cfg(not(any(target_os = "android", target_os = "ferros")))]
             clipboard: None,
@@ -3308,8 +3291,6 @@ impl PhotonApp {
             chains_persist_tx: None,
             conv_state_persist_tx: None,
             peer_persist_tx: None,
-            peer_persist_dirty: false,
-            last_peer_persist: None,
             our_lan_ips: crate::linear_map::LinearMap::new(),
             tick_serial: 0,
             pending_sends: Vec::new(),
@@ -3343,7 +3324,6 @@ impl PhotonApp {
             last_stalled_refetch: None,
             stalled_refetch_streak: 0,
             stalled_gossip_asked: false,
-            peer_store: None,
             handle_query: None,
             status_checker: None,
             contact_pubkeys: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),

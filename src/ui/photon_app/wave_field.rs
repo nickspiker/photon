@@ -477,7 +477,7 @@ impl PhotonApp {
                 std::net::IpAddr::V4(v4) if crate::network::traverse::gather::is_wfd_subnet(v4) => super::ConnTier::Wfd,
                 std::net::IpAddr::V4(v4) if crate::network::traverse::gather::is_private_ipv4(v4) => super::ConnTier::Lan,
                 // An IPv6 peer on OUR /64 is the same LAN (field 2026-09-12: a same-room wave ran on the router's global v6 at 10 ms and read green). OUR /64 is the source address the OS would send from (field 2026-09-28: the learned reflexive was v4 on one phone, so the same wave read cyan one way and green the other).
-                std::net::IpAddr::V6(v6) if v6_same_link(v6) || self.our_reflexive.map_or(false, |o| matches!(o.ip().to_canonical(), std::net::IpAddr::V6(ours) if ours.segments()[..4] == v6.segments()[..4])) => super::ConnTier::Lan,
+                std::net::IpAddr::V6(v6) if v6_same_link(v6) || self.core.our_reflexive.map_or(false, |o| matches!(o.ip().to_canonical(), std::net::IpAddr::V6(ours) if ours.segments()[..4] == v6.segments()[..4])) => super::ConnTier::Lan,
                 _ => super::ConnTier::Wan,
             }),
             Some(_) => super::ring_colour_of(super::ConnTier::Relay),

@@ -370,9 +370,9 @@ impl PhotonApp {
                 // Seed `our_reflexive` from FGTW's signed observation if we have nothing better yet. This is what lets `publish_self_peer_record` sign a record on a FIRST launch: until now it needed a peer-echoed pong, but a pong needs a reachable path, which needs an address a peer could learn, which needs a published record -- a cycle nothing could enter, which is why `PHONEBOOK:` never appeared in a log and gossip carried zero records.
                 //
                 // Deliberately does NOT overwrite an address we already hold: a peer echo comes off the live UDP data socket and is quorum-corroborated, while the seed sees a TLS flow and is only exactly right for a cone NAT. Seed first, correct later.
-                if self.our_reflexive.is_none() {
+                if self.core.our_reflexive.is_none() {
                     if let Some(addr) = data.observed_addr {
-                        self.our_reflexive = Some(addr);
+                        self.core.our_reflexive = Some(addr);
                         crate::logf!("TRAVERSE: reflexive address seeded from the FGTW ack = {} (a peer echo will refine it)", addr);
                     }
                 }

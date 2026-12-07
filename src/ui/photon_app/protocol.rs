@@ -53,7 +53,7 @@ impl PhotonApp {
         let landed = self.drain_rows_landed();
         self.advance_headless_serial();
         // The same edges and channels the draw tick runs (`core_edges`, `drain_core_channels`): a screenless Photon is still a whole Photon.
-        crate::network::traverse::set_our_public(&[self.our_reflexive, self.our_reflexive_other]);
+        crate::network::traverse::set_our_public(&[self.core.our_reflexive, self.core.our_reflexive_other]);
         self.give_phonebook_friends();
         self.core_edges(now);
         let drained = self.drain_core_channels();
@@ -182,6 +182,7 @@ impl PhotonApp {
             timed!("phonebook-harvest", if blocked && harvest_due {
                 self.last_peer_harvest = Some(now);
                 let recs = self
+                    .core
                     .peer_store
                     .as_ref()
                     .map(|s| s.lock().unwrap().get_all_peers())
@@ -215,8 +216,8 @@ impl PhotonApp {
                     }
                 }
                 // Persist on the growth edge, observed here where the store is already in hand. Marks dirty; the tick's debounce gate does the off-thread write, coalescing a burst of gossip merges into one.
-                if recs.len() != self.peer_store_persisted_len {
-                    self.peer_store_persisted_len = recs.len();
+                if recs.len() != self.core.peer_store_persisted_len {
+                    self.core.peer_store_persisted_len = recs.len();
                     self.request_peer_persist();
                 }
             });
@@ -907,7 +908,7 @@ impl PhotonApp {
         }
         // The network moved: a peer's echo names our public address first; fgtw.org only once nobody here answers.
         if let Some(at_move) = self.reflexive_reseed_wanted {
-            if self.our_reflexive.is_some() && self.our_reflexive != at_move {
+            if self.core.our_reflexive.is_some() && self.core.our_reflexive != at_move {
                 self.reflexive_reseed_wanted = None;
             } else if self.mesh_silent() {
                 self.reflexive_reseed_wanted = None;
@@ -1431,19 +1432,19 @@ impl PhotonApp {
         }
 
         // Load the persisted phonebook once the vault and session are both up. One-shot per session; the flag also stops a failed read retrying every tick.
-        if !self.peer_store_loaded
+        if !self.core.peer_store_loaded
             && self.storage.is_some()
             && self.session.is_some()
-            && self.peer_store.is_some()
+            && self.core.peer_store.is_some()
         {
-            self.peer_store_loaded = true;
+            self.core.peer_store_loaded = true;
             self.load_peer_store();
         }
 
         // Keep our own signed record current. Cheap no-op once published for the current address; re-fires when the address moves or when attestation finally supplies the handle_proof an earlier reflexive echo had to wait for. Timed because this edge USED to trigger the multi-second phonebook freeze (via the every-beacon persist) — if any residue survives the off-thread move, it surfaces as a PERF line here rather than a silent gap.
         {
             let t_phase = std::time::Instant::now();
-            if self.our_reflexive.is_some() && self.our_reflexive != self.self_record_published_for
+            if self.core.our_reflexive.is_some() && self.core.our_reflexive != self.core.self_record_published_for
             {
                 self.publish_self_peer_record();
                 // …and tell the few peers who are wrong RIGHT NOW, over the relay, instead of waiting for them to ask.
@@ -1453,15 +1454,16 @@ impl PhotonApp {
             }
 
             // Debounced phonebook flush: at most one off-thread write per interval, coalescing the own-address and gossip-growth edges. The write itself (verify + encode + vault IO) runs on the peer-persist worker — this only gates how often it's kicked, sparing flash wear and CPU on a store that grows a row at a time.
-            if self.peer_persist_dirty {
+            if self.core.peer_persist_dirty {
                 const PEER_PERSIST_DEBOUNCE: std::time::Duration =
                     std::time::Duration::from_secs(30);
                 let due = self
+                    .core
                     .last_peer_persist
                     .is_none_or(|t| t.elapsed() >= PEER_PERSIST_DEBOUNCE);
                 if due {
-                    self.peer_persist_dirty = false;
-                    self.last_peer_persist = Some(now);
+                    self.core.peer_persist_dirty = false;
+                    self.core.last_peer_persist = Some(now);
                     self.persist_peer_store();
                 }
             }

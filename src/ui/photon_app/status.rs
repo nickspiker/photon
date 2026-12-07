@@ -5435,15 +5435,15 @@ impl PhotonApp {
                 StatusUpdate::ReflexiveLearned { addr } => {
                     // Our own public address, learned via peer-echoed reflection on the live UDP data socket. Store it for candidate gathering and the announce to publish (so our `PeerRecord.ip` is the real data-socket address, not fgtw.org's cone-only TLS view).
                     // PUBLIC BEATS PRIVATE, here too (field 2026-09-14: the phone re-seeded a global v6 from FGTW and 0.8 s later a same-LAN pong's echo of 192.168.1.170 replaced it — the fgtw slot keeps v4 and v6 apart, this single field did not).
-                    let demotes = crate::network::traverse::is_lan_scope(&addr) && self.our_reflexive.is_some_and(|held| !crate::network::traverse::is_lan_scope(&held));
+                    let demotes = crate::network::traverse::is_lan_scope(&addr) && self.core.our_reflexive.is_some_and(|held| !crate::network::traverse::is_lan_scope(&held));
                     if demotes {
                         crate::logf!("TRAVERSE: LAN echo {} does not unseat our public reflexive", addr);
-                    } else if self.our_reflexive != Some(addr) {
+                    } else if self.core.our_reflexive != Some(addr) {
                         // The other family's public address is still ours: it moves to the second slot rather than being forgotten.
-                        if let Some(held) = self.our_reflexive.filter(|h| h.is_ipv4() != addr.is_ipv4() && !crate::network::traverse::is_lan_scope(h)) {
-                            self.our_reflexive_other = Some(held);
+                        if let Some(held) = self.core.our_reflexive.filter(|h| h.is_ipv4() != addr.is_ipv4() && !crate::network::traverse::is_lan_scope(h)) {
+                            self.core.our_reflexive_other = Some(held);
                         }
-                        self.our_reflexive = Some(addr);
+                        self.core.our_reflexive = Some(addr);
                         crate::logf!("TRAVERSE: our reflexive address = {}", addr);
                         // The re-publish happens in tick, not here: this arm sits inside a borrow of `status_checker`, and publishing also needs `handle_proof`, which can arrive AFTER the first reflexive echo. Comparing against `self_record_published_for` there makes it idempotent and self-retrying instead of a one-shot that could fire too early.
                     }
@@ -5479,11 +5479,11 @@ impl PhotonApp {
                                 chosen_ip
                             );
                         }
-                        self.self_record_published_for = None;
+                        self.core.self_record_published_for = None;
                         // A MOVE (not the first learn): the reflexive we hold describes the network we left. Forget it here and in the receive loop, so nothing republishes a dead public address; the next pong from any peer relearns it.
                         if moved {
-                            self.our_reflexive = None;
-                            self.our_reflexive_other = None;
+                            self.core.our_reflexive = None;
+                            self.core.our_reflexive_other = None;
                             crate::network::traverse::request_reflexive_reset();
                             // A new network: the fleet-history sweep runs again on it (its one edge besides session start).
                             self.last_fleet_sweep = None;
@@ -5492,7 +5492,7 @@ impl PhotonApp {
                             self.lan_answered.clear();
                         }
                         // A move — or the FIRST learn after a network change wiped everything (18:51: the flip cleared our_lan_ip, so the new interface's address read as a first learn, not a move, and the reseed edge never fired) — re-asks FGTW while we hold nothing public.
-                        if moved || self.our_reflexive.is_none() {
+                        if moved || self.core.our_reflexive.is_none() {
                             reseed_after = true;
                         }
                         // Interface change = our NAT mapping likely changed too — re-arm the reflect-beside-pings bootstrap so the published record re-learns the TRUE mapping.

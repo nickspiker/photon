@@ -3149,7 +3149,7 @@ impl FluorApp<Px> for PhotonApp {
     fn tick(&mut self, ctx: &mut Context) -> bool {
         self.dirty_before_tick = self.scene_dirty;
         // Our public IPv4 as the candidate gather judges contacts' addresses by (traverse::our_public_v4): taken from the reflexive addresses we hold, each tick, so every place that learns or forgets them is followed.
-        crate::network::traverse::set_our_public(&[self.our_reflexive, self.our_reflexive_other]);
+        crate::network::traverse::set_our_public(&[self.core.our_reflexive, self.core.our_reflexive_other]);
         // The phonebook keeps our friends first at its cap: told whenever the friend set changes.
         self.give_phonebook_friends();
         // Dev instrument (scroll memmove hunt): the first checkpoint that sees `scene_dirty` newly raised this tick names the block before it.
@@ -4803,7 +4803,7 @@ impl PhotonApp {
         let hq = HandleQuery::new(keypair);
         // ONE shared peer store: HandleQuery populates it from fgtw fetches, the status receiver serves/merges phonebook-gossip records into it, and the app harvests learned addresses from it for stalled contacts. All three hold clones of the same Arc.
         let peer_store = Arc::new(Mutex::new(PeerStore::new()));
-        self.peer_store = Some(peer_store.clone());
+        self.core.peer_store = Some(peer_store.clone());
         hq.set_transport(peer_store.clone());
 
         // Wire the CLUTCH job channels (replace the disconnected placeholders from `new`).

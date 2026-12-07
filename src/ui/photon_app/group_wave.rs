@@ -165,7 +165,7 @@ impl PhotonApp {
         let Some(device) = self.our_device() else {
             return;
         };
-        if self.our_reflexive.map_or(true, |h| crate::network::traverse::is_lan_scope(&h)) {
+        if self.core.our_reflexive.map_or(true, |h| crate::network::traverse::is_lan_scope(&h)) {
             self.reseed_reflexive_from_fgtw();
         }
         // Every member's devices must be nameable for their joins to link: any member we never friended and hold no fold for is folded now.
@@ -1057,7 +1057,7 @@ impl PhotonApp {
         if let Some(c) = self.contacts.iter().find(|c| !c.is_sibling && c.knows_device(device)) {
             return crate::network::traverse::gather::gather_device_candidates(c, device).sorted().into_iter().map(|x| x.addr).collect();
         }
-        let Some(store) = self.peer_store.as_ref() else {
+        let Some(store) = self.core.peer_store.as_ref() else {
             return Vec::new();
         };
         let Ok(store) = store.lock() else {

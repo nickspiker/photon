@@ -1190,15 +1190,15 @@ impl PhotonApp {
         self.seed_identity_count = 0;
         self.published_bell = None;
         // Peer registry: the old identity's mirrored phonebook slice.
-        if let Some(ps) = self.peer_store.as_ref() {
+        if let Some(ps) = self.core.peer_store.as_ref() {
             if let Ok(mut store) = ps.lock() {
                 *store = crate::network::fgtw::PeerStore::new();
             }
         }
-        self.peer_store_loaded = false;
-        self.peer_store_persisted_len = 0;
+        self.core.peer_store_loaded = false;
+        self.core.peer_store_persisted_len = 0;
         self.registry_converged_fold.clear();
-        self.self_record_published_for = None;
+        self.core.self_record_published_for = None;
         // Live wave dies with the identity.
         self.active_wave = None;
         // Bridge: locus/interrupt client state everywhere; host-side maps where the shell host exists.

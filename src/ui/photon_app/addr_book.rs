@@ -19,7 +19,7 @@ impl PhotonApp {
         let (Some(own_hp), Some(own_dev)) = (self.our_handle_proof(), self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())) else {
             return AddrBook::default();
         };
-        let held = self.peer_store.as_ref().map(|s| s.lock().unwrap().get_all_peers()).unwrap_or_default();
+        let held = self.core.peer_store.as_ref().map(|s| s.lock().unwrap().get_all_peers()).unwrap_or_default();
         let mut book = book_from(&held, &self.contacts, &self.molecule_peers, own_hp, own_dev, to);
         if let Some(own) = self.own_peer_record() {
             book.records.insert(0, own);
@@ -69,7 +69,7 @@ impl PhotonApp {
                 return false;
             }
         };
-        let (Some(store), Some(own_hp), Some(own_dev)) = (self.peer_store.clone(), self.our_handle_proof(), self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())) else {
+        let (Some(store), Some(own_hp), Some(own_dev)) = (self.core.peer_store.clone(), self.our_handle_proof(), self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())) else {
             return false;
         };
         let got = {

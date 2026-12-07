@@ -14,7 +14,7 @@ static PHONEBOOK_FRIENDS_GIVEN: std::sync::Mutex<Vec<[u8; 32]>> = std::sync::Mut
 impl PhotonApp {
     /// Hand the phonebook store the identities it keeps first at its cap: our own and every friend's handle proof (owner, 2026-11-26: "friend priority of course"). Told only when the set changes.
     pub(super) fn give_phonebook_friends(&self) {
-        let Some(store) = self.peer_store.as_ref() else {
+        let Some(store) = self.core.peer_store.as_ref() else {
             return;
         };
         let mut friends: Vec<[u8; 32]> = self.contacts.iter().map(|c| c.handle_proof).chain(self.our_handle_proof()).collect();
@@ -67,9 +67,9 @@ impl PhotonApp {
 
     pub(super) fn publish_self_peer_record(&mut self) {
         let (Some(store), Some(kp), Some(addr), Some(hp)) = (
-            self.peer_store.as_ref(),
+            self.core.peer_store.as_ref(),
             self.device_keypair.as_ref(),
-            self.our_reflexive,
+            self.core.our_reflexive,
             self.our_handle_proof(),
         ) else {
             return; // pre-attest, or no reflexive echo yet — nothing honest to publish
@@ -100,7 +100,7 @@ impl PhotonApp {
         debug_assert!(rec.verify(), "a record we just signed must verify");
 
         store.lock().unwrap().add_peer(rec);
-        self.self_record_published_for = Some(addr);
+        self.core.self_record_published_for = Some(addr);
         // Our address changed: each alias sibling, which cannot ask fgtw.org where we went, gets our book with the new record in it.
         self.addr_book_push(None, "our address changed");
         // And every fleet sibling gets the record itself, over whatever path reaches it, the relay included: their phonebook gossip needs a path between us, so a sibling we reach only thru the relay kept our old record (2026-11-26: the MacBook held the desktop's dead IPv6 all day while the desktop's new record sat unsent).
@@ -125,7 +125,7 @@ impl PhotonApp {
         };
         let local = local_ip; // the same beacon-first LAN value the signed record carries — the seed must never publish a WORSE address than gossip does
         let local_port = self.handle_query.as_ref().map_or(0, |hq| hq.port());
-        let reflexive_other = self.our_reflexive_other;
+        let reflexive_other = self.core.our_reflexive_other;
         crate::network::http::runtime().spawn(async move {
             let me = fgtw::pq::FleetSigner::keypair(&signer).public.to_bytes();
             let mask = crate::network::fgtw::fleet::declared_mask(&hp, &me);
@@ -154,7 +154,7 @@ impl PhotonApp {
     /// Results land in `device_endpoints`, which is what `gather_peer_candidates` reads to build punch candidates. They are NOT written to the contact-level `ip` slot: a resolved address is a claim we have not yet round-tripped, and the punch is what promotes it to a real path.
     /// PUSH REROUTE (Nick 2026-09-11: "if we know our network address changed, we doorbell cloudflare and the phonebook gets updated so we should be able to make this a push reroute"). The seed publish above is a pull for everyone else; this is the push for the few who are wrong RIGHT NOW: the device we are in a wave with, and any contact holding a validated direct path to our old address. It rides the relay, the one channel a moved device can still reach, and carries the same self-signed record gossip carries — so the receiver's existing merge verifies the signature and adopts only a strictly newer record. Traffic: one small frame per device that actually cares, not a fan-out to the roster.
     pub(super) fn push_address_change(&mut self) {
-        if self.our_reflexive.is_none() {
+        if self.core.our_reflexive.is_none() {
             return; // the address-change edge without an address: nothing new to say yet
         }
         // The wave's peer first, at once over the relay: its media is aimed at where we no longer are.
@@ -194,6 +194,7 @@ impl PhotonApp {
         };
         let own_hp = self.our_handle_proof();
         let mut rest: Vec<([u8; 32], crate::network::fgtw::PeerRecord)> = self
+            .core
             .peer_store
             .as_ref()
             .map(|s| s.lock().unwrap().get_all_peers())
@@ -269,7 +270,7 @@ impl PhotonApp {
         let (kp, hp) = (self.device_keypair.as_ref()?, self.our_handle_proof()?);
         let local_ip = self.our_lan_ip.or_else(crate::network::udp::get_local_ip).map(std::net::IpAddr::V4);
         let lan_sock = local_ip.zip(self.handle_query.as_ref().map(|hq| hq.port())).map(|(ip, port)| std::net::SocketAddr::new(ip, port));
-        let addr = self.our_reflexive.or(lan_sock)?;
+        let addr = self.core.our_reflexive.or(lan_sock)?;
         if crate::network::traverse::gather::is_bogus_addr(&addr) {
             return None;
         }
@@ -492,7 +493,7 @@ impl PhotonApp {
 
     /// Mark the phonebook dirty; the tick's debounce gate does the actual write at most once per `PEER_PERSIST_DEBOUNCE`. Both edges that used to call `persist_peer_store` directly (the own-address publish, the gossip-growth harvest) route thru here — the store is a cache, so coalescing a burst of merges into one delayed write loses nothing a re-exchange won't restore, and it stops the every-beacon write storm.
     pub(super) fn request_peer_persist(&mut self) {
-        self.peer_persist_dirty = true;
+        self.core.peer_persist_dirty = true;
     }
 
     /// Write the phonebook to the vault so it survives a restart — OFF the UI thread.
@@ -504,7 +505,7 @@ impl PhotonApp {
     /// Only self-signed rows persist (see `encode_snapshot`) — an unsigned FGTW row can never be gossiped or trusted by a peer, so carrying it across a restart would just grow the file.
     pub(super) fn persist_peer_store(&mut self) {
         let (Some(store), Some(storage), Some(session)) = (
-            self.peer_store.as_ref(),
+            self.core.peer_store.as_ref(),
             self.storage.as_ref().cloned(),
             self.session.as_ref(),
         ) else {
@@ -556,7 +557,7 @@ impl PhotonApp {
     /// Load the persisted phonebook into the live store, merging rather than replacing — a record learned this session (fresher `last_seen`) must win over a stale one off disk, which is what `add_peer`'s per-device upsert already does.
     pub(super) fn load_peer_store(&mut self) {
         let (Some(store), Some(storage), Some(session)) = (
-            self.peer_store.as_ref(),
+            self.core.peer_store.as_ref(),
             self.storage.as_ref(),
             self.session.as_ref(),
         ) else {

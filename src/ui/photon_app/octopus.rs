@@ -47,7 +47,7 @@ impl PhotonApp {
 
     /// Copy this device's phonebook and ask fgtw.org for its buckets and log, filtered to the identity the page shows; one request at a time.
     pub(super) fn octopus_refresh(&mut self) {
-        self.octopus_peers = self.peer_store.as_ref().map(|s| s.lock().unwrap().get_all_peers()).unwrap_or_default();
+        self.octopus_peers = self.core.peer_store.as_ref().map(|s| s.lock().unwrap().get_all_peers()).unwrap_or_default();
         self.mark_dirty();
         if self.octopus_rx.is_some() {
             return;

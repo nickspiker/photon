@@ -506,7 +506,7 @@ impl PhotonApp {
             return;
         }
         // The ORIGIN's identity check (2026-09-14 18:51: Nick dialed 3 s after leaving his LAN with no public address — the push that followed carried the carrier-NAT interface and the peer had nothing real to aim back at): dialing with no public reflexive asks FGTW right now, so the push exchange carries something routable.
-        if self.our_reflexive.map_or(true, |h| crate::network::traverse::is_lan_scope(&h)) {
+        if self.core.our_reflexive.map_or(true, |h| crate::network::traverse::is_lan_scope(&h)) {
             self.reseed_reflexive_from_fgtw();
         }
         let Some(contact) = self.contacts.get(ci) else {
@@ -843,9 +843,9 @@ impl PhotonApp {
         self.alias_retry_edge("the network changed");
         self.our_lan_ip = None;
         self.our_lan_ips.clear();
-        self.our_reflexive = None;
-        self.our_reflexive_other = None;
-        self.self_record_published_for = None;
+        self.core.our_reflexive = None;
+        self.core.our_reflexive_other = None;
+        self.core.self_record_published_for = None;
         crate::network::traverse::request_reflexive_reset();
         if let Some(checker) = self.status_checker.as_ref() {
             checker.set_reflect_needed(true);
@@ -865,7 +865,7 @@ impl PhotonApp {
         self.lan_answered.clear();
         self.force_presence_sweep();
         // Our public address after the move comes from the sweep's pongs; fgtw.org is asked only once nobody answers (the tick, mesh_silent).
-        self.reflexive_reseed_wanted = Some(self.our_reflexive);
+        self.reflexive_reseed_wanted = Some(self.core.our_reflexive);
         self.start_portmap();
     }
 
@@ -972,9 +972,9 @@ impl PhotonApp {
         }
         if let Some(a) = crate::network::traverse::take_reflexive_seed() {
             // The seed lands when we hold nothing, or only a LAN-scope echo (a home phone whose peers are all on its LAN).
-            let held_public = self.our_reflexive.is_some_and(|h| !crate::network::traverse::is_lan_scope(&h));
+            let held_public = self.core.our_reflexive.is_some_and(|h| !crate::network::traverse::is_lan_scope(&h));
             if !held_public && !crate::network::traverse::gather::is_bogus_addr(&a) && !crate::network::traverse::is_lan_scope(&a) {
-                self.our_reflexive = Some(a);
+                self.core.our_reflexive = Some(a);
                 crate::logf!("TRAVERSE: reflexive address seeded from FGTW's re-observation = {} (a peer echo will refine it)", a);
                 if let Some(dev) = self.active_wave.as_ref().and_then(|c| c.peer_device) {
                     self.wave_needs_addresses.set(Some(dev));
@@ -2460,7 +2460,7 @@ impl PhotonApp {
             if addr == crate::network::status::RELAY_ADDR {
                 crate::logf!("WAVE: no reachable address for the answering device {} — TX waits for its first packet", crate::fp(&dev));
                 // A wave with no path and no public address of our own to offer: ask FGTW what it sees, now — the push that follows carries something the peer can actually aim at (2026-09-14, two waves that sat on 0.0.0.0 for thirty seconds).
-                if self.our_reflexive.map_or(true, |h| crate::network::traverse::is_lan_scope(&h)) {
+                if self.core.our_reflexive.map_or(true, |h| crate::network::traverse::is_lan_scope(&h)) {
                     self.reseed_reflexive_from_fgtw();
                 }
                 // WAVE-TIME ADDRESS EXCHANGE (field 2026-09-11 20:47: the wave carried media both ways 18 s after answer, because our new public address was learned from a pong on the presence cadence mid-wave, and they hung up the second it connected). Push whatever we hold to the answering device now — its answer is their record — and sweep presence at once so the pong that teaches our reflexive lands this tick; that edge pushes again with the public address.
@@ -2528,7 +2528,7 @@ impl PhotonApp {
     /// Our global IPv6 /64s: every interface's (getifaddrs) and the reflexive's — what [`crate::wave::engine::lan_class`] compares a peer against, at the start and on every re-point.
     pub(super) fn our_v6_prefixes(&self) -> Vec<[u16; 4]> {
         let mut out: Vec<[u16; 4]> = Vec::new();
-        let ours = crate::network::udp::own_interface_addrs().into_iter().map(|a| a.ip).chain(self.our_reflexive.map(|o| o.ip().to_canonical()));
+        let ours = crate::network::udp::own_interface_addrs().into_iter().map(|a| a.ip).chain(self.core.our_reflexive.map(|o| o.ip().to_canonical()));
         for ip in ours {
             if let std::net::IpAddr::V6(v6) = ip {
                 let s = v6.segments();
