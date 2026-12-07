@@ -309,7 +309,7 @@ impl PhotonApp {
                 }
                 // A profile change owed to this contact (announce_profile): one announce pong carries the new name and avatar pin.
                 if let Some(dev) = c.public_identity.as_ref() {
-                    if self.profile_announce.remove(dev.as_bytes()) {
+                    if self.core.profile_announce.remove(dev.as_bytes()) {
                         announce = true;
                     }
                 }
@@ -1798,6 +1798,7 @@ impl PhotonApp {
 
         // WAVE-ACTIVE QUIESCENCE (Emma's log 2026-09-01: a full-resync walk paged 50-row chunks thru the ENTIRE wave — each page a decrypt+merge on the recv path the media shares, arrival jitter straight into the playout queue): while a wave is ACTIVE, history waits. Edges, not timers — the walk resumes on the very next drive after engine-down. Ringing/Outgoing don't pause (setup still wants gap heals; express signals cover the doorbell regardless), and nothing in-flight is cancelled — this only stops NEW page requests.
         if self
+            .core
             .active_wave
             .as_ref()
             .is_some_and(|c| c.phase == crate::wave::WavePhase::Active)

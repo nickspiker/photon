@@ -159,7 +159,7 @@ impl PhotonApp {
             return; // the address-change edge without an address: nothing new to say yet
         }
         // The wave's peer first, at once over the relay: its media is aimed at where we no longer are.
-        if let Some(dev) = self.active_wave.as_ref().and_then(|c| c.peer_device) {
+        if let Some(dev) = self.core.active_wave.as_ref().and_then(|c| c.peer_device) {
             self.push_address_record_to(vec![dev]);
         }
         let Some((addr, frame)) = self.own_record_frame() else {

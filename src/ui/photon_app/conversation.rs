@@ -63,6 +63,7 @@ impl PhotonApp {
     pub(super) fn update_orb(&mut self) -> bool {
         // THE WAVE ORB (Nick 2026-09-28): while an Active wave owns the screen, the orb is a solid disk in the path colour — no logo, no avatar (both avatars are already on screen). An icon-less orb renders as its ring colour, filled.
         let wave_pi = self
+            .core
             .active_wave
             .as_ref()
             .filter(|w| w.phase == crate::wave::WavePhase::Active && !self.wave_minimized)
@@ -596,6 +597,7 @@ impl PhotonApp {
         let Some(token) = token else { return };
         // Lamport bump over BOTH slots: a fresh claim must outrank whatever claim AND attention osc the fleet has seen, or a clock-skewed sibling's stale slot could outrank the human's actual fingers forever (receivers require strictly-newer).
         let floor = self
+            .core
             .fleet_focus_claim
             .map(|(_, _, c)| c)
             .into_iter()
@@ -606,14 +608,15 @@ impl PhotonApp {
         });
         let our_dev = *kp.public.as_bytes();
         if active {
-            self.fleet_focus_claim = Some((token, our_dev, osc));
+            self.core.fleet_focus_claim = Some((token, our_dev, osc));
             // A claim IS attention — opening/refocusing a conversation is human input HERE. One frame moves both slots (siblings adopt the same on receipt), which also kills the attn/claim wire-reorder race.
             self.set_fleet_attention(Some((our_dev, osc)));
         } else if self
+            .core
             .fleet_focus_claim
             .map_or(false, |(t, d, _)| t == token && d == our_dev)
         {
-            self.fleet_focus_claim = None;
+            self.core.fleet_focus_claim = None;
         }
         if let Ok(frame) = crate::network::fgtw::protocol::build_focus_vsf(
             &token,
@@ -700,7 +703,7 @@ impl PhotonApp {
                 }
             }
         }
-        if let Some((tok, d, osc)) = self.fleet_focus_claim {
+        if let Some((tok, d, osc)) = self.core.fleet_focus_claim {
             if d == our_dev {
                 if let Ok(frame) = crate::network::fgtw::protocol::build_focus_vsf(
                     &tok,
@@ -936,10 +939,10 @@ impl PhotonApp {
         }
         // A pickup scan, not a latency path: at every vsync it recomputed the ceremony owners 117 times a second on an idle phone (0.4 ms a tick, 2026-09-10 profile). Four times a second is more than a keygen's own seconds-long cadence needs.
         let now = std::time::Instant::now();
-        if self.last_keygen_pickup.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(250)) {
+        if self.core.last_keygen_pickup.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(250)) {
             return false;
         }
-        self.last_keygen_pickup = Some(now);
+        self.core.last_keygen_pickup = Some(now);
         // The computed owner is derived state (never persisted): re-derive it here so a freshly loaded roster reads right before any pickup, and every later edge keeps it current. Cheap (one scan), logs only on change.
         self.recompute_ceremony_owners("keygen pickup");
         // A lockout re-key owed to a friend already online goes from this scan, one at a time (era.rs).
@@ -1076,7 +1079,7 @@ impl PhotonApp {
             .and_then(|fs| fs.effective("profile.name"))
             .and_then(crate::storage::fleet_settings::as_text)
             .filter(|n| !n.is_empty());
-        let tx = self.avatar_dl_tx.clone();
+        let tx = self.core.avatar_dl_tx.clone();
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
         // Our own avatar syncs across our devices thru the fleet-key scoped slot, trusting only our own devices (avatar_scoped::sync_own); the legacy wall runs only when no signed copy exists there yet, and is fed whenever we publish, for pre-envelope readers. Convert in place follows (docs/scoped-blobs.md).
@@ -1174,7 +1177,7 @@ impl PhotonApp {
         let Some(checker) = self.core.status_checker.as_ref() else {
             return;
         };
-        self.avatar_req_pending.insert(recipient_pubkey, sent_at);
+        self.core.avatar_req_pending.insert(recipient_pubkey, sent_at);
         checker.send_avatar_request(crate::network::status::AvatarRequestSend {
             peer_addr,
             recipient_pubkey,
@@ -1415,7 +1418,7 @@ impl PhotonApp {
         let direct = (!cached && c.is_mutual()).then(|| c.race_addrs().zip(c.device_key())).flatten();
         if let Some(((addr, _alt), dev)) = direct {
             if !self.alias_alone() {
-                if self.avatar_req_pending.get(&dev).is_none() {
+                if self.core.avatar_req_pending.get(&dev).is_none() {
                     self.spawn_avatar_request_p2p(addr, dev, vsf::eagle_time_oscillations());
                 }
                 return;
@@ -1439,19 +1442,19 @@ impl PhotonApp {
         // Until 2026-11-21 a contact with no device key read nothing at all, so a face held in the vault never showed (ferros, whose contacts come as the person's people, drew every row's ring empty).
         let their_device = c.device_key();
         // One try a session for each way: the local read alone, then the whole fetch once a device is known.
-        if self.avatar_dl_started.contains(&hp) || (their_device.is_none() && self.avatar_local_started.contains(&hp)) {
+        if self.core.avatar_dl_started.contains(&hp) || (their_device.is_none() && self.core.avatar_local_started.contains(&hp)) {
             return;
         }
         let Some(storage) = self.core.storage.as_ref().map(Arc::clone) else {
             return;
         };
         if their_device.is_some() {
-            self.avatar_dl_started.insert(hp);
+            self.core.avatar_dl_started.insert(hp);
         } else {
-            self.avatar_local_started.insert(hp);
+            self.core.avatar_local_started.insert(hp);
         }
         let ours = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
-        let tx = self.avatar_dl_tx.clone();
+        let tx = self.core.avatar_dl_tx.clone();
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
         std::thread::spawn(move || {
@@ -1528,7 +1531,7 @@ impl PhotonApp {
 
     /// A FRIEND'S AVATAR FROM OUR OWN DEVICES (the owner 2026-11-17: "it's literally bittorrent"): this device has no picture for friend `hp`, so it asks each of our siblings for theirs, once a session. Only ever among one person's own devices: a friend's picture is never handed to anyone that friend did not share it with.
     pub(super) fn want_avatar_from_siblings(&mut self, hp: [u8; 32]) {
-        if self.avatar_want_sent.contains(&hp) {
+        if self.core.avatar_want_sent.contains(&hp) {
             return;
         }
         let (Some(who), Some(our_hp), Some(secret)) = (
@@ -1545,7 +1548,7 @@ impl PhotonApp {
         let Ok(frame) = crate::network::fgtw::protocol::build_avatar_want_vsf(&our_hp, &who, &secret) else {
             return;
         };
-        self.avatar_want_sent.insert(hp);
+        self.core.avatar_want_sent.insert(hp);
         crate::logf!("AVATAR: no picture held for {}; asking {} sibling(s) for theirs", crate::fp(&hp), sibs.len());
         for d in sibs {
             self.dispatch_frame_to_sibling(frame.clone(), Some(d));
@@ -1642,7 +1645,7 @@ impl PhotonApp {
         let (Some(root), Some(storage)) = (self.messenger_root(), self.core.storage.clone()) else {
             return;
         };
-        let tx = self.avatar_dl_tx.clone();
+        let tx = self.core.avatar_dl_tx.clone();
         let wake = self.event_proxy.clone();
         queue_job(&self.core.seal_job_tx, move || {
             let Some((av1, stamp)) = kete::decrypt_bytes(&sealed, &key).ok().and_then(|doc| crate::ui::avatar::own_avatar_from_sibling(&doc)) else {
@@ -1677,7 +1680,7 @@ impl PhotonApp {
         let Some(storage) = self.core.storage.clone() else {
             return;
         };
-        let tx = self.avatar_dl_tx.clone();
+        let tx = self.core.avatar_dl_tx.clone();
         let wake = self.event_proxy.clone();
         queue_job(&self.core.seal_job_tx, move || {
             let Ok(bytes) = kete::decrypt_bytes(&sealed, &key) else {
@@ -2388,7 +2391,7 @@ impl PhotonApp {
                     && self.attention_is_ours()
                     && fresh;
                 // FLEET layer (notification design 2026-07-23): a LIVE sibling claim on this conversation means THAT device is watching — it discharges the duty; we stay silent. The claim must be another device's (ours is implied by `looking`), its holder must still be present (the offline verdict voids ghosts), AND the holder must also hold fleet attention — a claim whose device the human walked away from suppresses nobody.
-                let claimed_elsewhere = self.fleet_focus_claim.map_or(false, |(tok, dev, _)| {
+                let claimed_elsewhere = self.core.fleet_focus_claim.map_or(false, |(tok, dev, _)| {
                     tok == conversation_token
                         && self
                             .core
@@ -2426,13 +2429,13 @@ impl PhotonApp {
                 // STALE-HOLDER BALL DROP: our claim stands on this conversation but we are NOT its live clearer anymore (walked away past the recency window, attention stolen, or a missed blur edge). The arriving message is the edge that discovers it — retract NOW, so every sibling whose independently-received copy sat suppressed under our claim gets the retraction and its drop-sweep chirps. Without this, one lost frame (or the walk itself) leaves our claim muting the fleet with no bound.
                 if !looking && !is_edit_row {
                     if let (Some(kp), Some((t, d, cur))) =
-                        (self.core.device_keypair.clone(), self.fleet_focus_claim)
+                        (self.core.device_keypair.clone(), self.core.fleet_focus_claim)
                     {
                         if t == conversation_token && d == *kp.public.as_bytes() {
                             crate::log(
                                 "FOCUS: stale holder — dropping the ball at the message edge",
                             );
-                            self.fleet_focus_claim = None;
+                            self.core.fleet_focus_claim = None;
                             // Built directly for THIS token (not via broadcast_focus_claim, which derives from the OPEN view and would no-op on a lingering claim). Lamport-bumped so the retraction outranks the claim at every sibling regardless of clock skew.
                             let osc = vsf::eagle_time_oscillations().max(cur + 1);
                             if let Ok(frame) = crate::network::fgtw::protocol::build_focus_vsf(
@@ -2812,7 +2815,7 @@ impl PhotonApp {
             let friend_tags: Vec<u32> = if incoming.molecule {
                 Vec::new()
             } else {
-                self.peer_era_seen.iter().filter(|((f, dev), _)| *f == fid && self.core.contacts.iter().any(|c| !c.is_sibling && c.knows_device(dev))).map(|(_, (_, tag))| *tag).collect()
+                self.core.peer_era_seen.iter().filter(|((f, dev), _)| *f == fid && self.core.contacts.iter().any(|c| !c.is_sibling && c.knows_device(dev))).map(|(_, (_, tag))| *tag).collect()
             };
             let adopted = match self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
                 // AN ERA THE FRIEND IS NOT ON NEVER REPLACES ONE THEY ARE ON (2026-11-01): a stale-booted phone completed a ceremony the friend never confirmed, pushed it, and the desktop and Mac adopted it by genesis order — discarding the era the friend was actually using; every frame both ways was dropped from then on.
@@ -3238,9 +3241,9 @@ impl PhotonApp {
             // A LIVE PHOTON THAT CAME BY HISTORY (2026-11-01, Emma's Pixel: screen off, Nick's photon five seconds later, nothing): it arrived ahead of its chain, waited in the gap buffer, and the history walk delivered its row — where every friend row lands already flagged as recovered, so it never rang. A row the gap buffer saw arrive live rings as a live one does, unless this conversation is being looked at.
             if !from_sibling {
                 let conv_id = self.core.conversations[conv_pos].id();
-                let live: Vec<i64> = fresh.iter().filter(|m| !m.is_outgoing && self.live_gap_rows.contains(&(conv_id, m.timestamp))).map(|m| m.timestamp).collect();
+                let live: Vec<i64> = fresh.iter().filter(|m| !m.is_outgoing && self.core.live_gap_rows.contains(&(conv_id, m.timestamp))).map(|m| m.timestamp).collect();
                 if !live.is_empty() {
-                    self.live_gap_rows.retain(|(c, t)| !(*c == conv_id && live.contains(t)));
+                    self.core.live_gap_rows.retain(|(c, t)| !(*c == conv_id && live.contains(t)));
                     if self.looking_at(conv_pos) {
                         crate::logf!("NOTIFY: {} live photon(s) came by history while this conversation is open — silent", live.len());
                     } else {
@@ -3484,7 +3487,7 @@ impl PhotonApp {
 
     pub(super) fn drain_avatar_downloads(&mut self) {
         let mut wanted_from_siblings: Vec<[u8; 32]> = Vec::new();
-        while let Ok(result) = self.avatar_dl_rx.try_recv() {
+        while let Ok(result) = self.core.avatar_dl_rx.try_recv() {
             // PREFERRED-NAME adoption first (independent of pixels — a blob can carry a name while the picture fails to decode). Self: the wall blob is the reinstall heal — write the recovered name into fstate iff local profile.name is BLANK (a set name always outranks the recovered copy; never clobber). Contact: the name came sealed under the pin THEY handed us, so adopt it into published_name like the pong slot does.
             if let Some(name) = result.name.clone().filter(|n| !n.is_empty()) {
                 match result.owner {
@@ -3530,7 +3533,7 @@ impl PhotonApp {
                 // Own-avatar decode failed (poisoned vault bytes) — arm the FGTW recovery the old synchronous load fired inline. Only the boot decode worker sends owner-None with no pixels (the recover worker sends success only), so this can't loop.
                 if result.owner.is_none() && result.name.is_none() {
                     if let Some(seed) = self.messenger_root() {
-                        self.self_avatar_recover_pending = Some(seed);
+                        self.core.self_avatar_recover_pending = Some(seed);
                     }
                 }
                 continue;
@@ -3577,7 +3580,7 @@ impl PhotonApp {
         /// How far off the system clock must be before we warn, in oscillations (30 s — well past ordinary NTP jitter and nunc's own half-width, so the banner means a real problem). The BANNER is about the human's clock; photon's own ordering no longer depends on it.
         const CLOCK_OFF_THRESHOLD_OSC: i64 = 30 * crate::OSC_PER_SEC;
 
-        while let Ok(result) = self.clock_check_rx.try_recv() {
+        while let Ok(result) = self.core.clock_check_rx.try_recv() {
             match result {
                 crate::network::ClockCheckResult::Ok {
                     offset_osc,
@@ -3600,11 +3603,11 @@ impl PhotonApp {
                     if exchanges.is_empty() {
                         crate::network::time_base::adopt(offset_osc, confidence_osc, local_osc);
                     } else {
-                        crate::network::time_base::feed(&exchanges, self.active_wave.is_some());
+                        crate::network::time_base::feed(&exchanges, self.core.active_wave.is_some());
                     }
-                    self.clock_consensus = Some((offset_osc, confidence_osc));
+                    self.core.clock_consensus = Some((offset_osc, confidence_osc));
                     // WHY/PROOF: `offset_osc` is the time servers' consensus — `i64::MIN.abs()` wraps negative and would hide the banner; unsigned_abs is exact.
-                    self.clock_off = if offset_osc.unsigned_abs() > CLOCK_OFF_THRESHOLD_OSC as u64 {
+                    self.core.clock_off = if offset_osc.unsigned_abs() > CLOCK_OFF_THRESHOLD_OSC as u64 {
                         crate::logf!("Clock: system clock off by {} ms — raising banner (warn only, not corrected)", ms(offset_osc));
                         Some(offset_osc)
                     } else {
@@ -3627,7 +3630,7 @@ impl PhotonApp {
         if let (Some(hp), Some(kp), tx) = (
             self.our_handle_proof(),
             self.core.device_keypair.clone(),
-            self.inbox_check_tx.clone(),
+            self.core.inbox_check_tx.clone(),
         ) {
             std::thread::spawn(move || {
                 match crate::network::fgtw::inbox_drain_blocking(&kp, &hp) {
@@ -3688,7 +3691,7 @@ impl PhotonApp {
             return false;
         }
         let own_devices = self.own_fleet_devices();
-        let tx = self.avatar_dl_tx.clone();
+        let tx = self.core.avatar_dl_tx.clone();
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
         std::thread::spawn(move || {

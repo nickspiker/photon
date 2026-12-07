@@ -14,7 +14,7 @@ impl PhotonApp {
         // The ladder's keygen narration: the worker bumps this as each family completes (0 curves, 1 lattices, 2 HQC, 3 McEliece); the caller hangs it on the contact so clutch_status_detail can read it. Per-ceremony, so concurrent keygens never share a counter.
         let progress = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
         let worker_progress = progress.clone();
-        let tx = self.clutch_keygen_tx.clone();
+        let tx = self.core.clutch_keygen_tx.clone();
         self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() + 1);
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
@@ -57,7 +57,7 @@ impl PhotonApp {
     ) {
         use crate::crypto::clutch::ClutchKemResponsePayload;
 
-        let tx = self.clutch_kem_encap_tx.clone();
+        let tx = self.core.clutch_kem_encap_tx.clone();
         self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() + 1);
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
@@ -109,7 +109,7 @@ impl PhotonApp {
         use crate::crypto::clutch::ClutchKemSharedSecrets;
         use crate::network::ClutchKemDecapResult;
 
-        let tx = self.clutch_kem_decap_tx.clone();
+        let tx = self.core.clutch_kem_decap_tx.clone();
         self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() + 1);
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
@@ -315,7 +315,7 @@ impl PhotonApp {
     ) {
         use crate::crypto::clutch::clutch_complete_full;
 
-        let tx = self.clutch_ceremony_tx.clone();
+        let tx = self.core.clutch_ceremony_tx.clone();
         self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() + 1);
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
@@ -430,7 +430,7 @@ impl PhotonApp {
 
         let mut claimed_ownership = false;
         let alias_alone = self.alias_alone();
-        while let Ok(result) = self.clutch_keygen_rx.try_recv() {
+        while let Ok(result) = self.core.clutch_keygen_rx.try_recv() {
             self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
             let result_id_hex = hex::encode(&result.contact_id.as_bytes()[..4]);
             crate::logf!(

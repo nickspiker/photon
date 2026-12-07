@@ -357,7 +357,7 @@ impl PhotonApp {
         let done_tx = self.persist_done.0.clone();
         // The verdict must WAKE the loop, not just queue: on an idle app nothing else pumps events, so a posted verdict sat undrained until an unrelated ping or keystroke — the field's "self-notes stick or take forever to go bright" (2026-08-25). The bridge executor learned this edge first; same law here.
         let wake = self.event_proxy.clone();
-        let pending = self.durable_pending.clone();
+        let pending = self.core.durable_pending.clone();
         let tx = self.core.persist_tx.get_or_insert_with(|| {
             let (tx, rx) = std::sync::mpsc::channel::<PersistItem>();
             std::thread::spawn(move || {
@@ -427,13 +427,13 @@ impl PhotonApp {
             self.persist_conversation_snapshot(conv, signal_rows);
         } else {
             // Enqueue accounting for the quit drain (increment only on a SENT item — the respawn path above re-enters and counts its own retry).
-            *self.durable_pending.0.lock().unwrap() += 1;
+            *self.core.durable_pending.0.lock().unwrap() += 1;
         }
     }
 
     /// Block the quit edge until every queued message/chains durable write has landed. The 2026-09-02 vanish: a deliberate quit exits the process with a snapshot still in the writer queue — the typed row was never written and dies silently (the field's "important message wiped twice"). This is an EDGE wait (condvar signalled by the writers), not a timer: a healthy vault drains in milliseconds; a wedged vault holds the quit visibly (with a log saying what it waits for), which is the honest alternative to eating rows.
     pub(super) fn drain_durable_writers(&self) {
-        let (lock, cv) = &*self.durable_pending;
+        let (lock, cv) = &*self.core.durable_pending;
         let mut n = lock.lock().unwrap();
         if *n == 0 {
             return;
@@ -509,7 +509,7 @@ impl PhotonApp {
             std::sync::Arc<crate::storage::FlatStorage>,
             Vec<ChainsPostDurable>,
         );
-        let pending = self.durable_pending.clone();
+        let pending = self.core.durable_pending.clone();
         let tx = self.core.chains_persist_tx.get_or_insert_with(|| {
             let (tx, rx) = std::sync::mpsc::channel::<ChainsItem>();
             std::thread::spawn(move || {
@@ -559,7 +559,7 @@ impl PhotonApp {
         });
         if tx.send((chains, storage, actions)).is_ok() {
             // Enqueue accounting for the quit drain: a queued chains commit (lane advance / ACK gate) must not die with a quitting process any more than a message row may.
-            *self.durable_pending.0.lock().unwrap() += 1;
+            *self.core.durable_pending.0.lock().unwrap() += 1;
         }
     }
 
@@ -654,7 +654,7 @@ impl PhotonApp {
                     let mut captured = false;
                     // A GROUP wave's offer commits on the group's chains: the same egg, captured the same way (docs/group-waves.md); no express copy, the group's lane is its only signal path.
                     let group_captured = self.capture_group_offer_key(&wave_id, wire.expected_key);
-                    if let Some(wave) = self.active_wave.as_mut() {
+                    if let Some(wave) = self.core.active_wave.as_mut() {
                         if wave.wave_id == wave_id && wave.offer_lane_key.is_none() {
                             wave.offer_lane_key = Some(wire.expected_key);
                             captured = true;
@@ -1265,7 +1265,7 @@ impl PhotonApp {
             (chains.clone(), payload, salt_text, token)
         };
         self.core.send_encrypt_busy.insert(*friendship_id.as_bytes());
-        let tx = self.braid_tx_tx.clone();
+        let tx = self.core.braid_tx_tx.clone();
         let wake = self.event_proxy.clone();
         let text_len = text.len();
         let control_owned = control.cloned();

@@ -48,7 +48,7 @@ impl PhotonApp {
         if self.add.is_none() {
             return;
         }
-        let held = self.fleet_key_ram.lock().ok().and_then(|g| *g).is_some();
+        let held = self.core.fleet_key_ram.lock().ok().and_then(|g| *g).is_some();
         if held != self.add_key_held {
             self.add_key_held = held;
             self.add_step(fgtw::flow::Event::FleetKey { held });
@@ -143,7 +143,7 @@ impl PhotonApp {
         if self.add.is_none() {
             return stepped;
         }
-        if self.fleet_key_ram.lock().ok().and_then(|g| *g).is_some() != self.add_key_held {
+        if self.core.fleet_key_ram.lock().ok().and_then(|g| *g).is_some() != self.add_key_held {
             self.add_fleet_key_edge();
             stepped = true;
         }
@@ -190,7 +190,7 @@ impl PhotonApp {
                     None => self.core.lan_heard_addr.push((device, addr)),
                 },
                 Action::Build { id, frame } => {
-                    let tx = self.flow_tx.clone();
+                    let tx = self.core.flow_tx.clone();
                     let wake = self.event_proxy.clone();
                     match self.device_signer() {
                         Some(kp) => {
@@ -240,7 +240,7 @@ impl PhotonApp {
 
     /// Job::ListRequests: read fgtw.org's binding requests for our fleet (member-gated, signature-verified in the client) off this thread.
     fn add_list_requests(&self) {
-        let tx = self.flow_tx.clone();
+        let tx = self.core.flow_tx.clone();
         let wake = self.event_proxy.clone();
         let (Some(hp), Some(kp), Some(seed)) = (self.our_handle_proof(), self.core.device_keypair.clone(), self.core.session.as_ref().map(|s| s.identity_seed)) else {
             crate::log_err!(tx.send(FlowDone::AddListed(Err(tr(fgtw::text::Msg::NoDeviceKey).into_owned()))), "a registry read failure to the UI thread");
@@ -263,7 +263,7 @@ impl PhotonApp {
 
     /// Job::Bind: the consent-carrying Add appended to the chain we hold and mirrored to the seed (seed-optional), off this thread; a plate the fleet locked out is refused there.
     fn add_bind(&self, req: crate::network::fgtw::fleet::BindRequest) {
-        let tx = self.flow_tx.clone();
+        let tx = self.core.flow_tx.clone();
         let wake = self.event_proxy.clone();
         let device = req.device_pubkey;
         let (Some(hp), Some(kp)) = (self.our_handle_proof(), self.device_signer()) else {
@@ -285,13 +285,13 @@ impl PhotonApp {
 
     /// Job::Grow: seal the fleet key held now to the members the machine names (never a locked one), held first and mirrored to the seed, off this thread.
     fn add_grow(&self, device: [u8; 32], members: Vec<[u8; 32]>) {
-        let tx = self.flow_tx.clone();
+        let tx = self.core.flow_tx.clone();
         let wake = self.event_proxy.clone();
         let (Some(hp), Some(kp), Some(seed)) = (self.our_handle_proof(), self.core.device_keypair.clone(), self.core.session.as_ref().map(|s| s.identity_seed)) else {
             crate::log_err!(tx.send(FlowDone::AddGrown { device, result: Err(tr(fgtw::text::Msg::NoDeviceKey).into_owned()) }), "a grow failure to the UI thread");
             return;
         };
-        let held = self.fleet_key_ram.lock().ok().and_then(|g| *g);
+        let held = self.core.fleet_key_ram.lock().ok().and_then(|g| *g);
         // Field 2026-10-17 (Emma): every attempt says what it grew and why it stopped.
         crate::logf!("ADD-DEVICE: growing the fan-out to {} member(s) for {} (fleet key held = {})", members.len(), crate::fp(&device), held.is_some());
         std::thread::spawn(move || {
@@ -529,7 +529,7 @@ impl PhotonApp {
     /// The fleet key from the local vault cache (fast, no network, no mint). `None` until a fan-out recover/establish has populated it (`spawn_fleet_key_sync`). Callers that seal/open fleet state read this; the background sync keeps it fresh so a rotation propagates.
     pub(super) fn fleet_key_cached(&self) -> Option<[u8; 32]> {
         // RAM first — the vault read below stalls the UI thread behind kete write commits during history storms; it now runs only until the first hit, and key writers refresh the RAM copy on every rotation/sync.
-        if let Some(k) = self.fleet_key_ram.lock().ok().and_then(|g| *g) {
+        if let Some(k) = self.core.fleet_key_ram.lock().ok().and_then(|g| *g) {
             return Some(k);
         }
         let storage = self.core.storage.as_ref()?;
@@ -537,7 +537,7 @@ impl PhotonApp {
         let addr = crate::storage::vault_key("fleet_key", &session.identity_seed);
         if let Ok(Some(bytes)) = storage.read_addr(&addr) {
             if let Ok(k) = <[u8; 32]>::try_from(bytes.as_slice()) {
-                if let Ok(mut g) = self.fleet_key_ram.lock() {
+                if let Ok(mut g) = self.core.fleet_key_ram.lock() {
                     *g = Some(k);
                 }
                 return Some(k);
@@ -704,7 +704,7 @@ impl PhotonApp {
                 // Photon learns a sibling's addresses on its own frame path (the sibling row's race addresses).
                 Action::Seen { .. } => {}
                 Action::Build { id, frame } => {
-                    let tx = self.flow_tx.clone();
+                    let tx = self.core.flow_tx.clone();
                     match self.device_signer() {
                         Some(kp) => {
                             // Signing takes every egg this device holds (SLH-DSA among them), so it runs off the UI thread.
@@ -719,7 +719,7 @@ impl PhotonApp {
                     }
                 }
                 Action::Job(Job::Approve { leaver, t, consent_sig, intent }) => {
-                    let tx = self.flow_tx.clone();
+                    let tx = self.core.flow_tx.clone();
                     match (self.our_handle_proof(), self.device_signer()) {
                         (Some(hp), Some(kp)) => {
                             // The countersign and publish (and the release for a hand-off) block on the chain write, so off the UI thread.
@@ -2105,10 +2105,10 @@ impl PhotonApp {
         };
         let identity_seed = session.identity_seed;
         let busy = self.core.fleet_heal_busy.clone();
-        let held = self.fleet_key_ram.lock().ok().and_then(|g| *g);
+        let held = self.core.fleet_key_ram.lock().ok().and_then(|g| *g);
         // Snapshot on the UI thread, filter in the closure — a locked device must NOT be wrapped (found 2026-08-15 wiring unlock).
         let locked = self.locked_devices();
-        let rotated_tx = self.fleet_rotated_tx.clone();
+        let rotated_tx = self.core.fleet_rotated_tx.clone();
         let wake = self.event_proxy.clone();
         std::thread::spawn(move || {
             // RAII latch: released on EVERY exit, panics included — a manual store(false) here once left a poisoned latch parking key sync for the whole session.
@@ -2168,9 +2168,9 @@ impl PhotonApp {
         let addr = crate::storage::vault_key("fleet_key", &session.identity_seed);
         let vault_seed = session.identity_seed;
         let busy = self.core.fleet_heal_busy.clone();
-        let fkc = self.fleet_key_ram.clone();
-        let rotated_tx = self.fleet_rotated_tx.clone();
-        let seen_tx = self.fanout_seen_tx.clone();
+        let fkc = self.core.fleet_key_ram.clone();
+        let rotated_tx = self.core.fleet_rotated_tx.clone();
+        let seen_tx = self.core.fanout_seen_tx.clone();
         let wake = self.event_proxy.clone();
         // Locked devices (treat-as-stolen) are chain members that must NOT be wrapped: the heal rotates whenever the live fan-out covers more devices than the DESIRED set (fold minus locked), which fires on a member's self-departure AND on a lockout identically.
         let locked = self.locked_devices();
@@ -2355,7 +2355,7 @@ impl PhotonApp {
             .fleet_settings
             .as_ref()
             .map(|fs| (fs.global.clone(), fs.devices.clone()));
-        let fkc = self.fleet_key_ram.clone();
+        let fkc = self.core.fleet_key_ram.clone();
         // The same carry discipline as the key sync: an establish here must never orphan or clobber the slot (see recover_or_establish_carrying).
         let ours_meaningful = entries.iter().any(|e| e.handle_proof != hp);
         let ours_state = fgtw::fstate::FleetState {
@@ -2404,7 +2404,7 @@ impl PhotonApp {
             if let Err(e) = crate::network::fgtw::alias::replace_fleet_key(storage, &session.identity_seed, key) {
                 crate::logf!("FLEET: fleet key store failed: {}", e);
             }
-            if let Ok(mut g) = self.fleet_key_ram.lock() {
+            if let Ok(mut g) = self.core.fleet_key_ram.lock() {
                 *g = Some(*key);
             }
         }

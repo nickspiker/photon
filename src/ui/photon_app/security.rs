@@ -47,7 +47,7 @@ impl PhotonApp {
             present,
             member: present && me.is_some_and(|k| !self.is_locked_device(&k)),
             // The RAM copy: the render makes no vault call.
-            fleet_key: self.fleet_key_ram.lock().ok().is_some_and(|g| g.is_some()),
+            fleet_key: self.core.fleet_key_ram.lock().ok().is_some_and(|g| g.is_some()),
             leaving: self.depart.as_ref().is_some_and(|m| m.asking() || matches!(m.removal(), fgtw::flow::depart::Removal::Held { .. })),
             others: &others,
         };

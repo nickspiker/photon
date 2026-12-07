@@ -251,7 +251,7 @@ impl PhotonApp {
                     }
                 }
                 // If we just joined a fleet, the vault is now open — persist the fleet key we recovered from the fan-out during pairing so this device shares the fleet's private state.
-                if let Some(k) = self.pending_fleet_key.take() {
+                if let Some(k) = self.core.pending_fleet_key.take() {
                     // A fresh fleet key is an epoch-worthy edge: the next checkpoint folds it (rotation = the PCS boundary).
                     self.ckpt_mint_due = true;
                     self.fleet_key_store(&k);

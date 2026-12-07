@@ -459,10 +459,145 @@ pub struct Core {
     pub(super) our_lan_ip: Option<std::net::Ipv4Addr>,
     /// The last OWN fold the primary registry was converged onto — the fold-change edge detector (same fold again = no converge spawn; the plan would be empty anyway, this just saves the round trip).
     pub(super) registry_converged_fold: Vec<[u8; 32]>,
+    /// Background CLUTCH keypair-generation results (the 8 ephemeral keypairs per ceremony). Drained in `tick` → stores keypairs on the contact + flips it to a ready-to-offer state.
+    pub(super) clutch_keygen_tx: std::sync::mpsc::Sender<crate::network::ClutchKeygenResult>,
+    pub(super) clutch_keygen_rx: std::sync::mpsc::Receiver<crate::network::ClutchKeygenResult>,
+    /// Background KEM-encapsulation results (responder's reply to an offer). Drained in `tick` → sends the KEM response.
+    pub(super) clutch_kem_encap_tx: std::sync::mpsc::Sender<crate::network::ClutchKemEncapResult>,
+    /// Background ceremony-completion results (avalanche-expand → friendship chains + eggs proof). Drained in `tick` → sends complete, marks the contact CLUTCH-complete.
+    pub(super) clutch_ceremony_tx: std::sync::mpsc::Sender<crate::network::ClutchCeremonyResult>,
+    /// KEM-decap job channel — the fourth CLUTCH job stage (2026-08-15): opening a peer's KEM response is 8 PQ decapsulations and ran inline in three drain arms, the last non-UI work on the UI thread.
+    pub(super) clutch_kem_decap_tx: std::sync::mpsc::Sender<crate::network::ClutchKemDecapResult>,
+    /// Peer-avatar background downloads (fetched from FGTW by handle, off the UI thread). The result carries the decoded VSF-RGB pixels (or None if the peer has no avatar / fetch failed); the drain in `check_status_updates` colour-converts and installs them on the matching contact.
+    pub(super) avatar_dl_tx: std::sync::mpsc::Sender<crate::ui::avatar::AvatarDownloadResult>,
+    pub(super) avatar_dl_rx: std::sync::mpsc::Receiver<crate::ui::avatar::AvatarDownloadResult>,
+    /// Attachment blobs verified + stored OFF the UI thread: the receive arm hands (sealed, key, hash, seed) to a worker that AEAD-opens the whole blob, checks its content hash, and writes it to blob storage — all heavy on the render thread inline (an arbitrary-size file). The worker posts back here on success; the drain sends the attach_have confirm (needs the keypair + checker) and clears the compose wrap.
+    pub(super) attach_installed_tx: std::sync::mpsc::Sender<AttachInstalled>,
+    /// Picked files prepared off-thread (sniff + dims + micro preview) — the drain sends them.
+    pub(super) attach_prepared_tx: std::sync::mpsc::Sender<AttachPrepared>,
+    /// Presence probes landed (viewer.rs drain_presence_probes) — the wrap re-measures and the screen repaints.
+    pub(super) presence_tx: std::sync::mpsc::Sender<()>,
+    /// History pages opened off-thread (see HistPageOpened) — the drain merges; merging is the cheap half since the (timestamp, content-hash) index landed.
+    pub(super) hist_opened_tx: std::sync::mpsc::Sender<HistPageOpened>,
+    /// Sibling chain_sync blobs opened off-thread (see ChainSyncOpened) — the drain adopts.
+    pub(super) chain_sync_opened_tx: std::sync::mpsc::Sender<ChainSyncOpened>,
+    /// Chat-frame braid decrypts finished off-thread (see BraidRxDecrypted) — the drain commits.
+    pub(super) braid_rx_tx: std::sync::mpsc::Sender<BraidRxDecrypted>,
+    /// GROUP frames from a signer the roster did not name yet, per group, replayed thru `chat_replay_queue` when that roster's standing set moves (molecules.rs `hold_molecule_frame`).
+    pub(super) molecule_held_frames: Vec<(crate::types::molecule::MoleculeId, crate::network::status::StatusUpdate)>,
+    /// Send braid encrypts finished off-thread (see BraidTxEncrypted) — the drain commits.
+    pub(super) braid_tx_tx: std::sync::mpsc::Sender<BraidTxEncrypted>,
+    /// Handles we've already kicked an avatar download for this session, so we don't re-spawn a fetch every time a conversation is reopened or the contact list re-renders.
+    pub(super) avatar_dl_started: crate::linear_map::SortedSet<[u8; 32]>,
+    /// Handles whose held copy alone was read this session (`spawn_avatar_download_with` for a contact with no device key yet): the whole fetch still runs once a device is known.
+    pub(super) avatar_local_started: crate::linear_map::SortedSet<[u8; 32]>,
+    /// Mutual peers we've sent a direct P2P AvatarRequest to, mapped to the eagle-time we sent it. The per-tick sweep asks each mutual peer once, then — if no AvatarResponse has installed an avatar within `AVATAR_P2P_FALLBACK_OSC` — falls back to FGTW. So a friend's avatar comes from the friend first, and FGTW only covers the case where the friend is offline or avatar-less.
+    pub(super) avatar_req_pending: crate::linear_map::LinearMap<[u8; 32], i64>,
+    /// Friends whose picture we asked our siblings for this session (want_avatar_from_siblings): once each.
+    pub(super) avatar_want_sent: crate::linear_map::SortedSet<[u8; 32]>,
+    /// The highest era index ever seen for each conversation (adverts, deliveries, answers): a newly minted era goes past every one of them (bonds.rs `era_index_floor`). RAM only, refilled by the next advert.
+    pub(super) era_index_seen: crate::linear_map::LinearMap<crate::types::FriendshipId, u64>,
+    /// (chains id, era tag) of frames dropped for an era we do not hold that already went to the era-mismatch heal: one heal per new unknown tag, never one per frame.
+    pub(super) era_unknown_frames: crate::linear_map::LinearSet<(crate::types::FriendshipId, u32)>,
+    /// Who minted each conversation's pending era — two members minting the same index converge on the LOWER party's.
+    pub(super) pending_minter: crate::linear_map::LinearMap<crate::types::FriendshipId, [u8; 32]>,
+    /// Groups whose next mint waits for the pending era to cut over (a leave or cadence edge that landed mid-mint): minted in `after_molecule_cutover`.
+    pub(super) molecule_mint_after_cutover: crate::linear_map::LinearSet<crate::types::molecule::MoleculeId>,
+    /// nunc-time clock sanity check: result channel + drain. The worker (one-shot, off-thread) posts the consensus-vs-system offset here; `drain_clock_check` reads it and updates `clock_off`.
+    pub(super) clock_check_tx: std::sync::mpsc::Sender<crate::network::ClockCheckResult>,
+    pub(super) clock_check_rx: std::sync::mpsc::Receiver<crate::network::ClockCheckResult>,
+    /// `Some(offset_osc)` when the last consensus said the system clock is off by more than the threshold (true − system, OSCILLATIONS; positive = system behind). Drives the amber "clock off" banner. Tracks the LATEST verdict, not sticky — a corrected clock clears it on the next clean check.
+    pub(super) clock_off: Option<i64>,
+    /// The latest nunc consensus verdict in OSCILLATIONS, kept even when the clock is fine: (offset = true − system, confidence half-width). The update stamp window's forward-fail tiebreak reads this — the "honest clock" consulted exactly when a manifest claims time travel (docs/updates.md staged clock) — and the About page renders it. `None` until the first successful consensus.
+    pub(super) clock_consensus: Option<(i64, i64)>,
+    /// When the last nunc verdict was requested — the hourly discipline cadence (see the tick in status.rs). `None` = never asked, so the first online tick asks.
+    pub(super) clock_last_check: Option<std::time::Instant>,
+    /// Fleet-inbox drain: a one-shot off-thread pull of this identity's pending worker-observed events (bind-attempt alerts, docs/fleet-inbox.md). `drain_fleet_inbox` reads the result and surfaces a notice. Kicked once per attest/resume.
+    pub(super) inbox_check_tx: std::sync::mpsc::Sender<Vec<crate::network::fgtw::FleetInboxEvent>>,
+    /// Blob asks already answered, by the hash of the signed frame: the direct and relay copies of one ask carry the same bytes, so the second copy is dropped however late it lands. Capped by count, never aged.
+    pub(super) attach_asks_seen: std::collections::VecDeque<[u8; 32]>,
+    /// Last keygen pickup scan (spawn_next_pending_keygen runs at 4 Hz, not per vsync).
+    pub(super) last_keygen_pickup: Option<std::time::Instant>,
+    /// Our identity party id, memoized per seed: it is an ed25519 public-key derivation, and the tick asked for it once per contact per vsync (thirty-odd scalar multiplications a frame on an idle phone, 2026-09-10 profile).
+    pub(super) identity_pid_cache: std::cell::Cell<Option<([u8; 32], [u8; 32])>>,
+    /// Unknown device keys that announced a signed transfer at us (StatusUpdate::StrangerFrame), each acted on once per session: the stale-fold edge that re-asks the seed for the contacts in `fleet_asked`. Bounded at 64, oldest out.
+    pub(super) stranger_seen: Vec<[u8; 32]>,
+    /// The fingerprint of the fleet key we held when a sibling's state last failed to open, and whether fgtw.org was asked under it: the first failure asks that sibling for its fan-out, the next under the same key asks fgtw.org (the last rung), and after that nothing more until our key moves.
+    pub(super) fleet_key_sync_for: Option<([u8; 32], bool)>,
+    /// Own-avatar recovery deferred until the fleet settings carry the avatar pin (the pin is what addresses and decrypts the published copy). Cleared once the recovery actually spawns.
+    pub(super) self_avatar_recover_pending: Option<[u8; 32]>,
+    /// Heal thread → tick: a removal rotation WE won landed; the drain runs the winner-only UI-thread follow-up (avatar bearer-pin rotate). Losers adopt the winner's key off-thread and send nothing.
+    pub(super) fleet_rotated_tx: std::sync::mpsc::Sender<()>,
+    /// The fan-out as each key sync saw it (era.rs FanoutSeen): what resolves the fan-out revision a member's lockout re-key waits for.
+    pub(super) fanout_seen_tx: std::sync::mpsc::Sender<era::FanoutSeen>,
+    pub(super) fanout_seen_rx: std::sync::mpsc::Receiver<era::FanoutSeen>,
+    /// Fleet key received during a JOIN, held until attest sets the vault up so it can be persisted (the new device has no storage during the join thread).
+    pub(super) pending_fleet_key: Option<[u8; 32]>,
+    /// A rotation (or other epoch-worthy edge) happened — the next sweep mints a checkpoint.
+    /// Fleet-wide ACTIVE-CLEARER claim (notification design 2026-07-23): the newest (conversation_token, device, osc) claim known — ours or a sibling's, LWW by osc so a new device's claim displaces the old holder without coordination. `None` = nobody claims a screen. A live claim by ANOTHER sibling on a conversation suppresses our ding for its messages (that device is watching); voided when the holder's presence drops (the existing 3-strike offline verdict — crash/sleep coverage without timers).
+    pub(super) fleet_focus_claim: Option<([u8; 32], [u8; 32], i64)>,
+    /// Live photons that arrived ahead of their chain and wait in the gap buffer, by (conversation, eagle time): if the history walk delivers one, it rings as live (conversation.rs) instead of landing silent as recovered history.
+    pub(super) live_gap_rows: Vec<(crate::types::ConversationId, i64)>,
+    /// Count of durable writes queued-but-not-landed across the message + chains writers, with a condvar for the quit drain. The 2026-09-02 vanish: deliberate quit exits the process while a snapshot sits in the writer queue — the typed row dies with it (never-written, not written-then-lost). Every enqueue increments; the writer decrements per consumed item AFTER its write completes and notifies; `drain_durable_writers` blocks the quit edge until zero. Pure edges, no timers — a wedged vault holds the quit honestly rather than silently eating rows.
+    pub(super) durable_pending: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+    /// RAM copy of the vault's fleet key, shared with every key-writer thread. `fleet_key_cached` used to read the vault on EVERY call — and it runs once per inbound history page on the UI thread, where each read stalls behind the async writers' kete commits during a backfill storm (88-559ms status passes = the laggy window drag, field 2026-08-13). Writers refresh this beside each key write; the UI never touches the vault for a key it already holds.
+    pub(super) fleet_key_ram: std::sync::Arc<std::sync::Mutex<Option<[u8; 32]>>>,
+    /// Fold-freshness tripwire pursuit: hp → the claimed tip we are currently refetching against. EDGES, not timers: inserted at spawn, cleared by the fold drain's result (or fetch-error sentinel); while standing, only a strictly newer claim re-fires. Cardinality ≤ roster size (keys come only from matched contacts).
+    pub(super) fleet_tip_pursuit: crate::linear_map::LinearMap<[u8; 32], i64>,
+    /// Last era each peer DEVICE advertised per friendship (index, tag) — the change edge for the stale-era observation (era ratchet stage 2). Runtime only.
+    pub(super) peer_era_seen: crate::linear_map::LinearMap<(crate::types::friendship::FriendshipId, [u8; 32]), (u64, u32)>,
+    /// The era each peer LAST advertised for a friendship (token → (index, tag)): the fleet's era_pull answer is classified against this, not a blanket "ahead".
+    pub(super) era_peer_seen: crate::linear_map::LinearMap<[u8; 32], (u64, u32)>,
+    /// Blob pushes confirmed landed (attach_have), this session.
+    pub(super) attach_confirmed: crate::linear_map::SortedSet<[u8; 32]>,
+    /// The release_tell frame for the manifest held, built once per manifest (stamp, frame).
+    pub(super) peer_release_frame: Option<(i64, Vec<u8>)>,
+    /// Hashes of manifests a peer handed us that are being verified off this thread: the same bytes from a second peer are not verified twice.
+    pub(super) peer_release_verifying: Vec<[u8; 32]>,
+    /// Contacts' devices owed one announce pong for a profile change (avatar or name), consumed by the ping loop (docs/phonebook-web.md "Changes travel to the people who care").
+    pub(super) profile_announce: crate::linear_map::SortedSet<[u8; 32]>,
+    /// The Depart machine's jobs (signing a frame, the approve publish) answer here from their threads.
+    pub(super) flow_tx: std::sync::mpsc::Sender<FlowDone>,
+    pub(super) flow_rx: std::sync::mpsc::Receiver<FlowDone>,
+    /// Each live sibling device's last anti-entropy testimony per conversation, (row_count, row_digest) off its pong's sync records: what the Release warning compares our rows against (holdings::rows_only_here). Runtime only.
+    pub(super) sibling_rows_seen: crate::linear_map::LinearMap<(crate::types::friendship::FriendshipId, [u8; 32]), (u32, [u8; 32])>,
+    /// SIBLING side: answers a presence worker finished, waiting for the UI thread to seal, sign and send.
+    pub(super) holdings_serve_tx: std::sync::mpsc::Sender<holdings::HoldingsServe>,
+    pub(super) holdings_serve_rx: std::sync::mpsc::Receiver<holdings::HoldingsServe>,
+    /// The friendship whose lockout re-key is in flight (era.rs lockout_rekey_step): the next waits while that friend is online.
+    pub(super) lockout_rekey_busy: Option<crate::types::ContactId>,
+    /// Friendships whose lockout re-key could not be proposed while their friend was online: passed over until that friend's next online edge, so one that cannot go never holds the rest.
+    pub(super) lockout_rekey_skip: Vec<crate::types::ContactId>,
+    /// Devices the transport gave up reaching since the last address edge (a relay that said offline): no fetch asks them until a device comes online or a path proves out (`attach_address_edge`). Such an ask proves nothing about the file, so it never counts toward letting a fetch go (the owner's MacBook, 2026-11-24: eight asks at offline devices in two seconds, and the fetch was dropped).
+    pub(super) attach_unreachable: Vec<[u8; 32]>,
+    /// Fleet wave-presence chip: a wave is running on ANOTHER of our devices — `(wave_id, that device's pubkey if the row named it, the friend's handle hash)`. Lit by our fleet's replicated offer/answer rows, cleared by the terminal rows (hangup/decline/busy — the tombstones). Purely informational v1; join/switch reads this state later.
+    pub(super) fleet_wave_elsewhere: Option<([u8; 16], Option<[u8; 32]>, [u8; 32])>,
+    /// The open beam video spool's ticket for the wave in progress (saved only when the user saves beam video, wave/spool.rs) — its keep or its discard decides the file.
+    pub(super) beam_ticket: Option<crate::wave::spool::BeamTicket>,
+    /// Keep-transcode results (worker → UI): a finished N-channel recording posts here for the `wave.audio` row mint. Lazily created on first keep (see `wave_keep_sender`).
+    pub(super) wave_keep_rx: Option<std::sync::mpsc::Receiver<wave_ui::WaveKeepResult>>,
+    pub(super) wave_keep_tx: Option<std::sync::mpsc::Sender<wave_ui::WaveKeepResult>>,
+    /// THE RE-WRAP PASS (attachments.rs `rewrap_gate`, v146): the wrapper hbs of v122–145 rows already handed to it this session, and its job in flight — the replication sweep waits on that job, so a wrapper rebuilt here from a raw copy is never fetched from the fleet.
+    pub(super) rewrap_seen: crate::linear_map::SortedSet<[u8; 32]>,
+    pub(super) rewrap_rx: Option<std::sync::mpsc::Receiver<()>>,
+    /// A wave just started with no reachable address for this device: the next tick pushes our record to it and sweeps presence (set from the engine-start path, which holds only &self).
+    pub(super) wave_needs_addresses: std::cell::Cell<Option<[u8; 32]>>,
+    /// The one live wave (docs/waves.md) — None = no wave. Singular by design (v1); a second inbound offer gets an automatic Busy.
+    pub(super) active_wave: Option<crate::wave::ActiveWave>,
+    /// The one live GROUP wave (docs/group-waves.md) — a device is in one wave at a time, a molecule's or a pair's.
+    pub(super) group_wave: Option<group_wave::GroupWave>,
+    /// Group waves running in our groups that this device is not in, one per group: what joining one needs (group_wave::LiveGroupWave).
+    pub(super) live_group_waves: Vec<group_wave::LiveGroupWave>,
 }
 
 impl Core {
     pub(super) fn new() -> Self {
+        let (holdings_tx, holdings_rx) = std::sync::mpsc::channel();
+        let (flow_tx, flow_rx) = std::sync::mpsc::channel();
+        let (fanout_seen_tx, fanout_seen_rx) = std::sync::mpsc::channel();
+        // The fleet key's RAM copy sits inside this Arc for the life of the process, so its address never moves: pinned out of swap once, here (CSTV-08).
+        let fleet_key_ram = std::sync::Arc::new(std::sync::Mutex::new(None));
+        crate::crypto::pin_in_ram("the fleet key", &*fleet_key_ram);
         Self {
             peer_store: None,
             peer_persist_dirty: false,
@@ -688,6 +823,122 @@ impl Core {
             portmap_stop: None,
             our_lan_ip: None,
             registry_converged_fold: Vec::new(),
+            clutch_keygen_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            clutch_keygen_rx: std::sync::mpsc::channel().1,
+            clutch_kem_encap_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            clutch_ceremony_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            clutch_kem_decap_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            avatar_dl_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            avatar_dl_rx: std::sync::mpsc::channel().1,
+            attach_installed_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            attach_prepared_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            presence_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            hist_opened_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            chain_sync_opened_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            braid_rx_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            molecule_held_frames: Vec::new(),
+            braid_tx_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            avatar_dl_started: crate::linear_map::SortedSet::new(),
+            avatar_local_started: crate::linear_map::SortedSet::new(),
+            avatar_req_pending: crate::linear_map::LinearMap::new(),
+            avatar_want_sent: crate::linear_map::SortedSet::new(),
+            era_index_seen: crate::linear_map::LinearMap::new(),
+            era_unknown_frames: crate::linear_map::LinearSet::new(),
+            pending_minter: crate::linear_map::LinearMap::new(),
+            molecule_mint_after_cutover: crate::linear_map::LinearSet::new(),
+            clock_check_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            clock_check_rx: std::sync::mpsc::channel().1,
+            clock_off: None,
+            clock_consensus: None,
+            clock_last_check: None,
+            inbox_check_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            attach_asks_seen: std::collections::VecDeque::new(),
+            last_keygen_pickup: None,
+            identity_pid_cache: std::cell::Cell::new(None),
+            stranger_seen: Vec::new(),
+            fleet_key_sync_for: None,
+            self_avatar_recover_pending: None,
+            fleet_rotated_tx: {
+                let (tx, _) = std::sync::mpsc::channel();
+                tx
+            },
+            fanout_seen_tx,
+            fanout_seen_rx,
+            pending_fleet_key: None,
+            fleet_focus_claim: None,
+            live_gap_rows: Vec::new(),
+            durable_pending: std::sync::Arc::new((
+                std::sync::Mutex::new(0),
+                std::sync::Condvar::new(),
+            )),
+            fleet_key_ram,
+            fleet_tip_pursuit: crate::linear_map::LinearMap::new(),
+            peer_era_seen: crate::linear_map::LinearMap::new(),
+            era_peer_seen: crate::linear_map::LinearMap::new(),
+            attach_confirmed: crate::linear_map::SortedSet::new(),
+            peer_release_frame: None,
+            peer_release_verifying: Vec::new(),
+            profile_announce: crate::linear_map::SortedSet::new(),
+            flow_tx,
+            flow_rx,
+            sibling_rows_seen: crate::linear_map::LinearMap::new(),
+            holdings_serve_tx: holdings_tx,
+            holdings_serve_rx: holdings_rx,
+            lockout_rekey_busy: None,
+            lockout_rekey_skip: Vec::new(),
+            attach_unreachable: Vec::new(),
+            fleet_wave_elsewhere: None,
+            beam_ticket: None,
+            wave_keep_rx: None,
+            wave_keep_tx: None,
+            rewrap_seen: crate::linear_map::SortedSet::new(),
+            rewrap_rx: None,
+            wave_needs_addresses: std::cell::Cell::new(None),
+            active_wave: None,
+            group_wave: None,
+            live_group_waves: Vec::new(),
         }
     }
 }

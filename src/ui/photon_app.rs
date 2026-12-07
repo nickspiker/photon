@@ -1826,29 +1826,11 @@ pub struct PhotonApp {
     contact_pubkeys: crate::network::status::ContactPubkeys,
     /// Pairwise pong-seal keys (peer DEVICE pubkey → key), shared with the checker thread: it seals each outgoing pong's sensitive tail (sync rows + name + avatar pin) to the pinging device and opens inbound tails with the responder's entry. Derived HERE on the UI thread — friend keys from the static identity DH, sibling keys from the shared identity seed + the sorted device pair — so the identity seed itself never enters the RX worker (secret-memory hygiene). Kept in lockstep with `contact_pubkeys`: the same reseed walk refills both.
     pong_seal_keys: crate::network::status::PongSealKeys,
-    /// Background CLUTCH keypair-generation results (the 8 ephemeral keypairs per ceremony). Drained in `tick` → stores keypairs on the contact + flips it to a ready-to-offer state.
-    clutch_keygen_tx: std::sync::mpsc::Sender<crate::network::ClutchKeygenResult>,
-    clutch_keygen_rx: std::sync::mpsc::Receiver<crate::network::ClutchKeygenResult>,
-    /// Background KEM-encapsulation results (responder's reply to an offer). Drained in `tick` → sends the KEM response.
-    clutch_kem_encap_tx: std::sync::mpsc::Sender<crate::network::ClutchKemEncapResult>,
-    /// Background ceremony-completion results (avalanche-expand → friendship chains + eggs proof). Drained in `tick` → sends complete, marks the contact CLUTCH-complete.
-    clutch_ceremony_tx: std::sync::mpsc::Sender<crate::network::ClutchCeremonyResult>,
-    /// KEM-decap job channel — the fourth CLUTCH job stage (2026-08-15): opening a peer's KEM response is 8 PQ decapsulations and ran inline in three drain arms, the last non-UI work on the UI thread.
-    clutch_kem_decap_tx: std::sync::mpsc::Sender<crate::network::ClutchKemDecapResult>,
-    /// Peer-avatar background downloads (fetched from FGTW by handle, off the UI thread). The result carries the decoded VSF-RGB pixels (or None if the peer has no avatar / fetch failed); the drain in `check_status_updates` colour-converts and installs them on the matching contact.
-    avatar_dl_tx: std::sync::mpsc::Sender<crate::ui::avatar::AvatarDownloadResult>,
-    avatar_dl_rx: std::sync::mpsc::Receiver<crate::ui::avatar::AvatarDownloadResult>,
-    /// Attachment blobs verified + stored OFF the UI thread: the receive arm hands (sealed, key, hash, seed) to a worker that AEAD-opens the whole blob, checks its content hash, and writes it to blob storage — all heavy on the render thread inline (an arbitrary-size file). The worker posts back here on success; the drain sends the attach_have confirm (needs the keypair + checker) and clears the compose wrap.
-    attach_installed_tx: std::sync::mpsc::Sender<AttachInstalled>,
-    /// Picked files prepared off-thread (sniff + dims + micro preview) — the drain sends them.
-    attach_prepared_tx: std::sync::mpsc::Sender<AttachPrepared>,
     /// Decoded attachment pictures by hash (preview blobs and Original decodes): (w, h, packed display pixels); None = decode failed, don't ask again this session.
     img_cache: crate::linear_map::SortedMap<[u8; 32], Option<(usize, usize, Vec<Px>)>>,
     img_pending: crate::linear_map::SortedSet<[u8; 32]>,
     img_decoded_tx: std::sync::mpsc::Sender<([u8; 32], Option<(usize, usize, Vec<Px>)>)>,
     img_decoded_rx: std::sync::mpsc::Receiver<([u8; 32], Option<(usize, usize, Vec<Px>)>)>,
-    /// Presence probes landed (viewer.rs drain_presence_probes) — the wrap re-measures and the screen repaints.
-    presence_tx: std::sync::mpsc::Sender<()>,
     /// The viewer's decode from the worker — opsin's folded `Loaded`, or why it failed (viewer.rs drain_img_view).
     img_view_tx: std::sync::mpsc::Sender<([u8; 32], Result<opsin::view::Loaded, String>)>,
     img_view_rx: std::sync::mpsc::Receiver<([u8; 32], Result<opsin::view::Loaded, String>)>,
@@ -1866,32 +1848,12 @@ pub struct PhotonApp {
     viewer_base: HitId,
     /// The replayed wave screen (replay.rs): open over the conversation while Some; its hit slots start at `replay_base`.
     wave_replay: Option<replay::WaveReplay>,
-    /// The open beam video spool's ticket for the wave in progress (saved only when the user saves beam video, wave/spool.rs) — its keep or its discard decides the file.
-    beam_ticket: Option<crate::wave::spool::BeamTicket>,
     replay_base: HitId,
     viewer_view_base: HitId,
-    /// History pages opened off-thread (see HistPageOpened) — the drain merges; merging is the cheap half since the (timestamp, content-hash) index landed.
-    hist_opened_tx: std::sync::mpsc::Sender<HistPageOpened>,
-    /// Sibling chain_sync blobs opened off-thread (see ChainSyncOpened) — the drain adopts.
-    chain_sync_opened_tx: std::sync::mpsc::Sender<ChainSyncOpened>,
-    /// Chat-frame braid decrypts finished off-thread (see BraidRxDecrypted) — the drain commits.
-    braid_rx_tx: std::sync::mpsc::Sender<BraidRxDecrypted>,
     /// Gap-refill replays minted by commit_braid_rx: buffered frames whose predecessor just committed, re-entering the arm's full gates ahead of new channel items (FIFO — a refilled N+1 processes before anything newer).
     chat_replay_queue: std::collections::VecDeque<crate::network::status::StatusUpdate>,
-    /// GROUP frames from a signer the roster did not name yet, per group, replayed thru `chat_replay_queue` when that roster's standing set moves (molecules.rs `hold_molecule_frame`).
-    molecule_held_frames: Vec<(crate::types::molecule::MoleculeId, crate::network::status::StatusUpdate)>,
     /// GROUP frames as their authors signed them, per group (molecules.rs `store_group_frame`): what a member hands on to another member who missed them while the author is away.
     molecule_frames: Vec<molecules::GroupFrame>,
-    /// Send braid encrypts finished off-thread (see BraidTxEncrypted) — the drain commits.
-    braid_tx_tx: std::sync::mpsc::Sender<BraidTxEncrypted>,
-    /// Handles we've already kicked an avatar download for this session, so we don't re-spawn a fetch every time a conversation is reopened or the contact list re-renders.
-    avatar_dl_started: crate::linear_map::SortedSet<[u8; 32]>,
-    /// Handles whose held copy alone was read this session (`spawn_avatar_download_with` for a contact with no device key yet): the whole fetch still runs once a device is known.
-    avatar_local_started: crate::linear_map::SortedSet<[u8; 32]>,
-    /// Mutual peers we've sent a direct P2P AvatarRequest to, mapped to the eagle-time we sent it. The per-tick sweep asks each mutual peer once, then — if no AvatarResponse has installed an avatar within `AVATAR_P2P_FALLBACK_OSC` — falls back to FGTW. So a friend's avatar comes from the friend first, and FGTW only covers the case where the friend is offline or avatar-less.
-    avatar_req_pending: crate::linear_map::LinearMap<[u8; 32], i64>,
-    /// Friends whose picture we asked our siblings for this session (want_avatar_from_siblings): once each.
-    avatar_want_sent: crate::linear_map::SortedSet<[u8; 32]>,
     /// Our own picture asked of our siblings (want_own_avatar_from_siblings): which siblings, at which fleet `profile.avatar_ts` (conversation.rs OwnAvatarAsk).
     own_avatar_asked: conversation::OwnAvatarAsk,
     /// Fleet-first keygen gate edge state — true while the gate is actively holding friend keygens (logs the hold and the release ONCE each, not per tick).
@@ -1900,14 +1862,6 @@ pub struct PhotonApp {
     bond_rows: Vec<BondRow>,
     /// Bonds edits not sent yet, (group, party): an invite to send, or an open invite to withdraw. They go out when the Bonds page is left (Nick 2026-10-24), so selecting and unselecting is free until then.
     bonds_staged: Vec<(crate::types::molecule::MoleculeId, [u8; 32])>,
-    /// The highest era index ever seen for each conversation (adverts, deliveries, answers): a newly minted era goes past every one of them (bonds.rs `era_index_floor`). RAM only, refilled by the next advert.
-    era_index_seen: crate::linear_map::LinearMap<crate::types::FriendshipId, u64>,
-    /// (chains id, era tag) of frames dropped for an era we do not hold that already went to the era-mismatch heal: one heal per new unknown tag, never one per frame.
-    era_unknown_frames: crate::linear_map::LinearSet<(crate::types::FriendshipId, u32)>,
-    /// Who minted each conversation's pending era — two members minting the same index converge on the LOWER party's.
-    pending_minter: crate::linear_map::LinearMap<crate::types::FriendshipId, [u8; 32]>,
-    /// Groups whose next mint waits for the pending era to cut over (a leave or cadence edge that landed mid-mint): minted in `after_molecule_cutover`.
-    molecule_mint_after_cutover: crate::linear_map::LinearSet<crate::types::molecule::MoleculeId>,
     /// Last `[` Press timestamp; `None` until first press. Combined with `chord_lb_release` decides whether `[` is currently held — see `brackets_held`.
     chord_lb_press: Option<Instant>,
     /// Last `[` Release timestamp. `None` until first release.
@@ -1938,19 +1892,8 @@ pub struct PhotonApp {
     ready_toast: Option<String>,
     /// The FULL screen state the toast was first RENDERED on — captured lazily by the tick; any mismatch means the user navigated, which clears the toast (screen change = acknowledgement). The whole AppState VALUE, not its discriminant: every Settings page shares one discriminant, so page-to-page navigation inside the panel never cleared ("changing from page to page in settings doesn't clear the toast").
     ready_toast_screen: Option<AppState>,
-    /// nunc-time clock sanity check: result channel + drain. The worker (one-shot, off-thread) posts the consensus-vs-system offset here; `drain_clock_check` reads it and updates `clock_off`.
-    clock_check_tx: std::sync::mpsc::Sender<crate::network::ClockCheckResult>,
-    clock_check_rx: std::sync::mpsc::Receiver<crate::network::ClockCheckResult>,
-    /// `Some(offset_osc)` when the last consensus said the system clock is off by more than the threshold (true − system, OSCILLATIONS; positive = system behind). Drives the amber "clock off" banner. Tracks the LATEST verdict, not sticky — a corrected clock clears it on the next clean check.
-    clock_off: Option<i64>,
-    /// The latest nunc consensus verdict in OSCILLATIONS, kept even when the clock is fine: (offset = true − system, confidence half-width). The update stamp window's forward-fail tiebreak reads this — the "honest clock" consulted exactly when a manifest claims time travel (docs/updates.md staged clock) — and the About page renders it. `None` until the first successful consensus.
-    clock_consensus: Option<(i64, i64)>,
     /// Watches the wall clock against the monotonic clock; a gross unexplained jump (NTP step, long sleep, or an adversary moving the clock after boot) triggers a fresh consensus re-check.
     clock_jump: crate::network::ClockJumpDetector,
-    /// When the last nunc verdict was requested — the hourly discipline cadence (see the tick in status.rs). `None` = never asked, so the first online tick asks.
-    clock_last_check: Option<std::time::Instant>,
-    /// Fleet-inbox drain: a one-shot off-thread pull of this identity's pending worker-observed events (bind-attempt alerts, docs/fleet-inbox.md). `drain_fleet_inbox` reads the result and surfaces a notice. Kicked once per attest/resume.
-    inbox_check_tx: std::sync::mpsc::Sender<Vec<crate::network::fgtw::FleetInboxEvent>>,
     /// FGTW connectivity state — flipped by `HandleQuery::try_recv_online`. Drives the top-left chrome orb's colour (red offline / green online). Starts false; the background worker reports the first real status within the first second of launch.
     online: bool,
     /// What the orb's ring last showed for network_reachable (online or a peer heard): the tick moves the ring on its edge.
@@ -2050,8 +1993,6 @@ pub struct PhotonApp {
     express_seen: Vec<[u8; 24]>,
     /// Android keep hold: +1 = a keep transcode started (hold a partial wake lock), −1 = it finished (release), 0 = nothing; polled by Kotlin each frame like the session broadcast.
     pub pending_keep_hold: i8,
-    /// A wave just started with no reachable address for this device: the next tick pushes our record to it and sweeps presence (set from the engine-start path, which holds only &self).
-    wave_needs_addresses: std::cell::Cell<Option<[u8; 32]>>,
     /// The last frame the ACTIVE wave screen was repainted for its own sake: the timer, the live stats and the ring change at most once a second (Nick 2026-09-12: "wave screen should update at most every second").
     last_wave_redraw: Option<std::time::Instant>,
     /// The beam picture generation the compact bar's thumbnail last painted (`beam_session::PICTURE_GEN`): minimised, a new picture is the edge that repaints the scene, every fourth one, so the thumbnail moves without the whole frame redrawing at the camera's rate under someone typing.
@@ -2059,15 +2000,6 @@ pub struct PhotonApp {
     /// THE FLEET HOLDS EVERYTHING (Nick 2026-10-07): the replication sweep's edges — rows arrived (the total row count moved), presence probes landed, the network went unmetered — each sets this, and one sweep runs per edge. `replicate_rows_seen` / `replicate_metered` are the remembered sides of the first and last edge.
     replicate_dirty: bool,
     replicate_rows_seen: usize,
-    /// THE RE-WRAP PASS (attachments.rs `rewrap_gate`, v146): the wrapper hbs of v122–145 rows already handed to it this session, and its job in flight — the replication sweep waits on that job, so a wrapper rebuilt here from a raw copy is never fetched from the fleet.
-    rewrap_seen: crate::linear_map::SortedSet<[u8; 32]>,
-    rewrap_rx: Option<std::sync::mpsc::Receiver<()>>,
-    /// Blob asks already answered, by the hash of the signed frame: the direct and relay copies of one ask carry the same bytes, so the second copy is dropped however late it lands. Capped by count, never aged.
-    attach_asks_seen: std::collections::VecDeque<[u8; 32]>,
-    /// Last keygen pickup scan (spawn_next_pending_keygen runs at 4 Hz, not per vsync).
-    last_keygen_pickup: Option<std::time::Instant>,
-    /// Our identity party id, memoized per seed: it is an ed25519 public-key derivation, and the tick asked for it once per contact per vsync (thirty-odd scalar multiplications a frame on an idle phone, 2026-09-10 profile).
-    identity_pid_cache: std::cell::Cell<Option<([u8; 32], [u8; 32])>>,
     /// `true` while an add-friend FGTW search is in flight (between `submit_add_friend` firing `hq.search` and `on_search_result` landing). Drives the rotating-hourglass-over-the-plus-button cue.
     add_in_flight: bool,
     /// Hourglass rotation in degrees, advanced with a stochastic wobble each tick while `add_in_flight`.
@@ -2099,8 +2031,6 @@ pub struct PhotonApp {
     add_device_wordcheck_text: String,
     /// AddDevice flow: base hit id for the tappable candidate rows (BLE/tap select). Row `i` stamps `add_candidate_hit_base + i`; up to 8 rows.
     add_candidate_hit_base: HitId,
-    /// Unknown device keys that announced a signed transfer at us (StatusUpdate::StrangerFrame), each acted on once per session: the stale-fold edge that re-asks the seed for the contacts in `fleet_asked`. Bounded at 64, oldest out.
-    stranger_seen: Vec<[u8; 32]>,
     /// Diagnostics "Submit" flow: result of the off-thread log upload to FGTW (blocking HTTP over up to 16 MiB). `Ok(())` → "Log sent" toast; `Err` → the reason. Drained in tick.
     log_submit_rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     log_submit_tx: Option<std::sync::mpsc::Sender<Result<(), String>>>,
@@ -2110,15 +2040,6 @@ pub struct PhotonApp {
     log_submitted_len: Option<u64>,
     /// Stop flag for the NEW device's join thread — set true when the user cancels join mode so the thread quits re-posting its request (a zombie re-poster would race a later attempt for the inbox slot).
     add_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// The fingerprint of the fleet key we held when a sibling's state last failed to open, and whether fgtw.org was asked under it: the first failure asks that sibling for its fan-out, the next under the same key asks fgtw.org (the last rung), and after that nothing more until our key moves.
-    fleet_key_sync_for: Option<([u8; 32], bool)>,
-    /// Own-avatar recovery deferred until the fleet settings carry the avatar pin (the pin is what addresses and decrypts the published copy). Cleared once the recovery actually spawns.
-    self_avatar_recover_pending: Option<[u8; 32]>,
-    /// Heal thread → tick: a removal rotation WE won landed; the drain runs the winner-only UI-thread follow-up (avatar bearer-pin rotate). Losers adopt the winner's key off-thread and send nothing.
-    fleet_rotated_tx: std::sync::mpsc::Sender<()>,
-    /// The fan-out as each key sync saw it (era.rs FanoutSeen): what resolves the fan-out revision a member's lockout re-key waits for.
-    fanout_seen_tx: std::sync::mpsc::Sender<era::FanoutSeen>,
-    fanout_seen_rx: std::sync::mpsc::Receiver<era::FanoutSeen>,
     /// Off-thread contact-fleet refresh results: (contact handle_proof, current member pubkeys folded from their chain, chain-tip eagle time). Drained in tick into the matching contact's `fleet_members`, gated on the tip being fresher than the last adopted one, then `reseed_contact_pubkeys`. Lets a friend's NEW device be honoured — and a REMOVED device revoked — without waiting for our next launch.
     contact_members_rx:
         Option<std::sync::mpsc::Receiver<([u8; 32], Vec<[u8; 32]>, i64, [u8; 32], bool, bool)>>,
@@ -2181,21 +2102,8 @@ pub struct PhotonApp {
     add_join_words: Option<String>,
     /// Join flow: progress from the off-thread request-post + matched/membership poll.
     add_join_rx: Option<std::sync::mpsc::Receiver<JoinUpdate>>,
-    /// Fleet key received during a JOIN, held until attest sets the vault up so it can be persisted (the new device has no storage during the join thread).
-    pending_fleet_key: Option<[u8; 32]>,
-    /// A rotation (or other epoch-worthy edge) happened — the next sweep mints a checkpoint.
-    /// Fleet-wide ACTIVE-CLEARER claim (notification design 2026-07-23): the newest (conversation_token, device, osc) claim known — ours or a sibling's, LWW by osc so a new device's claim displaces the old holder without coordination. `None` = nobody claims a screen. A live claim by ANOTHER sibling on a conversation suppresses our ding for its messages (that device is watching); voided when the holder's presence drops (the existing 3-strike offline verdict — crash/sleep coverage without timers).
-    fleet_focus_claim: Option<([u8; 32], [u8; 32], i64)>,
     /// Fleet ATTENTION holder (2026-08-18): the device with the human's newest input, (device_pubkey, osc), LWW by osc with device-byte tie-break, Lamport-bumped at the sender so local input supersedes any clock skew. `None` = bootstrap/single-device — every gate defaults to legacy behavior. Frames flow only on the transition edge (a NON-holder receives qualifying input), so the fleet is silent while the human stays put. Both ding-suppression gates require holding attention: a parked-but-focused screen must not silently discharge alert duty while the human is demonstrably at another device. RAM-only; dies with the session. Mutate ONLY thru set_fleet_attention (it mirrors the desktop banner-gate atomic).
     fleet_attention: Option<([u8; 32], i64)>,
-    /// The one live wave (docs/waves.md) — None = no wave. Singular by design (v1); a second inbound offer gets an automatic Busy.
-    active_wave: Option<crate::wave::ActiveWave>,
-    /// The one live GROUP wave (docs/group-waves.md) — a device is in one wave at a time, a molecule's or a pair's.
-    group_wave: Option<group_wave::GroupWave>,
-    /// Group waves running in our groups that this device is not in, one per group: what joining one needs (group_wave::LiveGroupWave).
-    live_group_waves: Vec<group_wave::LiveGroupWave>,
-    /// Live photons that arrived ahead of their chain and wait in the gap buffer, by (conversation, eagle time): if the history walk delivers one, it rings as live (conversation.rs) instead of landing silent as recovered history.
-    live_gap_rows: Vec<(crate::types::ConversationId, i64)>,
     /// Wave overlay controls — retained fluor Buttons (no hand-rolled pills). Painted front-first on EVERY screen (a ring must be answerable from wherever the user is — docs/waves.md); registered cross-screen in `visit_app_widgets` so hover/press/dispatch ride the same walk as every other Button. `wave_status_btn` is the compact bar's chip: a label while the panel shows, and minimised the tap that brings the panel back (walked and stamped only then). `wave_start_btn` = ☎ Wave (conversation, no live wave); `wave_action_btn` = Answer / Hang up / Keep (phase decides the verb); `wave_decline_btn` = Decline / Delete (ringing/ended only).
     wave_status_btn: Option<Button>,
     wave_start_btn: Option<Button>,
@@ -2259,8 +2167,6 @@ pub struct PhotonApp {
     /// The ONE long-lived OS clipboard handle (desktop). X11/Wayland clipboards are OWNERSHIP-based: the copying app must stay alive serving the selection, and arboard's ownership dies with the instance — the old create-set-drop pattern lost ~48 of every 50 copies (field 2026-09-02, Nick pressing copy fifty times); the strays that landed were a clipboard manager snatching the selection inside the drop window. Lazily created, recreated once on a set/get failure.
     #[cfg(not(any(target_os = "android", target_os = "ferros")))]
     clipboard: Option<arboard::Clipboard>,
-    /// Count of durable writes queued-but-not-landed across the message + chains writers, with a condvar for the quit drain. The 2026-09-02 vanish: deliberate quit exits the process while a snapshot sits in the writer queue — the typed row dies with it (never-written, not written-then-lost). Every enqueue increments; the writer decrements per consumed item AFTER its write completes and notifies; `drain_durable_writers` blocks the quit edge until zero. Pure edges, no timers — a wedged vault holds the quit honestly rather than silently eating rows.
-    durable_pending: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
     /// The message writer's durable verdicts riding back to the UI thread — drained each status pass (drain_persist_done): success flips the named rows bright + releases their sibling push; failure toasts and leaves them faint. The (tx, rx) pair lives for the whole app so a respawned writer keeps the same return path.
     persist_done: (
         std::sync::mpsc::Sender<MessagesDurableVerdict>,
@@ -2276,8 +2182,6 @@ pub struct PhotonApp {
     >,
     /// Last zoom value actually persisted. A touch device saves on the pinch-release edge (FluorApp::on_zoom_end, from Android's onScaleEnd or ferros's first finger up); desktop saves on modifier release. This tracker suppresses redundant re-saves of the restored value.
     zoom_saved_ru: f32,
-    /// RAM copy of the vault's fleet key, shared with every key-writer thread. `fleet_key_cached` used to read the vault on EVERY call — and it runs once per inbound history page on the UI thread, where each read stalls behind the async writers' kete commits during a backfill storm (88-559ms status passes = the laggy window drag, field 2026-08-13). Writers refresh this beside each key write; the UI never touches the vault for a key it already holds.
-    fleet_key_ram: std::sync::Arc<std::sync::Mutex<Option<[u8; 32]>>>,
     /// Our own avatar's fgtw.org sync is owed since the attest: run once nobody here can hand it to us (no live sibling), the seed being the last rung (owner 2026-11-29).
     needs_avatar_sync: bool,
     /// This device's avatar in BT.2020 γ=2.0 u8 RGB, sized `crate::avatar::AVATAR_SIZE × AVATAR_SIZE × 3`. `None` until `on_query_result` pulls one from local storage (no saved avatar = stays `None`, Ready screen falls back to the grey placeholder).
@@ -2440,8 +2344,6 @@ pub struct PhotonApp {
     link_consent: Option<String>,
     /// Hit base for the consent pills: +0 Open, +1 Copy, +2 Cancel.
     link_consent_base: HitId,
-    /// Fold-freshness tripwire pursuit: hp → the claimed tip we are currently refetching against. EDGES, not timers: inserted at spawn, cleared by the fold drain's result (or fetch-error sentinel); while standing, only a strictly newer claim re-fires. Cardinality ≤ roster size (keys come only from matched contacts).
-    fleet_tip_pursuit: crate::linear_map::LinearMap<[u8; 32], i64>,
     /// Hit id for the selected message's "copy" pill inside the details strip.
     msg_copy_id: HitId,
     /// Base hit id for the rest of the details-strip action pills (span 8): 0=reply, 1=edit, 2=resend, 3=delete. Copy keeps its own id above.
@@ -2518,10 +2420,6 @@ pub struct PhotonApp {
     safe_laid: Option<crate::ui::SafeCircle>,
     /// The launch form's extra lift (`launch_lift_below`) the layout was last made for.
     lift_below_laid: f32,
-    /// Last era each peer DEVICE advertised per friendship (index, tag) — the change edge for the stale-era observation (era ratchet stage 2). Runtime only.
-    peer_era_seen: crate::linear_map::LinearMap<(crate::types::friendship::FriendshipId, [u8; 32]), (u64, u32)>,
-    /// The era each peer LAST advertised for a friendship (token → (index, tag)): the fleet's era_pull answer is classified against this, not a blanket "ahead".
-    era_peer_seen: crate::linear_map::LinearMap<[u8; 32], (u64, u32)>,
     /// Base hit id for the settings stub action pills (immediate-mode Buttons — Add device, Lock, Shred, Snapshot, …). Each page draws its pills over a small contiguous slice of this range; clicks land here and log a stub line. Allocated in `init` with a fixed span.
     settings_btn_base: HitId,
     /// The Vault page's snapshot (fetched on page entry and on Refresh — event edges, never a cadence) and its worker channel.
@@ -2534,8 +2432,6 @@ pub struct PhotonApp {
     settings_theme_dropdown: Option<Dropdown>,
     /// Appearance-page zoom / text-size control — a real fluor `Slider`.
     settings_zoom_slider: Option<fluor::widgets::Slider>,
-    /// Blob pushes confirmed landed (attach_have), this session.
-    attach_confirmed: crate::linear_map::SortedSet<[u8; 32]>,
     /// Files whose transfer bar showed this session — when the transfer completes, the row turns green and the bar runs edge to edge (Nick 2026-10-07, "when the progress completes, turn the entire row green, remove the margin trim on the progress bar to indicate it's done"). Session-scoped: a file that was already whole before this session never had a bar, so it shows no finish.
     attach_bar_shown: crate::linear_map::SortedSet<[u8; 32]>,
     /// Android: set when the paperclip asks for the system file picker; drained by nativePollAttachPicker.
@@ -2684,8 +2580,6 @@ pub struct PhotonApp {
     fleet_unlock_armed: Option<[u8; 32]>,
     /// Hit id for the Locked dead-end screen's retry pill ("unlocked from another device? tap to retry") — returns to the normal bound-resume launch entry; the handle is only ever typed on the standard attest screen, never on the dead-end itself.
     locked_retry_hit: HitId,
-    /// Keep-transcode results (worker → UI): a finished N-channel recording posts here for the `wave.audio` row mint. Lazily created on first keep (see `wave_keep_sender`).
-    wave_keep_rx: Option<std::sync::mpsc::Receiver<wave_ui::WaveKeepResult>>,
     /// Wave-card envelopes by SOURCE hash: an env blob's hash maps to a one-entry vec (that party's tensor); a recording's hash maps to the audio-derived per-channel vec. None = the load/parse failed (a durable miss, not a respawn loop). Session cache.
     wave_env: crate::linear_map::SortedMap<[u8; 32], Option<Vec<std::sync::Arc<crate::wave::wave_env::WaveEnv>>>>,
     /// Loads in flight (one per hash).
@@ -2698,17 +2592,10 @@ pub struct PhotonApp {
     music_play: Option<music_play::MusicPlay>,
     wave_env_tx: Option<std::sync::mpsc::Sender<([u8; 32], Option<Vec<crate::wave::wave_env::WaveEnv>>)>>,
     wave_env_rx: Option<std::sync::mpsc::Receiver<([u8; 32], Option<Vec<crate::wave::wave_env::WaveEnv>>)>>,
-    wave_keep_tx: Option<std::sync::mpsc::Sender<wave_ui::WaveKeepResult>>,
     /// Latest APPLY outcome (download/install) for the status line — event-shown, interaction-cleared.
     update_status: Option<String>,
-    /// The release_tell frame for the manifest held, built once per manifest (stamp, frame).
-    peer_release_frame: Option<(i64, Vec<u8>)>,
-    /// Hashes of manifests a peer handed us that are being verified off this thread: the same bytes from a second peer are not verified twice.
-    peer_release_verifying: Vec<[u8; 32]>,
     /// Session dedup for the "update available" toast — the version already announced, so a 6-hourly re-check doesn't re-toast the same release.
     update_toasted: Option<(usize, usize, usize)>,
-    /// Contacts' devices owed one announce pong for a profile change (avatar or name), consumed by the ping loop (docs/phonebook-web.md "Changes travel to the people who care").
-    profile_announce: crate::linear_map::SortedSet<[u8; 32]>,
     /// Android: a hash-verified APK is staged — the JNI poll hands this path to Kotlin, which fires the system installer (the second click).
     #[cfg(target_os = "android")]
     pub pending_apk_install: Option<String>,
@@ -2748,9 +2635,6 @@ pub struct PhotonApp {
     security_wrong: bool,
     /// A device leaving its fleet, both halves (fgtw::flow::depart, shared with ferros): our own request and a sibling's request awaiting this person. Made at the first fold of our chain; its state rests in the vault (`depart_state`).
     depart: Option<fgtw::flow::depart::Depart>,
-    /// The Depart machine's jobs (signing a frame, the approve publish) answer here from their threads.
-    flow_tx: std::sync::mpsc::Sender<FlowDone>,
-    flow_rx: std::sync::mpsc::Receiver<FlowDone>,
     /// LEAVER side: our outstanding request is served over NFC (Android HCE) while it stands, so a tap of a fleet device approves it. Dropping the guard stops serving.
     depart_nfc_serve: Option<crate::network::pairing_nfc::ServeGuard>,
     /// LEAVER side: a fleet device denied our last request. The Security page says so until a new request is made. RAM only.
@@ -2759,28 +2643,15 @@ pub struct PhotonApp {
     depart_nfc_reader: bool,
     /// The Security page's unbind is asked: the handle box is open under it and the Depart machine waits on the typed handle (fgtw::flow::depart::Removal::TypeHandle).
     settings_removeshred_armed: bool,
-    /// Each live sibling device's last anti-entropy testimony per conversation, (row_count, row_digest) off its pong's sync records: what the Release warning compares our rows against (holdings::rows_only_here). Runtime only.
-    sibling_rows_seen: crate::linear_map::LinearMap<(crate::types::friendship::FriendshipId, [u8; 32]), (u32, [u8; 32])>,
     release_unsynced_dirty: bool,
-    /// SIBLING side: answers a presence worker finished, waiting for the UI thread to seal, sign and send.
-    holdings_serve_tx: std::sync::mpsc::Sender<holdings::HoldingsServe>,
-    holdings_serve_rx: std::sync::mpsc::Receiver<holdings::HoldingsServe>,
     /// This Photon's own Sign out on the alias alone: armed by the first tap, running off the UI thread after the second.
     alias_sign_out_armed: bool,
-    /// The friendship whose lockout re-key is in flight (era.rs lockout_rekey_step): the next waits while that friend is online.
-    lockout_rekey_busy: Option<crate::types::ContactId>,
-    /// Friendships whose lockout re-key could not be proposed while their friend was online: passed over until that friend's next online edge, so one that cannot go never holds the rest.
-    lockout_rekey_skip: Vec<crate::types::ContactId>,
     /// WHAT THIS DEVICE KEEPS (keep.rs): the Vault page's six limit sliders (age, size per kind), the one under the finger, the limits as loaded, and the trim in flight (another edge during it runs one more).
     keep_sliders: Vec<fluor::widgets::Slider>,
     keep_drag: Option<usize>,
     space_launch_checked: bool,
-    /// Devices the transport gave up reaching since the last address edge (a relay that said offline): no fetch asks them until a device comes online or a path proves out (`attach_address_edge`). Such an ask proves nothing about the file, so it never counts toward letting a fetch go (the owner's MacBook, 2026-11-24: eight asks at offline devices in two seconds, and the fetch was dropped).
-    attach_unreachable: Vec<[u8; 32]>,
     /// wave_ids THIS device dialed this session — the license for the stray-answer loud-kill (wave_ui Answer arm): a device that never dialed must never hang up the friend. RAM-only on purpose; a few entries per session, never pruned.
     dialed_wave_ids: crate::linear_map::SortedSet<[u8; 16]>,
-    /// Fleet wave-presence chip: a wave is running on ANOTHER of our devices — `(wave_id, that device's pubkey if the row named it, the friend's handle hash)`. Lit by our fleet's replicated offer/answer rows, cleared by the terminal rows (hangup/decline/busy — the tombstones). Purely informational v1; join/switch reads this state later.
-    fleet_wave_elsewhere: Option<([u8; 16], Option<[u8; 32]>, [u8; 32])>,
     /// About page: false = show the version as dozenal GLYPHS (the default — proper rendered dozenal, never arabic); true = the version tapped, spell it out in voca words. Toggles on each tap of the version row.
     about_version_spelled: bool,
     /// One tap on the version reveals the dozenal index; ONE tap within the index reveals the custodian riddle easter egg beneath it (session-permanent once found, hidden with the index when the version collapses).
@@ -2807,13 +2678,7 @@ impl PhotonApp {
         };
         #[cfg(target_os = "android")]
         let (start_in_background, resident_mode) = (false, false);
-        let (holdings_tx, holdings_rx) = std::sync::mpsc::channel();
         let (group_face_tx, group_face_rx) = std::sync::mpsc::channel();
-        let (flow_tx, flow_rx) = std::sync::mpsc::channel();
-        let (fanout_seen_tx, fanout_seen_rx) = std::sync::mpsc::channel();
-        // The fleet key's RAM copy sits inside this Arc for the life of the process, so its address never moves: pinned out of swap once, here (CSTV-08).
-        let fleet_key_ram = std::sync::Arc::new(std::sync::Mutex::new(None));
-        crate::crypto::pin_in_ram("the fleet key", &*fleet_key_ram);
         Self {
             core: app_core::Core::new(),
             start_in_background,
@@ -2841,10 +2706,6 @@ impl PhotonApp {
             zoom_saved_ru: 1.0,
             #[cfg(not(any(target_os = "android", target_os = "ferros")))]
             clipboard: None,
-            durable_pending: std::sync::Arc::new((
-                std::sync::Mutex::new(0),
-                std::sync::Condvar::new(),
-            )),
             persist_done: std::sync::mpsc::channel(),
             conv_state_persist_tx: None,
             bg_scroll: 0,
@@ -2872,36 +2733,6 @@ impl PhotonApp {
             pong_seal_keys: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::linear_map::SortedMap::new(),
             )),
-            clutch_keygen_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
-            clutch_keygen_rx: std::sync::mpsc::channel().1,
-            clutch_kem_encap_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
-            clutch_ceremony_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
-            clutch_kem_decap_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
-            avatar_dl_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
-            avatar_dl_rx: std::sync::mpsc::channel().1,
-            attach_installed_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
-            attach_prepared_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
             img_cache: crate::linear_map::SortedMap::new(),
             img_pending: crate::linear_map::SortedSet::new(),
             img_decoded_tx: {
@@ -2909,10 +2740,6 @@ impl PhotonApp {
                 tx
             },
             img_decoded_rx: std::sync::mpsc::channel().1,
-            presence_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
             img_view_tx: {
                 let (tx, _) = std::sync::mpsc::channel();
                 tx
@@ -2928,48 +2755,14 @@ impl PhotonApp {
             reader: None,
             viewer_base: HIT_NONE,
             wave_replay: None,
-            beam_ticket: None,
             replay_base: HIT_NONE,
             viewer_view_base: HIT_NONE,
-            hist_opened_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
-            chain_sync_opened_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
-            braid_rx_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
             chat_replay_queue: std::collections::VecDeque::new(),
-            molecule_held_frames: Vec::new(),
             molecule_frames: Vec::new(),
-            braid_tx_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
-            fleet_key_sync_for: None,
-            self_avatar_recover_pending: None,
-            fleet_rotated_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
-            fanout_seen_tx,
-            fanout_seen_rx,
-            avatar_dl_started: crate::linear_map::SortedSet::new(),
-            avatar_local_started: crate::linear_map::SortedSet::new(),
-            avatar_req_pending: crate::linear_map::LinearMap::new(),
-            avatar_want_sent: crate::linear_map::SortedSet::new(),
             own_avatar_asked: conversation::OwnAvatarAsk::default(),
             keygen_fleet_gate_holding: false,
             bond_rows: Vec::new(),
             bonds_staged: Vec::new(),
-            era_index_seen: crate::linear_map::LinearMap::new(),
-            era_unknown_frames: crate::linear_map::LinearSet::new(),
-            pending_minter: crate::linear_map::LinearMap::new(),
-            molecule_mint_after_cutover: crate::linear_map::LinearSet::new(),
             chord_lb_press: None,
             chord_lb_release: None,
             chord_rb_press: None,
@@ -2985,20 +2778,8 @@ impl PhotonApp {
             vault_data_lost: false,
             ready_toast: None,
             ready_toast_screen: None,
-            clock_check_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
-            clock_check_rx: std::sync::mpsc::channel().1,
-            clock_off: None,
-            clock_consensus: None,
             // ~1 hour of unexplained wall-vs-monotonic skew triggers a re-check (loose enough to ignore NTP steps and short sleeps, tight enough to catch a day-scale set or long sleep).
             clock_jump: crate::network::ClockJumpDetector::new(3600),
-            clock_last_check: None,
-            inbox_check_tx: {
-                let (tx, _) = std::sync::mpsc::channel();
-                tx
-            },
             online: false,
             shown_reachable: false,
             photon_orb: None,
@@ -3053,18 +2834,12 @@ impl PhotonApp {
             tick_stat_n: 0,
             tick_stat_dirty: 0,
             tick_prof: Vec::new(),
-            last_keygen_pickup: None,
             pending_keep_hold: 0,
-            wave_needs_addresses: std::cell::Cell::new(None),
             last_wave_redraw: None,
             bar_picture_gen: 0,
             replicate_dirty: true,
             replicate_rows_seen: 0,
-            rewrap_seen: crate::linear_map::SortedSet::new(),
-            rewrap_rx: None,
-            attach_asks_seen: std::collections::VecDeque::new(),
             express_seen: Vec::new(),
-            identity_pid_cache: std::cell::Cell::new(None),
             add_in_flight: false,
             hourglass_angle: 0.0,
             hourglass_rng: 0x9E37_79B9_7F4A_7C15,
@@ -3080,7 +2855,6 @@ impl PhotonApp {
             add_ble_fed: None,
             add_device_wordcheck_text: String::new(),
             add_candidate_hit_base: HIT_NONE,
-            stranger_seen: Vec::new(),
             log_submit_rx: None,
             log_submit_tx: None,
             log_submit_inflight: false,
@@ -3119,13 +2893,7 @@ impl PhotonApp {
             add_join_status: String::new(),
             add_join_words: None,
             add_join_rx: None,
-            pending_fleet_key: None,
-            fleet_focus_claim: None,
             fleet_attention: None,
-            active_wave: None,
-            group_wave: None,
-            live_group_waves: Vec::new(),
-            live_gap_rows: Vec::new(),
             wave_status_btn: None,
             wave_start_btn: None,
             beam_btn: None,
@@ -3160,7 +2928,6 @@ impl PhotonApp {
             wave_scrub: None,
             pb_resolve_cursor: 0,
             ckpt_mint_due: false,
-            fleet_key_ram,
             needs_avatar_sync: false,
             device_avatar_pixels: None,
             device_avatar_scaled: None,
@@ -3248,7 +3015,6 @@ impl PhotonApp {
             compose_tagged_marks: Vec::new(),
             link_consent: None,
             link_consent_base: HIT_NONE,
-            fleet_tip_pursuit: crate::linear_map::LinearMap::new(),
             msg_copy_id: HIT_NONE,
             msg_action_base: HIT_NONE,
             msg_hit_rows: Vec::new(),
@@ -3286,8 +3052,6 @@ impl PhotonApp {
             safe_told: false,
             safe_laid: None,
             lift_below_laid: 0.,
-            peer_era_seen: crate::linear_map::LinearMap::new(),
-            era_peer_seen: crate::linear_map::LinearMap::new(),
             settings_btn_base: HIT_NONE,
             vault_stats: None,
             vault_stats_rx: None,
@@ -3295,7 +3059,6 @@ impl PhotonApp {
             vault_breakdown: None,
             settings_theme_dropdown: None,
             settings_zoom_slider: None,
-            attach_confirmed: crate::linear_map::SortedSet::new(),
             attach_bar_shown: crate::linear_map::SortedSet::new(),
             pending_attach_picker: false,
             #[cfg(all(unix, not(target_os = "android")))]
@@ -3355,7 +3118,6 @@ impl PhotonApp {
             fleet_lock_armed: None,
             fleet_unlock_armed: None,
             locked_retry_hit: HIT_NONE,
-            wave_keep_rx: None,
             wave_env: crate::linear_map::SortedMap::new(),
             wave_env_wants: Vec::new(),
             music_play: None,
@@ -3363,12 +3125,8 @@ impl PhotonApp {
             wave_env_pending: crate::linear_map::SortedSet::new(),
             wave_env_tx: None,
             wave_env_rx: None,
-            wave_keep_tx: None,
             update_status: None,
-            peer_release_frame: None,
-            peer_release_verifying: Vec::new(),
             update_toasted: None,
-            profile_announce: crate::linear_map::SortedSet::new(),
             #[cfg(target_os = "android")]
             pending_apk_install: None,
             #[cfg(target_os = "android")]
@@ -3392,25 +3150,16 @@ impl PhotonApp {
             security_verify: None,
             security_wrong: false,
             depart: None,
-            flow_tx,
-            flow_rx,
             depart_nfc_serve: None,
             depart_was_denied: false,
             depart_nfc_reader: false,
             settings_removeshred_armed: false,
-            sibling_rows_seen: crate::linear_map::LinearMap::new(),
             release_unsynced_dirty: false,
-            holdings_serve_tx: holdings_tx,
-            holdings_serve_rx: holdings_rx,
             alias_sign_out_armed: false,
-            lockout_rekey_busy: None,
-            lockout_rekey_skip: Vec::new(),
             keep_sliders: Vec::new(),
             keep_drag: None,
             space_launch_checked: false,
-            attach_unreachable: Vec::new(),
             dialed_wave_ids: Default::default(),
-            fleet_wave_elsewhere: None,
             about_version_spelled: false,
             about_riddle_revealed: false,
             base_opened_osc: None,
@@ -4724,13 +4473,13 @@ impl PhotonApp {
             return Some(k.identity_pub);
         }
         self.core.session.as_ref().map(|s| {
-            if let Some((seed, pid)) = self.identity_pid_cache.get() {
+            if let Some((seed, pid)) = self.core.identity_pid_cache.get() {
                 if seed == s.identity_seed {
                     return pid;
                 }
             }
             let pid = crate::crypto::clutch::identity_party_id(&s.identity_seed);
-            self.identity_pid_cache.set(Some((s.identity_seed, pid)));
+            self.core.identity_pid_cache.set(Some((s.identity_seed, pid)));
             pid
         })
     }

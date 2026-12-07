@@ -161,7 +161,7 @@ impl PhotonApp {
             .filter(|c| c.is_sibling && !c.locked_out && c.is_online)
             .filter_map(|c| c.device_key())
             .collect();
-        let key = self.fleet_key_ram.lock().ok().and_then(|g| *g);
+        let key = self.core.fleet_key_ram.lock().ok().and_then(|g| *g);
         let me = self.core.device_keypair.as_ref().map(|kp| (kp.public.to_bytes(), *kp.secret.as_bytes()));
         let (Some(key), Some((pk, sk)), false) = (key, me, siblings.is_empty()) else {
             crate::logf!("SPACE: {} bytes short — no sibling online to confirm a second copy, so every recording stays", need);
@@ -183,7 +183,7 @@ impl PhotonApp {
 
     /// A sibling's answer to the eviction ask: every candidate it holds may go here, oldest first, until the shortfall is covered. True when it was ours.
     pub(super) fn space_answer(&mut self, nonce: [u8; 32], sealed: &[u8], from: [u8; 32]) -> bool {
-        let key = self.fleet_key_ram.lock().ok().and_then(|g| *g);
+        let key = self.core.fleet_key_ram.lock().ok().and_then(|g| *g);
         let Some(sweep) = self.core.space_sweep.as_mut() else { return false };
         if sweep.nonce != nonce || !sweep.asked.contains(&from) {
             return false;

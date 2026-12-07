@@ -159,7 +159,7 @@ fn sibling_name(contacts: &[crate::types::Contact], device: &[u8; 32]) -> String
 
 impl PhotonApp {
     fn fleet_key_ram_only(&self) -> Option<[u8; 32]> {
-        self.fleet_key_ram.lock().ok().and_then(|g| *g)
+        self.core.fleet_key_ram.lock().ok().and_then(|g| *g)
     }
 
     /// Recount the Release warning (rows_only_here) when an edge marked it stale: the arm, a landed row load, a sibling's testimony changing. Only while Release is armed or a copy-then-release waits; the counts are RAM, the digests cached on each conversation.
@@ -182,6 +182,7 @@ impl PhotonApp {
             .collect();
         // A locked-out sibling is no home for anything, so its testimony vouches for nothing.
         let seen: Vec<(FriendshipId, u32, [u8; 32])> = self
+            .core
             .sibling_rows_seen
             .iter()
             .filter(|((_, dev), _)| self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(dev)))
@@ -274,7 +275,7 @@ impl PhotonApp {
             self.holdings_send_ask(held);
             changed = true;
         }
-        let served: Vec<HoldingsServe> = self.holdings_serve_rx.try_iter().collect();
+        let served: Vec<HoldingsServe> = self.core.holdings_serve_rx.try_iter().collect();
         for s in served {
             if s.pull {
                 self.holdings_start_pull_job(s);
@@ -362,7 +363,7 @@ impl PhotonApp {
             crate::logf!("HOLDINGS: frame from {} did not open — dropped", crate::fp(&from));
             return;
         };
-        let tx = self.holdings_serve_tx.clone();
+        let tx = self.core.holdings_serve_tx.clone();
         let wake = self.event_proxy.clone();
         crate::log_err!(std::thread::Builder::new().name("holdings-serve".into()).spawn(move || {
             let missing: Vec<[u8; 32]> = asked.into_iter().filter(|h| !crate::storage::blob_present_probe_now(h)).collect();

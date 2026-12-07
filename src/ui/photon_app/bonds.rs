@@ -227,7 +227,7 @@ impl PhotonApp {
             our_tag: cur_tag,
             pending_tag,
             // TWO MINTS OF ONE INDEX converge on the LOWER party's: a pending a lower party than this sender minted stands against it.
-            pending_stands: pending_tag.is_some() && self.pending_minter.get(&fid).is_some_and(|m| *m < them),
+            pending_stands: pending_tag.is_some() && self.core.pending_minter.get(&fid).is_some_and(|m| *m < them),
             retired_tag,
             delivered_era: d.era,
             delivered_tag,
@@ -251,7 +251,7 @@ impl PhotonApp {
             }
             DeliveryVerdict::Install => {
                 let (next_root, next_hk) = delivered.expect("an installable delivery always has its keys: a whole era carries them, a fresh next step derives them from ours"); // WHY/PROOF: era_delivery_verdict answers Install only for a whole era or a derivable fresh next step, the two cases `delivered` is Some
-                self.pending_minter.insert(fid, them);
+                self.core.pending_minter.insert(fid, them);
                 if let Some((_, chains)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
                     chains.install_pending(crate::types::friendship::PendingEra { era_index: d.era, lane_root: next_root, history_key: Some(next_hk), tag: crate::crypto::clutch::era_tag(&next_root), resp_osc: None });
                 }
@@ -410,7 +410,7 @@ impl PhotonApp {
                 crate::logf!("ERA: {} already offers a pending era — its answer finishes it ({} waits)", hex::encode(&conv.as_bytes()[..4]), why);
                 return false;
             }
-            if self.pending_minter.get(&conv) == Some(&them) {
+            if self.core.pending_minter.get(&conv) == Some(&them) {
                 crate::logf!("ERA: {} holds the other party's pending era — their first frame on it cuts over ({} waits)", hex::encode(&conv.as_bytes()[..4]), why);
                 return false;
             }
@@ -430,7 +430,7 @@ impl PhotonApp {
         if let Some((_, chains)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == conv) {
             chains.install_pending(crate::types::friendship::PendingEra { era_index: next, lane_root: next_root, history_key: Some(next_hk), tag, resp_osc: None });
         }
-        self.pending_minter.insert(conv, us);
+        self.core.pending_minter.insert(conv, us);
         self.core.era_offers.retain(|o| o.conv != conv);
         self.core.era_offers.push(EraOffer { conv, nonce, tag });
         self.persist_chains_async(&conv);
@@ -461,7 +461,7 @@ impl PhotonApp {
                 if pending == Some(offer.tag) {
                     self.core.era_offers.retain(|o| o.conv != conv);
                     self.core.deliveries_in_flight.retain(|(_, _, c)| *c != conv);
-                    self.pending_minter.remove(&conv);
+                    self.core.pending_minter.remove(&conv);
                     let cut = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == conv).and_then(|(_, chains)| chains.cut_over_to_pending().map(|r| (r, chains.era_index)));
                     if let Some(((old_tag, new_tag, retired), era)) = cut {
                         crate::logf!("ERA: {} cut over {:08x} → {:08x} (era#{}) on the bond ACK of a friend never seen answering (an older build) — {} pending(s) re-serve on the fresh lane", hex::encode(&conv.as_bytes()[..4]), old_tag, new_tag, era, retired);
@@ -512,7 +512,7 @@ impl PhotonApp {
                 // The first accept cuts over; every other offer of this conversation is spent with it.
                 self.core.era_offers.retain(|o| o.conv != fid);
                 self.core.deliveries_in_flight.retain(|(_, _, c)| *c != fid);
-                self.pending_minter.remove(&fid);
+                self.core.pending_minter.remove(&fid);
                 let cut = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid).and_then(|(_, chains)| chains.cut_over_to_pending().map(|r| (r, chains.era_index)));
                 if let Some(((old_tag, new_tag, retired), era)) = cut {
                     crate::logf!("ERA: {} cut over {:08x} → {:08x} (era#{}) on {}'s accept — {} pending(s) re-serve on the fresh lane", conv4, old_tag, new_tag, era, sender, retired);
@@ -539,7 +539,7 @@ impl PhotonApp {
                     if let Some((_, chains)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
                         chains.clear_pending();
                     }
-                    self.pending_minter.remove(&fid);
+                    self.core.pending_minter.remove(&fid);
                     self.persist_chains_async(&fid);
                 }
                 crate::logf!("ERA: {} refused our era#{:08x} of {} — they hold era {} {:08x}; our pending is dropped and we stay on the era we hold", sender, offer.tag, conv4, a.held_era, a.held_tag);
@@ -567,15 +567,15 @@ impl PhotonApp {
 
     /// Record an era index seen for a conversation (a delivery, an answer): the next mint goes past it.
     pub(super) fn note_era_index(&mut self, conv: crate::types::FriendshipId, index: u64) {
-        let high = self.era_index_seen.entry(conv).or_insert(0);
+        let high = self.core.era_index_seen.entry(conv).or_insert(0);
         *high = (*high).max(index);
     }
 
     /// The highest era index known for a conversation: ours, every index the other side's devices advertised, delivered or answered. A new era goes past it (2026-11-13: her phone minted index 13 without having seen the desktop's 13).
     pub(super) fn era_index_floor(&self, conv: crate::types::FriendshipId) -> u64 {
         let ours = self.core.friendship_chains.iter().find(|(id, _)| *id == conv).map_or(0, |(_, c)| c.era_index);
-        let adverts = self.peer_era_seen.iter().filter(|((f, _), _)| *f == conv).map(|(_, (idx, _))| *idx).max().unwrap_or(0);
-        let seen = self.era_index_seen.get(&conv).copied().unwrap_or(0);
+        let adverts = self.core.peer_era_seen.iter().filter(|((f, _), _)| *f == conv).map(|(_, (idx, _))| *idx).max().unwrap_or(0);
+        let seen = self.core.era_index_seen.get(&conv).copied().unwrap_or(0);
         ours.max(adverts).max(seen)
     }
 
@@ -610,7 +610,7 @@ impl PhotonApp {
         if let Some((_, chains)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == conv) {
             chains.install_pending(crate::types::friendship::PendingEra { era_index: next, lane_root: root, history_key: Some(hk), tag, resp_osc: None });
         }
-        self.pending_minter.insert(conv, us);
+        self.core.pending_minter.insert(conv, us);
         self.core.era_offers.retain(|o| o.conv != conv);
         self.core.era_offers.push(EraOffer { conv, nonce, tag });
         self.persist_chains_async(&conv);
@@ -650,7 +650,7 @@ impl PhotonApp {
             chains.era_index = next;
             chains.mutated_osc = vsf::eagle_time_oscillations();
         }
-        self.pending_minter.remove(&conv);
+        self.core.pending_minter.remove(&conv);
         self.core.era_offers.retain(|o| o.conv != conv);
         self.persist_chains_async(&conv);
         let mut secret = Vec::with_capacity(64);
@@ -720,7 +720,7 @@ impl PhotonApp {
                 return true;
             }
             // A DEVICE BEHIND ITS FLEET ASKS THE FLEET (docs/lanes.md rule 3): a device of ours advertising the friend's very era means we are the stale one, and our era must not be pushed onto the friend.
-            let fleet_holds_theirs = self.peer_era_seen.iter().any(|((f, dev), (_, tag))| *f == fid && *tag == peer_tag && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(dev)));
+            let fleet_holds_theirs = self.core.peer_era_seen.iter().any(|((f, dev), (_, tag))| *f == fid && *tag == peer_tag && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(dev)));
             if fleet_holds_theirs {
                 crate::logf!("ERA: our conversation with {} is on era#{:08x}, which a device of ours holds — asking our own devices, not delivering ours", fp, peer_tag);
                 self.pull_era_from_fleet(fid);
@@ -746,7 +746,7 @@ impl PhotonApp {
         let Some(conv) = self.core.contacts.get(ci).and_then(|c| c.friendship_id) else {
             return;
         };
-        let seen: Vec<u32> = self.peer_era_seen.iter().filter(|((f, dev), _)| *f == conv && self.core.contacts[ci].knows_device(dev)).map(|(_, (_, tag))| *tag).collect();
+        let seen: Vec<u32> = self.core.peer_era_seen.iter().filter(|((f, dev), _)| *f == conv && self.core.contacts[ci].knows_device(dev)).map(|(_, (_, tag))| *tag).collect();
         for tag in seen {
             self.heal_era_mismatch(conv, tag);
         }

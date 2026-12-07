@@ -326,7 +326,7 @@ impl PhotonApp {
         if wanted.is_empty() {
             return;
         }
-        let tx = self.presence_tx.clone();
+        let tx = self.core.presence_tx.clone();
         let wake = self.event_proxy.clone();
         queue_job(&self.core.seal_job_tx, move || {
             for h in &wanted {

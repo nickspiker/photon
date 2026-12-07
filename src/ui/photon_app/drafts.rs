@@ -77,8 +77,8 @@ impl PhotonApp {
         };
         self.draft_dirty_since = None;
         let snapshot = self.drafts.clone();
-        let pending = self.durable_pending.clone();
-        *self.durable_pending.0.lock().unwrap() += 1;
+        let pending = self.core.durable_pending.clone();
+        *self.core.durable_pending.0.lock().unwrap() += 1;
         queue_job(&self.core.seal_job_tx, move || {
             if let Err(e) = crate::storage::drafts::save_drafts(&snapshot, &storage) {
                 crate::logf!("STORAGE: drafts write failed ({} draft(s) stay in RAM, the next edge retries): {}", snapshot.len(), e);

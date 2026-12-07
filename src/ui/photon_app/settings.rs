@@ -154,7 +154,7 @@ impl PhotonApp {
         }
         let now_sys = vsf::eagle_time_oscillations();
         let verdict = match stamp_window(stamp_osc, now_sys) {
-            StampVerdict::ForwardDated => match self.clock_consensus {
+            StampVerdict::ForwardDated => match self.core.clock_consensus {
                 // Honest-clock tiebreak: the LOWEST plausible now (offset minus the confidence half-width), so a lagging system clock delays an update rather than rejecting it, and a forward-dated stamp still can't slip in.
                 // Already oscillations (the verdict stopped being rounded to seconds 2026-09-03) — no unit conversion here, or the tiebreak lands 1.4 billion times off.
                 Some((offset, confidence)) => stamp_window(stamp_osc, now_sys + (offset - confidence)),
@@ -162,10 +162,10 @@ impl PhotonApp {
                     crate::log("UPDATE: manifest ahead of the system clock and no consensus verdict in hand — requesting one, deferring");
                     #[cfg(not(target_os = "android"))]
                     if let Some(proxy) = self.event_proxy.clone() {
-                        crate::network::spawn_clock_check(self.clock_check_tx.clone(), Some(proxy));
+                        crate::network::spawn_clock_check(self.core.clock_check_tx.clone(), Some(proxy));
                     }
                     #[cfg(target_os = "android")]
-                    crate::network::spawn_clock_check(self.clock_check_tx.clone(), None);
+                    crate::network::spawn_clock_check(self.core.clock_check_tx.clone(), None);
                     StampVerdict::ForwardDated
                 }
             },
@@ -259,10 +259,10 @@ impl PhotonApp {
     /// The jobs, not the per-contact in-progress flags: those also mean "queued" and "waiting on the friend", and one that went stale held every device on a dev build for hours (2026-11-06).
     /// A job always ends and its result is saved on the drain that takes it, so waiting for it protects the completion (a lost one splits the era, 2026-09-10) without letting a stalled friend hold the update forever.
     pub(super) fn update_swap_blocker(&self) -> Option<String> {
-        if self.active_wave.is_some() {
+        if self.core.active_wave.is_some() {
             return Some("a wave".into());
         }
-        if self.group_wave.is_some() {
+        if self.core.group_wave.is_some() {
             return Some("a group wave".into());
         }
         if self.core.clutch_jobs_in_flight.get() > 0 {
@@ -716,7 +716,7 @@ impl PhotonApp {
         let devices: Vec<[u8; 32]> = self.core.contacts.iter().filter_map(|c| c.public_identity.as_ref().map(|d| *d.as_bytes())).collect();
         crate::logf!("PROFILE: changed — announcing to {} contact device(s)", devices.len());
         for d in devices {
-            self.profile_announce.insert(d);
+            self.core.profile_announce.insert(d);
         }
         self.ping_contacts();
     }
@@ -1350,7 +1350,7 @@ impl PhotonApp {
 
     /// Kick the measure-now ritual (the Wave page). No-op while a wave is live or one is already listening.
     pub(super) fn start_voice_measure(&mut self) {
-        if self.active_wave.is_some() || self.wave_measure_rx.is_some() {
+        if self.core.active_wave.is_some() || self.wave_measure_rx.is_some() {
             return;
         }
         self.wave_measure_rx = crate::wave::measure::start(6);
@@ -2091,7 +2091,7 @@ impl PhotonApp {
             self.mark_dirty();
             return;
         }
-        if self.active_wave.is_some() || self.group_wave.is_some() {
+        if self.core.active_wave.is_some() || self.core.group_wave.is_some() {
             return;
         }
         if !self.settings_grant(crate::platform::grants::Need::Camera) {
@@ -2132,7 +2132,7 @@ impl PhotonApp {
             self.stop_mic_test();
             return;
         }
-        if self.active_wave.is_some() || self.group_wave.is_some() {
+        if self.core.active_wave.is_some() || self.core.group_wave.is_some() {
             return;
         }
         if !self.settings_grant(crate::platform::grants::Need::Mic) {
@@ -2182,7 +2182,7 @@ impl PhotonApp {
 
     /// The tests' edges on the tick: each stops when its page is left (for another page, the settings' root or another screen) or a wave takes the device, and the microphone test drains what it captured into its level ring (nothing else reads those frames while no wave runs).
     pub(super) fn settings_tests_tick(&mut self) {
-        let wave = self.active_wave.is_some() || self.group_wave.is_some();
+        let wave = self.core.active_wave.is_some() || self.core.group_wave.is_some();
         if self.settings_preview && (wave || self.state != AppState::Settings(SettingsPage::Beam) || self.settings_root()) {
             self.settings_preview = false;
             // A wave placed from this page took the camera over (beam_session hands the preview to its sender); otherwise the preview closes.

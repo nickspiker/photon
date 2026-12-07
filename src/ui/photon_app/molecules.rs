@@ -632,7 +632,7 @@ impl PhotonApp {
                     crate::logf!("MOLECULE: {} has era {} pending — the joiner takes it whole, no second mint", hex::encode(&gid.0[..4]), p_era);
                 }
                 _ => {
-                    self.molecule_mint_after_cutover.insert(gid);
+                    self.core.molecule_mint_after_cutover.insert(gid);
                     crate::logf!("MOLECULE: {} has era {} pending — the next mint waits for its cutover", hex::encode(&gid.0[..4]), p_era);
                 }
             }
@@ -929,7 +929,7 @@ impl PhotonApp {
         if let Some((_, chains)) = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
             chains.install_pending(crate::types::friendship::PendingEra { era_index: next, lane_root: root, history_key: Some(hk), tag: new_tag, resp_osc: None });
         }
-        self.pending_minter.insert(fid, us);
+        self.core.pending_minter.insert(fid, us);
         self.persist_chains_async(&fid);
         let mut secret = Vec::with_capacity(64);
         secret.extend_from_slice(&root);
@@ -1564,12 +1564,12 @@ impl PhotonApp {
     /// Hold a group frame whose signer the roster does not name yet; the oldest go first past 64 for one group (a flood from a device that never joins cannot grow without bound).
     pub(super) fn hold_molecule_frame(&mut self, gid: MoleculeId, update: crate::network::status::StatusUpdate) {
         const HELD_PER_GROUP: usize = 64;
-        if self.molecule_held_frames.iter().filter(|(g, _)| *g == gid).count() >= HELD_PER_GROUP {
-            if let Some(i) = self.molecule_held_frames.iter().position(|(g, _)| *g == gid) {
-                self.molecule_held_frames.remove(i);
+        if self.core.molecule_held_frames.iter().filter(|(g, _)| *g == gid).count() >= HELD_PER_GROUP {
+            if let Some(i) = self.core.molecule_held_frames.iter().position(|(g, _)| *g == gid) {
+                self.core.molecule_held_frames.remove(i);
             }
         }
-        self.molecule_held_frames.push((gid, update));
+        self.core.molecule_held_frames.push((gid, update));
     }
 
     /// A member device sent a frame stamped `ts` on an era we hold: anything it stamped no later on an era we do not hold is an older copy (a device moves eras forward, and a row it re-sends keeps its stamp).
@@ -1598,7 +1598,7 @@ impl PhotonApp {
             let mut dropped = 0usize;
             let mut waiting = 0usize;
             let device_era = &self.core.molecule_device_era;
-            self.molecule_held_frames.retain(|(g, u)| {
+            self.core.molecule_held_frames.retain(|(g, u)| {
                 if *g != gid {
                     return true;
                 }
@@ -1630,11 +1630,11 @@ impl PhotonApp {
 
     /// An edge a held frame waits on (the roster's standing set moved, an era installed, the chains landed): every frame held for this group re-enters the receive arm, full gates and all.
     pub(super) fn release_molecule_frames(&mut self, gid: MoleculeId) {
-        if !self.molecule_held_frames.iter().any(|(g, _)| *g == gid) {
+        if !self.core.molecule_held_frames.iter().any(|(g, _)| *g == gid) {
             return;
         }
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.molecule_held_frames).into_iter().partition(|(g, _)| *g == gid);
-        self.molecule_held_frames = rest;
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.core.molecule_held_frames).into_iter().partition(|(g, _)| *g == gid);
+        self.core.molecule_held_frames = rest;
         crate::logf!("MOLECULE: {} held frame(s) in {} replayed — the group moved", mine.len(), hex::encode(&gid.0[..4]));
         self.chat_replay_queue.extend(mine.into_iter().map(|(_, u)| u));
     }
@@ -1672,8 +1672,8 @@ impl PhotonApp {
             return;
         };
         let (gid, local) = (*gid, self.core.molecule_locals[pos].1.clone());
-        let pending = self.durable_pending.clone();
-        *self.durable_pending.0.lock().unwrap() += 1;
+        let pending = self.core.durable_pending.clone();
+        *self.core.durable_pending.0.lock().unwrap() += 1;
         super::queue_job(&self.core.seal_job_tx, move || {
             if let Err(e) = crate::storage::molecule::save_molecule_local(&gid, &local, &storage) {
                 crate::logf!("MOLECULE: local state write failed for {}: {}", hex::encode(&gid.0[..4]), e);
@@ -2027,7 +2027,7 @@ impl PhotonApp {
         self.persist_chains_of(&fid);
         self.unpark_molecule_posts(gid);
         self.resend_held_molecule_rows(gid);
-        if self.molecule_mint_after_cutover.remove(&gid) {
+        if self.core.molecule_mint_after_cutover.remove(&gid) {
             crate::logf!("MOLECULE: {} cut over — the mint that waited on it runs now", hex::encode(&gid.0[..4]));
             self.mint_molecule_era(gid, None);
         }

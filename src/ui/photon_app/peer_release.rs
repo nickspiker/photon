@@ -26,10 +26,10 @@ impl PhotonApp {
             }
             return;
         }
-        if self.peer_release_verifying.contains(&hash) {
+        if self.core.peer_release_verifying.contains(&hash) {
             return;
         }
-        self.peer_release_verifying.push(hash);
+        self.core.peer_release_verifying.push(hash);
         let tx = self.update_sender();
         let wake = self.event_proxy.clone();
         std::thread::spawn(move || {
@@ -43,7 +43,7 @@ impl PhotonApp {
 
     /// A release manifest checked off this thread: a refused one is logged and dropped (never held, never passed on); a verified one is taken, and one newer than ours is held, claimed in our pongs, passed on, and may make the update check due.
     pub(super) fn take_release_checked(&mut self, hash: [u8; 32], from: Option<[u8; 32]>, result: Result<HeldRelease, String>) {
-        self.peer_release_verifying.retain(|h| *h != hash);
+        self.core.peer_release_verifying.retain(|h| *h != hash);
         let rel = match result {
             Ok(rel) => rel,
             Err(e) => {
@@ -126,7 +126,7 @@ impl PhotonApp {
     /// The `release_tell` frame for the manifest held, built once per manifest and signed by this device.
     fn release_frame(&mut self) -> Option<Vec<u8>> {
         let held = self.core.peer_release.held()?;
-        if let Some((stamp, frame)) = self.peer_release_frame.as_ref() {
+        if let Some((stamp, frame)) = self.core.peer_release_frame.as_ref() {
             if *stamp == held.stamp {
                 return Some(frame.clone());
             }
@@ -134,7 +134,7 @@ impl PhotonApp {
         let kp = self.core.device_keypair.as_ref()?;
         match crate::network::fgtw::protocol::build_release_tell_vsf(&held.bytes, kp.public.as_bytes(), kp.secret.as_bytes()) {
             Ok(frame) => {
-                self.peer_release_frame = Some((held.stamp, frame.clone()));
+                self.core.peer_release_frame = Some((held.stamp, frame.clone()));
                 Some(frame)
             }
             Err(e) => {

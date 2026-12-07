@@ -333,7 +333,7 @@ impl PhotonApp {
         match self.core.rows_load.as_mut() {
             Some(load) => load.pages.push((id, page)),
             None => {
-                crate::log_err!(self.hist_opened_tx.send(page), "requeue a history page");
+                crate::log_err!(self.core.hist_opened_tx.send(page), "requeue a history page");
             }
         }
         self.want_rows_now(id);
@@ -437,7 +437,7 @@ impl PhotonApp {
         }
         self.chat_replay_queue.extend(frames);
         for p in pages {
-            crate::log_err!(self.hist_opened_tx.send(p), "release a history page that waited on its rows");
+            crate::log_err!(self.core.hist_opened_tx.send(p), "release a history page that waited on its rows");
         }
         for signal_rows in persists {
             self.persist_conversation_signalled(id, signal_rows);
@@ -506,7 +506,7 @@ impl PhotonApp {
         // Anything still held names a conversation no job loaded: it goes on as it would have, unheld.
         self.chat_replay_queue.extend(load.frames.into_iter().map(|(_, u)| u));
         for (_, p) in load.pages {
-            crate::log_err!(self.hist_opened_tx.send(p), "release a history page");
+            crate::log_err!(self.core.hist_opened_tx.send(p), "release a history page");
         }
         for (id, rows) in load.persists {
             self.persist_conversation_signalled(id, rows);

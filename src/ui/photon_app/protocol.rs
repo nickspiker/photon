@@ -338,13 +338,13 @@ impl PhotonApp {
 
         // Deferred own-avatar recovery: the pin arrives with the fleet settings, after the session restore that wanted it.
         // Our siblings first (once per fleet avatar stamp, when one that can answer is online); fgtw.org only once nobody answers here and every contact has had its verdict (mesh_silent; the owner 2026-11-18: the bootstrap is the last rung). On ferros the siblings are the only way.
-        if let Some(seed) = self.self_avatar_recover_pending {
+        if let Some(seed) = self.core.self_avatar_recover_pending {
             if self.device_avatar_pixels.is_some() {
-                self.self_avatar_recover_pending = None;
+                self.core.self_avatar_recover_pending = None;
             } else {
                 self.want_own_avatar_from_siblings();
                 if self.mesh_silent() && self.spawn_self_avatar_recover(seed) {
-                    self.self_avatar_recover_pending = None;
+                    self.core.self_avatar_recover_pending = None;
                 }
             }
         }
@@ -416,7 +416,7 @@ impl PhotonApp {
         }
 
         // The fleet machines' jobs (fgtw::flow): signed frames and approve publishes for Depart; signed frames, the registry read, the bind and the grow for Add; back from their threads.
-        let flow_done: Vec<FlowDone> = self.flow_rx.try_iter().collect();
+        let flow_done: Vec<FlowDone> = self.core.flow_rx.try_iter().collect();
         for done in flow_done {
             match done {
                 FlowDone::Built { id, result } => self.depart_step(fgtw::flow::Event::Built { id, result: result.as_deref().map_err(|e| e.as_str()) }),
@@ -878,7 +878,7 @@ impl PhotonApp {
                     self.launch_add_mode = false;
                     self.add_join_words = None;
                     self.add_join_status.clear();
-                    self.pending_fleet_key = fleet_key;
+                    self.core.pending_fleet_key = fleet_key;
                     self.add_join_handle = None;
                     // Attest with the roots the join thread already derived — no handle re-entry, no second ~1s proof, and no route thru submit_handle's permanence interstitial (this claims nothing new; the fleet exists and we were just bound into it).
                     if let Some(hq) = self.core.handle_query.as_ref() {
@@ -922,7 +922,7 @@ impl PhotonApp {
 
         // Removal-heal follow-up, winner only (braid.md §14.2): our heal thread won a rotation, so revoke the one fleet-held bearer credential OUTSIDE the fstate slot — the avatar pin. Losers adopted the winner's key off-thread and have nothing to do here.
         // Where the fan-out stands, as each key sync saw it: what a member's lockout re-key waits for (era.rs).
-        let seen: Vec<super::era::FanoutSeen> = self.fanout_seen_rx.try_iter().collect();
+        let seen: Vec<super::era::FanoutSeen> = self.core.fanout_seen_rx.try_iter().collect();
         for s in seen {
             self.adopt_fanout_seen(s);
         }
@@ -1042,7 +1042,7 @@ impl PhotonApp {
                     crate::logf!("FLEET: {}'s fold named the zero key — dropped", crate::fp(&hp));
                 }
                 // Tripwire re-arm edge: a result (or the -1 fetch-error sentinel) for this hp ends its pursuit — if the adopted tip still trails the friend's claim, the NEXT stale-claim pong re-fires, naturally paced by ping cadence. No wall clock anywhere.
-                self.fleet_tip_pursuit.remove(&hp);
+                self.core.fleet_tip_pursuit.remove(&hp);
                 if tip_ts < 0 {
                     continue; // fetch-error sentinel: pursuit cleared above, nothing to adopt
                 }
@@ -1279,7 +1279,7 @@ impl PhotonApp {
 
         // The key-adoption edge: a parked pull re-fires the moment the cached fleet key differs from the one it failed under. No timer — adoption is the only event that can change the outcome (the 45s refold edge remains the transport-failure backstop).
         if let Some(failed_under) = self.core.roster_pull_parked_under {
-            let current = self.fleet_key_ram.lock().ok().and_then(|g| *g);
+            let current = self.core.fleet_key_ram.lock().ok().and_then(|g| *g);
             if current != failed_under {
                 self.core.roster_pull_parked_under = None;
                 self.core.needs_initial_roster_pull = true;
@@ -1325,7 +1325,7 @@ impl PhotonApp {
                         self.core.roster_pull_retries_left -= 1;
                         // Park on the key we failed under; the tick's adoption-edge check re-fires when a DIFFERENT key lands. Re-arming immediately burned the whole budget before any key could arrive.
                         self.core.roster_pull_parked_under =
-                            Some(self.fleet_key_ram.lock().ok().and_then(|g| *g));
+                            Some(self.core.fleet_key_ram.lock().ok().and_then(|g| *g));
                         crate::logf!("FLEET: roster pull failed — parked until a fresh fleet key lands ({} attempt(s) left)", self.core.roster_pull_retries_left);
                     } else {
                         self.core.roster_pull_exhausted = true;

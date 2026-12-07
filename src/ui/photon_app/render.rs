@@ -518,7 +518,7 @@ impl PhotonApp {
         let beam_pill_enabled = wave_pill_enabled && crate::wave::beam_session::camera_usable();
         // Live wave-duration seconds, computed here (a per-frame recompute from the frozen osc stamps — no stored timer): Active counts up from `phase_osc` (re-stamped at answer); Ended freezes at `final_osc - phase_osc`; other phases show 0. Carried in the overlay tuple so the panel + strip render it via the base-aware `fmt_duration`.
         let wave_overlay: Option<(crate::wave::WavePhase, String, bool, Option<usize>, i64)> =
-            self.active_wave.as_ref().map(|c| {
+            self.core.active_wave.as_ref().map(|c| {
                 let pi = self
                     .core
                     .contacts
@@ -538,7 +538,7 @@ impl PhotonApp {
                 (c.phase, name, direct, pi, dur)
             }).or_else(|| {
                 // A GROUP wave (docs/group-waves.md) shows on the same screen: the molecule's title, the first other member's face, the time since we joined.
-                self.group_wave.as_ref().map(|w| {
+                self.core.group_wave.as_ref().map(|w| {
                     let phase = w.screen_phase();
                     let dur = if phase == crate::wave::WavePhase::Active {
                         (vsf::eagle_time_oscillations() - w.phase_osc).max(0) / vsf::OSCILLATIONS_PER_SECOND as i64 // WHY/PROOF: the wall clock can step back past the join — its age is 0, never negative
@@ -566,10 +566,10 @@ impl PhotonApp {
             .map(|t| self.fmt_duration(t.4))
             .unwrap_or_default();
         // Receive-drought state for the Active status line (wave_drought_tick owns the flag).
-        let wave_reconnecting = self.active_wave.as_ref().is_some_and(|c| c.reconnecting) || self.group_reconnecting();
+        let wave_reconnecting = self.core.active_wave.as_ref().is_some_and(|c| c.reconnecting) || self.group_reconnecting();
         // Fleet wave-presence chip text, hoisted like the duration (machine_name reads &self): shown only in the chip's own conversation, only while THIS device has no wave UI of its own.
-        let fleet_chip_text: Option<String> = self.fleet_wave_elsewhere.and_then(|(_, dev, chip_peer)| {
-            if self.active_wave.is_some() || !matches!(self.state, AppState::Conversation) {
+        let fleet_chip_text: Option<String> = self.core.fleet_wave_elsewhere.and_then(|(_, dev, chip_peer)| {
+            if self.core.active_wave.is_some() || !matches!(self.state, AppState::Conversation) {
                 return None;
             }
             let viewing = self
@@ -592,7 +592,7 @@ impl PhotonApp {
         let wave_unit = ReadyLayout::compute(buf_w, buf_h, ctx.viewport.ru).unit_height;
         let wave_phase_now = wave_overlay.as_ref().map(|o| o.0);
         let wave_live = matches!(wave_phase_now, Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing));
-        let group_layout = self.group_wave.is_some();
+        let group_layout = self.core.group_wave.is_some();
         let group_beaming = self.group_beaming();
         // The Beam page reads this inside the chrome borrow.
         let beam_follows = self.beam_follows_fleet();
@@ -630,7 +630,7 @@ impl PhotonApp {
                 // A refused grant says so on the ring (the camera off: Wave back still answers).
                 crate::wave::WavePhase::Ringing if self.wave_grant_note.is_some() => (self.wave_grant_note.clone().unwrap_or_default(), true),
                 crate::wave::WavePhase::Ringing => (
-                    if self.active_wave.as_ref().is_some_and(|w| w.beam) {
+                    if self.core.active_wave.as_ref().is_some_and(|w| w.beam) {
                         tr(Msg::IncomingBeam).into_owned()
                     } else if *direct {
                         tr(Msg::IncomingWave).into_owned()
@@ -662,7 +662,7 @@ impl PhotonApp {
                     }
                 }
                 // A beam we placed says so (field 2026-10-13: "Beam from mac says 'waving Emma' rather than beaming").
-                crate::wave::WavePhase::Outgoing if self.active_wave.as_ref().is_some_and(|w| w.beam) => (tr(Msg::BeamingName(name)).into_owned(), false),
+                crate::wave::WavePhase::Outgoing if self.core.active_wave.as_ref().is_some_and(|w| w.beam) => (tr(Msg::BeamingName(name)).into_owned(), false),
                 crate::wave::WavePhase::Outgoing => (tr(Msg::WavingName(name)).into_owned(), false),
             },
             None => (String::new(), false),
@@ -1079,7 +1079,7 @@ impl PhotonApp {
                         match pic {
                             Some(p) => {
                                 // Our own tile is the camera switch while we beam and there is another camera to switch to.
-                                if face.us && self.group_wave.as_ref().is_some_and(|w| w.beam_tx.is_some()) && (cfg!(target_os = "android") || crate::wave::beam_session::desktop_cameras().len() > 1) {
+                                if face.us && self.core.group_wave.as_ref().is_some_and(|w| w.beam_tx.is_some()) && (cfg!(target_os = "android") || crate::wave::beam_session::desktop_cameras().len() > 1) {
                                     self.beam_self_rect = Some((*tx, *ty, *tx + *tw, *ty + *th));
                                     // WHY/PROOF (a rect, not the paint): its tap claims the whole tile (its picture inset a quarter unit, and the name), before the tile paints, on a live wave.
                                     if wave_phase_now == Some(crate::wave::WavePhase::Active) {
@@ -1217,7 +1217,7 @@ impl PhotonApp {
                         if let Some(b) = self.wave_action_btn.as_mut() {
                             b.set_rect(cx, by, main_w, main_h);
                             // The big button answers in KIND (Nick 2026-10-10): what is coming at us — Beam back on an incoming beam this device can return, Wave back otherwise ("Wave back" = answering is choosing AUDIO, 2026-09-09).
-                            let beam_in = self.active_wave.as_ref().is_some_and(|w| w.beam) && can_beam;
+                            let beam_in = self.core.active_wave.as_ref().is_some_and(|w| w.beam) && can_beam;
                             b.set_label(tr(if beam_in { Msg::BeamBack } else { Msg::WaveBack }));
                             b.set_font_size_fitted(bfont * 1.3, ctx.text);
                             b.set_enabled(true);
@@ -1253,7 +1253,7 @@ impl PhotonApp {
                             b.set_rect(cx, by, bw, bh);
                             // A wave with video in it is a beam (Nick 2026-10-21: "when your camera is on it still has an End wave"): our camera on or opening, or the far side's picture up.
                             let beaming = crate::wave::beam_session::showing()
-                                || self.active_wave.as_ref().is_some_and(|w| w.beam_tx.is_some() || w.beam_opening.is_some())
+                                || self.core.active_wave.as_ref().is_some_and(|w| w.beam_tx.is_some() || w.beam_opening.is_some())
                                 || group_beaming;
                             b.set_label(tr(if beaming { Msg::LeaveBeam } else { Msg::LeaveWave }));
                             b.set_font_size_fitted(bfont, ctx.text);
@@ -1288,7 +1288,7 @@ impl PhotonApp {
                         if let Some(b) = self.beam_btn.as_mut() {
                             b.set_rect(rx, ry, bw, bh);
                             // A camera still opening reads as sending: the next tap cancels it.
-                            let sending = self.active_wave.as_ref().map_or(false, |w| w.beam_tx.is_some() || w.beam_opening.is_some()) || group_beaming;
+                            let sending = self.core.active_wave.as_ref().map_or(false, |w| w.beam_tx.is_some() || w.beam_opening.is_some()) || group_beaming;
                             b.set_label(tr(if sending { Msg::CameraOff } else { Msg::BeamStart }));
                             b.set_font_size_fitted(bfont * 0.8, ctx.text);
                             b.set_enabled(can_beam);
@@ -1325,7 +1325,7 @@ impl PhotonApp {
                         match k {
                             // THE OTHER ANSWER: Wave back on an incoming beam, Beam back on an incoming wave.
                             0 => {
-                                let beam_in = self.active_wave.as_ref().is_some_and(|w| w.beam);
+                                let beam_in = self.core.active_wave.as_ref().is_some_and(|w| w.beam);
                                 b.set_label(tr(if beam_in { Msg::WaveBack } else { Msg::BeamBack }));
                                 b.set_enabled(true);
                                 b.set_fill(Some(*theme::WAVE_ACCEPT_FILL));
@@ -1377,7 +1377,7 @@ impl PhotonApp {
                         let sending = if cfg!(target_os = "android") {
                             crate::wave::beam_session::android_sending()
                         } else {
-                            self.active_wave.as_ref().is_some_and(|w| w.beam_tx.is_some()) && crate::wave::beam_session::desktop_cameras().len() > 1
+                            self.core.active_wave.as_ref().is_some_and(|w| w.beam_tx.is_some()) && crate::wave::beam_session::desktop_cameras().len() > 1
                         };
                         if sending {
                             self.beam_self_rect = Some((ix, iy, ix + s, iy + s));
@@ -1422,9 +1422,9 @@ impl PhotonApp {
                 let x0 = x0 + thumb;
                 let bar_w = bar_w - thumb;
                 let mut status = match phase {
-                    crate::wave::WavePhase::Outgoing if self.active_wave.as_ref().is_some_and(|w| w.beam) => tr(Msg::BeamingName(name)).into_owned(),
+                    crate::wave::WavePhase::Outgoing if self.core.active_wave.as_ref().is_some_and(|w| w.beam) => tr(Msg::BeamingName(name)).into_owned(),
                     crate::wave::WavePhase::Outgoing => tr(Msg::WavingName(name)).into_owned(),
-                    crate::wave::WavePhase::Ringing if self.active_wave.as_ref().is_some_and(|w| w.beam) => tr(Msg::BeamBarBeaming(name)).into_owned(),
+                    crate::wave::WavePhase::Ringing if self.core.active_wave.as_ref().is_some_and(|w| w.beam) => tr(Msg::BeamBarBeaming(name)).into_owned(),
                     crate::wave::WavePhase::Ringing => tr(Msg::WaveBarWaving(name)).into_owned(),
                     crate::wave::WavePhase::Active => tr(Msg::WaveBarInWave(name)).into_owned(),
                 };
@@ -4031,11 +4031,11 @@ impl PhotonApp {
                             {
                                 let want_outbound = msg.is_outgoing;
                                 let relevant = if want_outbound {
-                                    !self.attach_confirmed.contains(&hash)
+                                    !self.core.attach_confirmed.contains(&hash)
                                 } else {
                                     !crate::storage::blob_present_or_pending(&hash)
                                 };
-                                let complete = if want_outbound { self.attach_confirmed.contains(&hash) } else { crate::storage::blob_present_known(&hash) == Some(true) };
+                                let complete = if want_outbound { self.core.attach_confirmed.contains(&hash) } else { crate::storage::blob_present_known(&hash) == Some(true) };
                                 finished = complete && self.attach_bar_shown.contains(&hash);
                                 // Chunk progress by HASH first (a chunked blob's own count), the direction-matched PT snapshot as the whole-value fallback. OUTBOUND chunked: (total − in flight) done, plus the in-flight transfers' own fractions, over the total we dispatched.
                                 // Progress of THIS blob only: its own chunk count by hash first, then — outbound — the PT transfers tagged with its hash. A transfer nobody tagged is never guessed onto a bar (2026-09-25: the old direction-matched guess drew any concurrent send's progress onto every bar).
@@ -4179,7 +4179,7 @@ impl PhotonApp {
                                 {
                                     if msg.is_outgoing {
                                         detail.push_str(&tr(
-                                            if self.attach_confirmed.contains(&hash) {
+                                            if self.core.attach_confirmed.contains(&hash) {
                                                 Msg::BlobDeliveredSuffix
                                             } else {
                                                 Msg::BlobSendingSuffix
@@ -4777,7 +4777,7 @@ impl PhotonApp {
                                     let cy = band_bot - bh * 0.5;
                                     if cy + bh * 0.5 >= list_top && cy - bh * 0.5 <= list_bottom {
                                         // A PIGEON IN FLIGHT FILLS IN (Nick 2026-09-14): an outgoing picture still being sent shows only the slice that has gone — the preview wipes in from the left as the chunks land, the rest of the band stays bare until it does.
-                                        let send_frac = if msg.is_outgoing && !self.attach_confirmed.contains(&hash_of_row) {
+                                        let send_frac = if msg.is_outgoing && !self.core.attach_confirmed.contains(&hash_of_row) {
                                             blob_send_frac(&self.core.attach_progress, self.core.attach_send_total.get(&hash_of_row).copied(), &hash_of_row)
                                         } else {
                                             None
@@ -6967,7 +6967,7 @@ impl PhotonApp {
                             };
                             flow.line(&mut canvas, ctx.text, &line, hspan2 * 0.95, *theme::LABEL_COLOUR, 400);
                         }
-                        let idle = self.active_wave.is_none();
+                        let idle = self.core.active_wave.is_none();
                         flow_pills(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, ctx.pressed_hit, hspan2 * 0.9, &[
                             (&tr(Msg::WaveMeasureNow), (btn_base + 2), idle, None),
                         ], "Open Sans");
@@ -8142,7 +8142,7 @@ impl PhotonApp {
             v.push((tr(Msg::AutoAttestBadge).into_owned(), *theme::CLOCK_TEXT));
         }
         // Clock off (nunc-time consensus): warn only, Photon never corrects the clock.
-        if let Some(offset_secs) = self.clock_off {
+        if let Some(offset_secs) = self.core.clock_off {
             let mag = offset_secs.unsigned_abs();
             // Hex is linear: the plain seconds count, no hour or minute rung.
             let pretty = tr(if crate::hex_ui() {

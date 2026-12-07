@@ -272,7 +272,7 @@ impl PhotonApp {
                     self.core.alias_pairs.clear();
                     self.core.alias_chains_owed.clear();
                     self.core.chain_listed_locked.clear();
-                    self.lockout_rekey_busy = None;
+                    self.core.lockout_rekey_busy = None;
                     self.clean_device_for_reuse();
                 }
                 Err(e) => {

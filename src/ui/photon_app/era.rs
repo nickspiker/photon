@@ -347,9 +347,10 @@ impl PhotonApp {
             RepairTrigger::StaleEraObserved { peer_index, peer_tag } => classify(peer_index, peer_tag),
             // The fleet's answer arrives long after the observation that asked — classify against the era the peer LAST advertised, not a blanket "ahead" (a foreign era needs the fresh channel, never a ratchet from ours).
             // With no observation recorded here (the era-mismatch heal, bonds.rs, asked the fleet itself — 2026-11-01, Emma's era read as "ahead" and the verdict was a ratchet from an era she never held), the friend's own devices' advertisements are the evidence: an era of theirs we cannot place is foreign.
-            RepairTrigger::FleetAllMissed => match self.era_peer_seen.get(&token) {
+            RepairTrigger::FleetAllMissed => match self.core.era_peer_seen.get(&token) {
                 Some((idx, tag)) => classify(*idx, *tag),
                 None => self
+                    .core
                     .peer_era_seen
                     .iter()
                     .filter(|((f, dev), _)| *f == fid && contact.knows_device(dev))
@@ -361,13 +362,13 @@ impl PhotonApp {
         };
         let seen_tag = match trigger {
             RepairTrigger::StaleEraObserved { peer_tag, .. } => Some(peer_tag),
-            _ => self.era_peer_seen.get(&token).map(|(_, t)| *t),
+            _ => self.core.era_peer_seen.get(&token).map(|(_, t)| *t),
         };
         let peer_stranded = peer == PeerEra::Behind && !contact.is_sibling && chains.retired_era().is_some_and(|r| r.heavy && Some(r.tag) == seen_tag);
         let held = chains.era_index;
         let held_tag = chains.era_tag();
         if let RepairTrigger::StaleEraObserved { peer_index, peer_tag } = trigger {
-            self.era_peer_seen.insert(token, (peer_index, peer_tag));
+            self.core.era_peer_seen.insert(token, (peer_index, peer_tag));
         }
         let has_siblings = self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out);
         let siblings = if !has_siblings {
@@ -752,15 +753,15 @@ impl PhotonApp {
             }
         }
         self.save_contacts_off_thread(dirty);
-        if let Some(id) = self.lockout_rekey_busy {
+        if let Some(id) = self.core.lockout_rekey_busy {
             if self.core.contacts.iter().any(|c| c.id == id && c.era_lockout_due != 0 && c.is_online) {
                 return;
             }
-            self.lockout_rekey_busy = None;
+            self.core.lockout_rekey_busy = None;
         }
         let ours = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
         let folded = self.folded_fanout_now();
-        let skip = &self.lockout_rekey_skip;
+        let skip = &self.core.lockout_rekey_skip;
         let Some(ci) = self.core.contacts.iter().position(|c| !skip.contains(&c.id) && lockout_rekey_ready(c, folded, ours)) else {
             return;
         };
@@ -768,15 +769,15 @@ impl PhotonApp {
         let fp = crate::fp(&self.core.contacts[ci].handle_proof);
         if self.core.contacts[ci].peer_era_capable {
             if self.propose_light_ratchet(ci) {
-                self.lockout_rekey_busy = Some(id);
+                self.core.lockout_rekey_busy = Some(id);
                 crate::logf!("ERA: {} lockout re-key by the light ratchet: proposed ({})", fp, why);
             } else {
                 // Passed over until this friend's next online edge (status.rs clears the entry), so the next friend is not held behind it.
-                self.lockout_rekey_skip.push(id);
+                self.core.lockout_rekey_skip.push(id);
                 crate::logf!("ERA: {} lockout re-key not proposed; tried again at its next online edge ({})", fp, why);
             }
         } else {
-            self.lockout_rekey_busy = Some(id);
+            self.core.lockout_rekey_busy = Some(id);
             self.arm_heavy_weave_for(ci, "a device was locked out and this friend cannot ratchet in band");
         }
     }

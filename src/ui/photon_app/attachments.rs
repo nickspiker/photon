@@ -134,7 +134,7 @@ impl PhotonApp {
         let Some(seed) = self.messenger_root() else {
             return;
         };
-        let tx = self.attach_prepared_tx.clone();
+        let tx = self.core.attach_prepared_tx.clone();
         queue_job(&self.core.attach_job_tx, move || {
             let kind = crate::types::sniff(&bytes, &name);
             let hash = *blake3::hash(&bytes).as_bytes();
@@ -596,7 +596,7 @@ impl PhotonApp {
         // Whether any device had an address before the key and era checks below: a list those checks empty waits for a key, not an address.
         let had_address = !targets.is_empty();
         // Passed over until the next address edge: devices the transport could not reach, and devices that said they hold none of this blob. With nobody left the fetch waits for that edge below, rather than spending its asks.
-        targets.retain(|t| !self.attach_unreachable.contains(&t.3) && !self.core.attach_declined.contains(&(*content_hash, t.3)));
+        targets.retain(|t| !self.core.attach_unreachable.contains(&t.3) && !self.core.attach_declined.contains(&(*content_hash, t.3)));
         // ASK ONLY WHOM WE CAN OPEN (2026-11-01, Nick's Pixel: every launch asked Emma's desktop for ~200 files and dropped all 1076 chunks it sent, holding no key for that token): a device whose answer `attach_wire_key` cannot open is never asked — the same lookup the receive side runs, so an ask and its answer agree. Why one was passed over is said once per device and token.
         // …AND WHOSE ERA IS OURS (2026-11-01, Nick's Pixel: it held a friendship at era 0 while the friend and Nick's own devices were on era 2 — a key exists, it is just the wrong one, and 103 chunks failed to open): a device that last advertised another era index for this conversation seals under another key.
         // The era is told by its TAG, the key it derives from, as the presence edge tells it (status.rs): the index is a counter each side keeps, and a friend on our very era under another index was passed over, the one device holding the owner's beam (2026-11-24).
@@ -604,7 +604,7 @@ impl PhotonApp {
         let mut unopenable = Vec::new();
         let mut other_era = Vec::new();
         targets.retain(|t| {
-            let era_differs = chain_era.is_some_and(|(fid, ours)| self.peer_era_seen.get(&(fid, t.3)).is_some_and(|(_, tag)| *tag != ours));
+            let era_differs = chain_era.is_some_and(|(fid, ours)| self.core.peer_era_seen.get(&(fid, t.3)).is_some_and(|(_, tag)| *tag != ours));
             if era_differs {
                 other_era.push(t.3);
                 return false;
@@ -785,8 +785,8 @@ impl PhotonApp {
         }
         for d in &devs {
             crate::logf!("attach: device {} is unreachable — its asks move on, and it is asked again once a device comes online", crate::fp(d));
-            if !self.attach_unreachable.contains(d) {
-                self.attach_unreachable.push(*d);
+            if !self.core.attach_unreachable.contains(d) {
+                self.core.attach_unreachable.push(*d);
             }
         }
     }
@@ -864,17 +864,17 @@ impl PhotonApp {
     /// THE RE-WRAP PASS, ahead of every sweep (v146; storage `rewrap_raw_copies`): a v122–145 row (`fw` ≠ `fh`) addresses its original by the wrapper hb, but this device may hold only the RAW copy — one an older build delivered by `fh`, or one kept raw here — and the sweep would fetch the wrapper from the fleet for nothing.
     /// Rows not handed to the pass yet go to the attach worker (the UI thread makes no vault call), which rebuilds each wrapper it can from the raw bytes; true once no job is in flight, false while one runs.
     fn rewrap_gate(&mut self) -> bool {
-        if let Some(rx) = self.rewrap_rx.as_ref() {
+        if let Some(rx) = self.core.rewrap_rx.as_ref() {
             if matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
                 return false;
             }
-            self.rewrap_rx = None;
+            self.core.rewrap_rx = None;
         }
         let Some(seed) = self.messenger_root() else { return true };
         let mut pairs: Vec<([u8; 32], [u8; 32])> = Vec::new();
         for m in self.core.conversations.iter().flat_map(|c| c.messages.iter()).filter(|m| !m.deleted) {
             let Some(f) = m.file.as_ref() else { continue };
-            if f.addr() != f.hash && self.rewrap_seen.insert(f.addr()) {
+            if f.addr() != f.hash && self.core.rewrap_seen.insert(f.addr()) {
                 pairs.push((f.hash, f.addr()));
             }
         }
@@ -892,7 +892,7 @@ impl PhotonApp {
                 super::wake_ui(&w);
             }
         });
-        self.rewrap_rx = Some(rx);
+        self.core.rewrap_rx = Some(rx);
         false
     }
 
@@ -949,7 +949,7 @@ impl PhotonApp {
     /// An ADDRESS EDGE (a device came online, a direct path proved out, a record or a sibling's address book was adopted, a pair key was read): every fetch that found nobody to ask is asked again on the next tick.
     pub(super) fn attach_address_edge(&mut self, why: &str) {
         // A device came online or a path proved out: the devices passed over as unreachable, and those that held none, may be asked again.
-        self.attach_unreachable.clear();
+        self.core.attach_unreachable.clear();
         self.core.attach_declined.clear();
         let n = self.core.attach_addr_wait.release();
         if n > 0 {

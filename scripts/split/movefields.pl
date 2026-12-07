@@ -12,7 +12,11 @@ for my $n (@names) {
         $decls .= "$1    pub(super) $n: $2";
     } else { die "no declaration found for $n"; }
     # initialiser: the `#[…]` lines above, then `name: …,` on one line (a shorthand `name,` or a multi-line value is moved by hand)
-    if ($src =~ s{((?:^            #\[[^\n]*\n)*)^            \Q$n\E: ([^\n]*,)\n}{}m) { $inits .= "$1            $n: $2\n"; }
+    if ($src =~ s{((?:^            #\[[^\n]*\n)*)^            \Q$n\E: ([^\n]*[^(\{\n],|[^\n(\{]*,)\n}{}m) { $inits .= "$1            $n: $2\n"; }
+    # a block or call spread over lines, closed at the field's own indent
+    elsif ($src =~ s{((?:^            #\[[^\n]*\n)*)^            \Q$n\E: ([^\n]*[(\{]\n(?:^                [^\n]*\n)*?^            [)\}]+,\n)}{}m) { $inits .= "$1            $n: $2"; }
+    # the shorthand `name,`: its `let` is moved into Core::new by hand
+    elsif ($src =~ s{((?:^            #\[[^\n]*\n)*)^            \Q$n\E,\n}{}m) { $inits .= "$1            $n,\n"; }
     else { die "no initialiser found for $n"; }
 }
 open($fh, '>', $file) or die; print $fh $src; close $fh;

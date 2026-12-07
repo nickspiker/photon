@@ -1073,7 +1073,7 @@ impl PhotonApp {
         // EVERY identity-flavoured RAM slot dies here (observed: one identity's avatar surfaced under a different identity after a wipe — the in-place reset only cleared what it knew about, and the settings cache kept feeding the OLD identity's avatar pin + name into the new session's pongs and wall sync).
         // The process ends once the disk half and the contacts backup sweep are done (wipe_exit_tick), but the network and the ticks run until then, so the list must be COMPLETE.
         self.core.fleet_settings = None; // the big one: cached profile.avatar_pin / profile.name of the OLD identity
-        if let Ok(mut g) = self.fleet_key_ram.lock() {
+        if let Ok(mut g) = self.core.fleet_key_ram.lock() {
             *g = None; // the OLD identity's fleet key must not serve the next session's pages
         }
         self.device_avatar_pixels = None;
@@ -1086,7 +1086,7 @@ impl PhotonApp {
         self.group_faces_unreadable.clear();
         self.group_faces_dirty = true;
         self.avatar_pick_for = None;
-        self.pending_fleet_key = None;
+        self.core.pending_fleet_key = None;
         self.probed_session = None;
         self.attest_roots = None;
         self.probed_handle = None;
@@ -1111,7 +1111,7 @@ impl PhotonApp {
         self.core.history_serve.clear();
         self.core.blind_flip.clear();
         self.core.attach_progress.clear();
-        self.attach_confirmed.clear();
+        self.core.attach_confirmed.clear();
         // Conversation view + drafts: a composed draft is identity content too.
         self.msg_hit_rows.clear();
         self.msg_wave_bands.clear();
@@ -1134,9 +1134,9 @@ impl PhotonApp {
         self.you_fields.clear();
         self.you_fields_loaded = false;
         // Avatar/orb caches beyond the device-avatar slots already cleared below.
-        self.avatar_dl_started.clear();
-        self.avatar_local_started.clear();
-        self.avatar_req_pending.clear();
+        self.core.avatar_dl_started.clear();
+        self.core.avatar_local_started.clear();
+        self.core.avatar_req_pending.clear();
         self.avatar_probe_cache.clear();
         self.egged_cache.clear();
         self.orb_contact = None;
@@ -1145,7 +1145,7 @@ impl PhotonApp {
         // Fleet plane: epochs, claims, spine machinery, roster cycle — all keyed to the old fleet.
         self.core.fleet_epoch = None;
         self.core.fleet_epoch_prev = None;
-        self.fleet_focus_claim = None;
+        self.core.fleet_focus_claim = None;
         self.fleet_attention = None;
         self.ckpt_mint_due = false;
         self.core.ckpt_spineless_holds = 0;
@@ -1174,7 +1174,7 @@ impl PhotonApp {
         self.core.roster_pull_exhausted = false;
         self.core.fleet_retired.clear();
         self.fleet_release_armed = None;
-        self.sibling_rows_seen.clear();
+        self.core.sibling_rows_seen.clear();
         self.core.release_unsynced = (0, 0);
         self.release_unsynced_dirty = false;
         self.fleet_lock_armed = None;
@@ -1184,7 +1184,7 @@ impl PhotonApp {
         self.settings_fleet_selected = None;
         self.core.successor_inflight.clear();
         self.core.scoped_regrant_pending.clear();
-        self.self_avatar_recover_pending = None;
+        self.core.self_avatar_recover_pending = None;
         self.core.fanout_grow_pending = false;
         self.keygen_fleet_gate_holding = false;
         self.core.seed_identity_count = 0;
@@ -1200,7 +1200,7 @@ impl PhotonApp {
         self.core.registry_converged_fold.clear();
         self.core.self_record_published_for = None;
         // Live wave dies with the identity.
-        self.active_wave = None;
+        self.core.active_wave = None;
         // Bridge: locus/interrupt client state everywhere; host-side maps where the shell host exists.
         self.core.bridge_locus = None;
         self.core.bridge_int = None;
@@ -1234,7 +1234,7 @@ impl PhotonApp {
         self.depart = None;
         self.depart_nfc_serve = None;
         self.depart_was_denied = false;
-        while self.flow_rx.try_recv().is_ok() {}
+        while self.core.flow_rx.try_recv().is_ok() {}
         self.core.lan_heard.clear();
         self.add_join_status.clear();
         self.add_join_words = None;
@@ -1244,7 +1244,7 @@ impl PhotonApp {
         self.add_in_flight = false;
         self.joiner_selected = false;
         // Drain every worker-result channel: an in-flight result of the OLD identity (a keygen completing, a decrypted row, a durable verdict) must not land in the NEW session.
-        while self.clutch_keygen_rx.try_recv().is_ok() {
+        while self.core.clutch_keygen_rx.try_recv().is_ok() {
             self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1);
         }
         while self.core.clutch_kem_encap_rx.try_recv().is_ok() {
@@ -1256,7 +1256,7 @@ impl PhotonApp {
         while self.core.clutch_kem_decap_rx.try_recv().is_ok() {
             self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1);
         }
-        while self.avatar_dl_rx.try_recv().is_ok() {}
+        while self.core.avatar_dl_rx.try_recv().is_ok() {}
         while self.core.attach_installed_rx.try_recv().is_ok() {}
         while self.core.hist_opened_rx.try_recv().is_ok() {}
         while self.core.chain_sync_opened_rx.try_recv().is_ok() {}

@@ -3103,6 +3103,7 @@ impl FluorApp<Px> for PhotonApp {
             || self.add_in_flight
             // The full-screen ring panel's pulse rings animate every frame while a wave is Ringing (phase is a pure function of now; the wakeup is what keeps frames coming).
             || self
+                .core
                 .active_wave
                 .as_ref()
                 .map_or(false, |c| c.phase == crate::wave::WavePhase::Ringing)
@@ -3618,6 +3619,7 @@ impl FluorApp<Px> for PhotonApp {
         }
         // Full-screen ring panel: the pulse rings are a pure function of now, so a ringing wave just needs the frame to repaint fully (the panel covers the whole surface; partial damage would leave stale pulse arcs).
         if self
+            .core
             .active_wave
             .as_ref()
             .map_or(false, |c| c.phase == crate::wave::WavePhase::Ringing)
@@ -3628,7 +3630,7 @@ impl FluorApp<Px> for PhotonApp {
         // THE WAVE FIELD repaints every tick while an Active wave owns the screen (field 2026-09-28, "like 1fps": the wakeups flowed at 32/s but only the once-a-second timer below marked the scene, so the ripples moved once a second). The audio is the edge; the tick rate is how often it is shown.
         // Frozen while nobody is looking (unfocused, hidden, or the display off — the proximity blank at the ear included): the once-a-second timer below still keeps the panel honest.
         // Ringing OUT too: our mic ripples from our avatar before they answer (Nick 2026-09-29).
-        if !self.wave_minimized && self.wave_field_watched() && self.active_wave.as_ref().map_or(false, |c| matches!(c.phase, crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
+        if !self.wave_minimized && self.wave_field_watched() && self.core.active_wave.as_ref().map_or(false, |c| matches!(c.phase, crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
             self.mark_dirty();
             { needs_redraw = true; self.note_redraw(); }
         }
@@ -4809,24 +4811,24 @@ impl PhotonApp {
         // Wire the CLUTCH job channels (replace the disconnected placeholders from `new`).
         {
             let (ktx, krx) = std::sync::mpsc::channel();
-            self.clutch_keygen_tx = ktx;
-            self.clutch_keygen_rx = krx;
+            self.core.clutch_keygen_tx = ktx;
+            self.core.clutch_keygen_rx = krx;
             let (etx, erx) = std::sync::mpsc::channel();
-            self.clutch_kem_encap_tx = etx;
+            self.core.clutch_kem_encap_tx = etx;
             self.core.clutch_kem_encap_rx = erx;
             let (ctx_, crx) = std::sync::mpsc::channel();
-            self.clutch_ceremony_tx = ctx_;
+            self.core.clutch_ceremony_tx = ctx_;
             self.core.clutch_ceremony_rx = crx;
             let (dtx, drx) = std::sync::mpsc::channel();
-            self.clutch_kem_decap_tx = dtx;
+            self.core.clutch_kem_decap_tx = dtx;
             self.core.clutch_kem_decap_rx = drx;
             // A job still running sends into the replaced channel and is never drained, so the count starts over with the channels.
             self.core.clutch_jobs_in_flight.set(0);
             let (atx, arx) = std::sync::mpsc::channel();
-            self.avatar_dl_tx = atx;
-            self.avatar_dl_rx = arx;
+            self.core.avatar_dl_tx = atx;
+            self.core.avatar_dl_rx = arx;
             let (aitx, airx) = std::sync::mpsc::channel();
-            self.attach_installed_tx = aitx;
+            self.core.attach_installed_tx = aitx;
             self.core.attach_installed_rx = airx;
             let (pltx, plrx) = std::sync::mpsc::channel();
             self.core.pigeon_landed_tx = pltx;
@@ -4835,7 +4837,7 @@ impl PhotonApp {
             self.core.pigeon_prepared_tx = pptx;
             self.core.pigeon_prepared_rx = pprx;
             let (aptx, aprx) = std::sync::mpsc::channel();
-            self.attach_prepared_tx = aptx;
+            self.core.attach_prepared_tx = aptx;
             self.core.attach_prepared_rx = aprx;
             let (idtx, idrx) = std::sync::mpsc::channel();
             self.img_decoded_tx = idtx;
@@ -4844,38 +4846,38 @@ impl PhotonApp {
             self.img_view_tx = ivtx;
             self.img_view_rx = ivrx;
             let (prtx, prrx) = std::sync::mpsc::channel();
-            self.presence_tx = prtx;
+            self.core.presence_tx = prtx;
             self.core.presence_rx = prrx;
             let (hptx, hprx) = std::sync::mpsc::channel();
-            self.hist_opened_tx = hptx;
+            self.core.hist_opened_tx = hptx;
             self.core.hist_opened_rx = hprx;
             let (cstx, csrx) = std::sync::mpsc::channel();
-            self.chain_sync_opened_tx = cstx;
+            self.core.chain_sync_opened_tx = cstx;
             self.core.chain_sync_opened_rx = csrx;
             let (brtx, brrx) = std::sync::mpsc::channel();
-            self.braid_rx_tx = brtx;
+            self.core.braid_rx_tx = brtx;
             self.core.braid_rx_rx = brrx;
             self.chat_replay_queue.clear();
             let (bttx, btrx) = std::sync::mpsc::channel();
-            self.braid_tx_tx = bttx;
+            self.core.braid_tx_tx = bttx;
             self.core.braid_tx_rx = btrx;
             self.core.send_encrypt_busy.clear();
             let (frtx, frrx) = std::sync::mpsc::channel();
-            self.fleet_rotated_tx = frtx;
+            self.core.fleet_rotated_tx = frtx;
             self.core.fleet_rotated_rx = frrx;
             let (cctx, ccrx) = std::sync::mpsc::channel();
-            self.clock_check_tx = cctx;
-            self.clock_check_rx = ccrx;
+            self.core.clock_check_tx = cctx;
+            self.core.clock_check_rx = ccrx;
             let (ictx, icrx) = std::sync::mpsc::channel();
-            self.inbox_check_tx = ictx;
+            self.core.inbox_check_tx = ictx;
             self.core.inbox_check_rx = icrx;
         }
 
         // One-shot wall-clock sanity check via nunc-time, a few seconds behind attest (off-thread, so the several-seconds consensus query never blocks the UI). Warns via banner if the system clock is grossly wrong — never corrects it. Mid-session re-checks fire from the jump detector in `update`. On Android the wake handle is `None` (redraws come thru the JNI/Choreographer path); the result is drained on a subsequent tick.
         #[cfg(not(target_os = "android"))]
-        crate::network::spawn_clock_check(self.clock_check_tx.clone(), Some(proxy.clone()));
+        crate::network::spawn_clock_check(self.core.clock_check_tx.clone(), Some(proxy.clone()));
         #[cfg(target_os = "android")]
-        crate::network::spawn_clock_check(self.clock_check_tx.clone(), None);
+        crate::network::spawn_clock_check(self.core.clock_check_tx.clone(), None);
 
         // One-shot fleet-inbox drain: pull any worker-observed alerts (bind attempts on our devices). Off-thread — a blocking HTTPS round trip — with the verdict drained on a later tick.
         self.spawn_inbox_drain();
@@ -5288,7 +5290,7 @@ impl PhotonApp {
                         match own_avatar_bytes {
                             Some(bytes) => {
                                 let seed = our_root;
-                                let tx = self.avatar_dl_tx.clone();
+                                let tx = self.core.avatar_dl_tx.clone();
                                 std::thread::spawn(move || {
                                     let pixels =
                                         crate::ui::avatar::load_avatar_from_bytes_from_seed(
@@ -5305,7 +5307,7 @@ impl PhotonApp {
                             }
                             // Local vault had no avatar (e.g. this device was cleared, or a ferros Photon that never held one): the tick recovers it from our siblings first, and from fgtw.org only while no LAN beacon is heard and no peer answers (the owner 2026-11-18: the bootstrap is the last rung). Installs via the avatar drain.
                             None => {
-                                self.self_avatar_recover_pending = Some(our_root);
+                                self.core.self_avatar_recover_pending = Some(our_root);
                             }
                         }
                         // Re-key Pending contacts that still lack keypairs after the rehydrate — but ONE AT A TIME (spawn_next_pending_keygen, repeated each tick), never all at once: parallel McEliece keygens on launch starved the UI thread.
