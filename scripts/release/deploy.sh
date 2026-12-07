@@ -13,6 +13,8 @@ source scripts/lib/snapbuild.sh
 source scripts/lib/release-git.sh
 # Photon for ferros devices (the kist capsule): its toolchain check, freeze, build and signing, from the ferros repo beside this one (see the lib header).
 source scripts/lib/ferros-kist.sh
+# The Apple code signature and its read-back (never ad-hoc; see the lib header).
+source scripts/lib/apple-sign.sh
 
 # Source-level gates FIRST — before the lock, the release bump, or any of the cross-compiles below — so a comment/parse/migration slip fails in under a second, not after the whole platform matrix has built.
 source scripts/lib/preflight.sh
@@ -246,11 +248,8 @@ echo "Signing Windows ARM64 binary..."
 # Apple code signature with a STABLE identity (self-signed 10-yr cert in the keys dir, identifier org.fgtw.photon): macOS TCC keys privacy grants (Local Network etc.) on this identity, so an updated binary keeps its permissions instead of re-prompting every release (the linker's ad-hoc signature had no identity and a per-build identifier). MUST run BEFORE photon-signature-signer — rcodesign rewrites the Mach-O, which would strip an already-appended Ed25519 tail. Gatekeeper is unaffected either way: the curl installer never sets the quarantine xattr.
 MACOS_CODESIGN_CERT="/mnt/Harbor/Code/keys/photon-macos-codesign"
 apple_sign() {
-    rcodesign sign \
-        --pem-file "$MACOS_CODESIGN_CERT.crt" \
-        --pem-file "$MACOS_CODESIGN_CERT.key" \
-        --binary-identifier org.fgtw.photon \
-        "$1"
+    # A release never ships an ad-hoc Mac binary (scripts/lib/apple-sign.sh reads the signature back): the deploy stops here instead.
+    apple_codesign "$MACOS_CODESIGN_CERT" "$1" || { echo "ERROR: the macOS binary $1 is not signed with the stable identity" >&2; exit 1; }
 }
 
 # The macOS SDK for crates whose build scripts ask `xcrun` where it is (coreaudio-sys behind cpal, in the tree since the song attachments of 2026-09-12): there is no xcrun on Linux, so the osxcross SDK is named outright. One SDK serves both Apple targets.

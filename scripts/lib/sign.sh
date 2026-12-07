@@ -39,11 +39,9 @@ sign_binary() {
                 fi
             done
             if command -v rcodesign >/dev/null && [ -f "$cert.crt" ]; then
-                rcodesign sign \
-                    --pem-file "$cert.crt" \
-                    --pem-file "$cert.key" \
-                    --binary-identifier org.fgtw.photon \
-                    "$bin"
+                # The certificate is here, so the signature must carry it: apple-sign.sh converts the key for the signer and reads the result back (rcodesign ignored the SEC1 key and signed ad-hoc with exit 0 until 2026-12-07).
+                source "$(dirname "${BASH_SOURCE[0]}")/apple-sign.sh"
+                apple_codesign "$cert" "$bin" || { echo "ERROR: the Apple signature on $bin is not the stable identity" >&2; return 1; }
             else
                 echo "WARN: rcodesign/cert missing — shipping ad-hoc Apple signature (TCC will re-prompt per update)"
             fi

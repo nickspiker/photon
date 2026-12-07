@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **macOS stops asking for the microphone, camera and local network at every update.** Photon's Mac builds were not carrying their signing certificate, so macOS treated each update as a new app. From this release they do. You will be asked once more, for the last time.
 - **Photon in the background does everything Photon on screen does.** With no window open (a phone in your pocket, or the headless daemon) it now also copies new conversation state to your other devices, publishes its own address when it moves, and runs the history catch-up. These ran only while the app was on screen.
 - **A Mac that grants the microphone for the first time mid-ring is heard.** macOS could hand Photon a dead microphone right after that first permission; Photon now notices within a second, reopens its audio, and if that still fails tells you on the wave screen to quit and reopen.
 - **Echo on a phone whose own voice processing lets the far voice thru.** When the connect sweep shows the phone's canceller leaving most of the speaker in the mic, Photon now ducks and lowers the far voice itself instead of trusting the phone. A growing echo on a Samsung loudspeaker was this.
