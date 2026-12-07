@@ -10,7 +10,40 @@ The control accept loop tells the two protocols apart by the VSF magic (`R\u{c5}
 
 Requests are queued (`control::take_commands`) and executed on the pump thread in `PhotonApp::serve_headless_commands`, so every command sees the same state as the GUI would, and never races it. Requests are capped at 1 MiB.
 
-Request fields: `verb` (uint, see `headless_api::verb`), optional `to` (contact index or name), `text` (human words only: a handle or message body), `count` (uint). Reply: `ok` (bool), `msg` (human text), plus zero or more `contact` / `row` sections.
+## Wire format
+
+Both directions are complete VSF files (AGENT.md transport rule), built with `VsfBuilder` (creation time + provenance only, unsigned) and read back with `verified_sections`. Source: `src/ui/photon_app/headless_api.rs`.
+
+### Command document (client → daemon)
+
+One section, `cmd`:
+
+| field | type | meaning |
+|---|---|---|
+| `verb` | uint | the command: 1 status, 2 contacts, 3 messages, 4 send, 5 login, 6 confirm, 7 contact-add |
+| `to` | text, optional | a contact: list index or case-insensitive exact name |
+| `text` | text, optional | a message body (send) or a handle (login, confirm, contact-add) |
+| `count` | uint, optional | rows to return (messages; default 20) |
+
+The kind of command is the typed `verb`, never a word to parse, so a rename cannot turn one command into another. `text` carries only human words. An unknown verb, a missing `cmd` section or an unverifiable document is answered with a refusal.
+
+### Reply document (daemon → client)
+
+First section, `reply`:
+
+| field | type | meaning |
+|---|---|---|
+| `ok` | uint | 1 = done, 0 = refused |
+| `msg` | text, optional | words for a person: the result (`sent to bob`) or the reason for a refusal |
+
+Then zero or more item sections:
+
+- `contact` (from `contacts`): `index`, `name`, `clutch` (0 pending, 1 awaiting proof, 2 complete), `online`, `sibling`, `unread`.
+- `row` (from `messages`, oldest first): `time` (eagle-time oscillations; the row's identity), `out` (1 = we sent it), `delivered` (1 = acknowledged), `text`.
+
+### What is never carried
+
+Handles never appear in a reply (`login`/`confirm` do not echo them), and contacts cannot be addressed by handle: handles are not stored at rest, so a contact is named by what it publishes (its name, else its voca pseudonym) or by list index. A name shared by two contacts is refused rather than guessed.
 
 ## Commands
 
