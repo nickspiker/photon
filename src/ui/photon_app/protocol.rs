@@ -52,7 +52,12 @@ impl PhotonApp {
         // The stored rows land a conversation at a time AFTER Ready (rows_load.rs); until they do, receive/ACK frames, persists and the held-row flush all park. Only the draw tick drained them, so a headless pump never delivered or acknowledged anything on a resumed session.
         let landed = self.drain_rows_landed();
         self.advance_headless_serial();
-        let advanced = self.advance_protocol(now) || resumed || landed;
+        // The same edges and channels the draw tick runs (`core_edges`, `drain_core_channels`): a screenless Photon is still a whole Photon.
+        crate::network::traverse::set_our_public(&[self.our_reflexive, self.our_reflexive_other]);
+        self.give_phonebook_friends();
+        self.core_edges(now);
+        let drained = self.drain_core_channels();
+        let advanced = self.advance_protocol(now) || resumed || landed || drained;
         // Whatever this left unrendered, the next draw tick owes a frame for (see `scene_owed`).
         if self.scene_dirty {
             self.scene_owed = true;
@@ -1399,5 +1404,121 @@ impl PhotonApp {
                 }
             }
         }
+    }
+}
+
+impl PhotonApp {
+    /// THE CORE'S EDGES THAT NEED NO SCREEN (stage 0 of the core/view split, 2026-12-07). Until now these ran only in the draw tick, so a Photon with no window (the lifeline, an Android phone in the background) never pushed a mutated chain to its siblings, never seeded the roster, never loaded or published its phonebook record, and never ran the fleet history sweep.
+    /// Every one is its own edge or a one-shot flag, so running them from both ticks costs a few compares.
+    pub(super) fn core_edges(&mut self, now: Instant) {
+        // Fleet chain replication push: any friendship chain that mutated since its last push ships to the siblings. Constant-time no-op when nothing changed.
+        self.drive_chain_replication();
+
+        // SETTINGS ARE LOCAL-FIRST. A launch pushes NOTHING: settings live in this device's vault, and the fleet slot is consulted only when the vault has no value for a key. They travel outward exactly when the user adjusts one (`save_*_setting` → `persist_and_push_settings`) — never on a timer, never "just to be safe".
+        // The old unconditional re-push here treated every launch as an edit. That is what made a launch able to damage the fleet: the push is pull-merge-push, so a pull that failed for ANY reason (network blip, AEAD failure across a key rotation, a roster tag the reader didn't know) rebased the whole slot on empty and the push overwrote everyone's settings with this device's view. Observed on the PRST2→PRST3 bump — "state pulled — 8 roster entries, 0 global settings, 0 device maps". A device that never edits anything must never be able to do that.
+        // The ROSTER still re-pushes: it is a CRDT of contacts this device genuinely holds, its merge is union-by-handle_proof with per-entry LWW, and a fleet formed before roster-sync existed needs a seed. Settings have no such need — a value nobody changed is not news.
+        if !self.settings_repushed
+            && self.session.is_some()
+            && self.fleet_key_cached().is_some()
+            && self.our_handle_proof().is_some()
+            && self.device_keypair.is_some()
+        {
+            self.settings_repushed = true;
+            crate::log(
+                "FLEET: session roster re-push — keys settled (settings stay local until edited)",
+            );
+            self.spawn_roster_push();
+        }
+
+        // Load the persisted phonebook once the vault and session are both up. One-shot per session; the flag also stops a failed read retrying every tick.
+        if !self.peer_store_loaded
+            && self.storage.is_some()
+            && self.session.is_some()
+            && self.peer_store.is_some()
+        {
+            self.peer_store_loaded = true;
+            self.load_peer_store();
+        }
+
+        // Keep our own signed record current. Cheap no-op once published for the current address; re-fires when the address moves or when attestation finally supplies the handle_proof an earlier reflexive echo had to wait for. Timed because this edge USED to trigger the multi-second phonebook freeze (via the every-beacon persist) — if any residue survives the off-thread move, it surfaces as a PERF line here rather than a silent gap.
+        {
+            let t_phase = std::time::Instant::now();
+            if self.our_reflexive.is_some() && self.our_reflexive != self.self_record_published_for
+            {
+                self.publish_self_peer_record();
+                // …and tell the few peers who are wrong RIGHT NOW, over the relay, instead of waiting for them to ask.
+                self.push_address_change();
+                // Our own row changed, so the persisted copy is stale. Mark it dirty — the debounce gate below writes it off-thread, coalescing with any gossip-growth edge. The phonebook is a cache, so a gossiped row we lose to a crash arrives again on the next exchange.
+                self.request_peer_persist();
+            }
+
+            // Debounced phonebook flush: at most one off-thread write per interval, coalescing the own-address and gossip-growth edges. The write itself (verify + encode + vault IO) runs on the peer-persist worker — this only gates how often it's kicked, sparing flash wear and CPU on a store that grows a row at a time.
+            if self.peer_persist_dirty {
+                const PEER_PERSIST_DEBOUNCE: std::time::Duration =
+                    std::time::Duration::from_secs(30);
+                let due = self
+                    .last_peer_persist
+                    .is_none_or(|t| t.elapsed() >= PEER_PERSIST_DEBOUNCE);
+                if due {
+                    self.peer_persist_dirty = false;
+                    self.last_peer_persist = Some(now);
+                    self.persist_peer_store();
+                }
+            }
+            let ms = t_phase.elapsed().as_millis();
+            if ms > 50 {
+                crate::logf!(
+                    "PERF: phonebook publish+persist edge took {}ms (UI thread)",
+                    ms
+                );
+            }
+        }
+
+        // The fleet-history sweep: re-arm history recovery for every conversation so devices converge even when an edge-triggered kick (a roster merge, a sibling online) was missed.
+        // EDGES, NOT A CADENCE (Nick 2026-11-07, "no timer unless proof"): the sweep runs once per session and again after the network changes under us (a moved reflexive on the desktop, ConnectivityManager on Android, each clearing `last_fleet_sweep`); every other kick is its own edge (a sibling online, a roster merge, a gap). The ~5-minute repeat cost 1,142 history requests in six idle hours.
+        if self.signed_in() {
+            let due = self.last_fleet_sweep.is_none();
+            if due {
+                self.last_fleet_sweep = Some(now);
+                self.kick_fleet_history_sweep("periodic backstop");
+                self.reserve_fleet_forwards();
+            }
+        }
+    }
+
+    /// THE CORE'S OWN CHANNELS, drained with or without a screen (stage 0 of the core/view split): what a sibling asked us to hold, the alias and its pairs, the identity space, retention, the bonds every friend is owed, a kept wave's row, and route reports. Returns whether anything a screen shows changed (the scene is already marked where it did).
+    pub(super) fn drain_core_channels(&mut self) -> bool {
+        let mut shown = false;
+        if self.drain_holdings() {
+            self.mark_dirty();
+            shown = true;
+        }
+        #[cfg(target_os = "ferros")]
+        self.alias_net_tick();
+        if std::mem::take(&mut self.alias_peer_answered) {
+            self.alias_retry_edge("a peer answered");
+        }
+        if self.drain_alias() {
+            self.mark_dirty();
+            shown = true;
+        }
+        self.drain_alias_pairs();
+        if self.drain_alias_removal() {
+            self.mark_dirty();
+            shown = true;
+        }
+        // The fleet key moved (a mint, a sync, a recovery): settle again while the key it replaced is kept, so the person key is sealed under the new one (network/fgtw/alias.rs). Taken only when a settle can start.
+        if self.alias_rx.is_none() && crate::network::fgtw::alias::FLEET_KEY_MOVED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            self.spawn_alias_settle("the fleet key moved");
+        }
+        self.drain_space();
+        self.drain_keep();
+        // Every friend holds a bond beside its conversation (docs/conversations.md §7): split the missing ones on the edge the registry moved.
+        self.ensure_bonds();
+        if self.drain_wave_keep() {
+            shown = true;
+        }
+        self.drain_route_reports();
+        shown
     }
 }
