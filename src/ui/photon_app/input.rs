@@ -318,7 +318,7 @@ impl PhotonApp {
             crate::log("add-friend: searching FGTW");
             hq.search(handle);
             // Enter the search-in-flight visual state: rotating hourglass over the plus button, last result cleared. Defocus the textbox so further typing doesn't mutate the handle being searched.
-            self.add_in_flight = true;
+            self.core.add_in_flight = true;
             self.search_status = None;
             self.change_focus(None);
         }
@@ -675,7 +675,7 @@ impl PhotonApp {
     /// The search box glows how its search stands (fluor `set_glow_colour`): yellow while one is in flight, then green or red for as long as its result line shows (cleared by the next click or key, `clear_hints`). Returns whether that glow changed, so the tick repaints.
     pub(super) fn sync_busy_freeze(&mut self) -> bool {
         let busy_launch = matches!(self.state, AppState::Launch(ref s) if !s.can_edit_handle());
-        let busy_contacts = self.add_in_flight;
+        let busy_contacts = self.core.add_in_flight;
 
         // Release focus before disabling the widget that holds it.
         let focused = self.focused;
@@ -1062,11 +1062,11 @@ impl PhotonApp {
         self.core.private_s = crate::crypto::blind::PrivateS::None; // zeroized on overwrite
         self.core.contacts.clear();
         self.core.friendship_chains.clear();
-        if let Ok(mut pks) = self.contact_pubkeys.lock() {
+        if let Ok(mut pks) = self.core.contact_pubkeys.lock() {
             pks.clear();
         }
         // Pairwise pong-seal keys are identity-flavoured too — the old identity's derived keys must not seal or open anything under the next one.
-        if let Ok(mut keys) = self.pong_seal_keys.lock() {
+        if let Ok(mut keys) = self.core.pong_seal_keys.lock() {
             keys.clear();
         }
         self.core.storage = None; // the engine behind it is retired; a fresh vault opens at the next attest
@@ -1097,7 +1097,7 @@ impl PhotonApp {
         self.core.conversations.clear();
         // A row load still running belongs to the identity just wiped: its landings would hydrate nothing, and what it holds must never replay.
         self.core.rows_load = None;
-        self.chat_replay_queue.clear();
+        self.core.chat_replay_queue.clear();
         self.core.pending_sends.clear();
         self.core.send_encrypt_busy.clear();
         if let Ok(mut sr) = self.core.sync_records.lock() {
@@ -1146,8 +1146,8 @@ impl PhotonApp {
         self.core.fleet_epoch = None;
         self.core.fleet_epoch_prev = None;
         self.core.fleet_focus_claim = None;
-        self.fleet_attention = None;
-        self.ckpt_mint_due = false;
+        self.core.fleet_attention = None;
+        self.core.ckpt_mint_due = false;
         self.core.ckpt_spineless_holds = 0;
         self.core.ckpt_rows_base = None;
         self.core.ckpt_busy = false;
@@ -1176,7 +1176,7 @@ impl PhotonApp {
         self.fleet_release_armed = None;
         self.core.sibling_rows_seen.clear();
         self.core.release_unsynced = (0, 0);
-        self.release_unsynced_dirty = false;
+        self.core.release_unsynced_dirty = false;
         self.fleet_lock_armed = None;
         self.fleet_unlock_armed = None;
         self.core.pending_unlock = None;
@@ -1186,7 +1186,7 @@ impl PhotonApp {
         self.core.scoped_regrant_pending.clear();
         self.core.self_avatar_recover_pending = None;
         self.core.fanout_grow_pending = false;
-        self.keygen_fleet_gate_holding = false;
+        self.core.keygen_fleet_gate_holding = false;
         self.core.seed_identity_count = 0;
         self.published_bell = None;
         // Peer registry: the old identity's mirrored phonebook slice.
@@ -1241,7 +1241,7 @@ impl PhotonApp {
         self.add_join_rx = None;
         self.add_join_handle = None;
         self.launch_add_mode = false;
-        self.add_in_flight = false;
+        self.core.add_in_flight = false;
         self.joiner_selected = false;
         // Drain every worker-result channel: an in-flight result of the OLD identity (a keygen completing, a decrypted row, a durable verdict) must not land in the NEW session.
         while self.core.clutch_keygen_rx.try_recv().is_ok() {
@@ -1275,7 +1275,7 @@ impl PhotonApp {
             while rx.try_recv().is_ok() {}
         }
         self.core.pb_resolve_rx = None;
-        self.pb_resolve_cursor = 0;
+        self.core.pb_resolve_cursor = 0;
         self.diag_log_close();
         crate::network::status::set_profile_name(""); // pong slots: empty/zero = omitted
         crate::network::status::set_avatar_pin(&[0u8; 64]);
@@ -1398,11 +1398,11 @@ impl PhotonApp {
                 };
                 self.core.contacts.clear();
                 self.core.friendship_chains.clear();
-                if let Ok(mut pks) = self.contact_pubkeys.lock() {
+                if let Ok(mut pks) = self.core.contact_pubkeys.lock() {
                     pks.clear();
                 }
                 // Contacts are gone, so their pairwise pong-seal keys go with them (a re-add re-derives).
-                if let Ok(mut keys) = self.pong_seal_keys.lock() {
+                if let Ok(mut keys) = self.core.pong_seal_keys.lock() {
                     keys.clear();
                 }
                 // Drop S too (zeroized) — the reset-recovery E2E is exactly "[]n then reconstitute from a friend's blind"; keeping it in RAM would fake the recovery.

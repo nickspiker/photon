@@ -588,6 +588,54 @@ pub struct Core {
     pub(super) group_wave: Option<group_wave::GroupWave>,
     /// Group waves running in our groups that this device is not in, one per group: what joining one needs (group_wave::LiveGroupWave).
     pub(super) live_group_waves: Vec<group_wave::LiveGroupWave>,
+    /// Pubkeys the status checker will answer pings from — kept in lockstep with `self.core.contacts` (seeded on resume-load, appended on add). Shared `Arc<Mutex<..>>` with the checker thread.
+    pub(super) contact_pubkeys: crate::network::status::ContactPubkeys,
+    /// Pairwise pong-seal keys (peer DEVICE pubkey → key), shared with the checker thread: it seals each outgoing pong's sensitive tail (sync rows + name + avatar pin) to the pinging device and opens inbound tails with the responder's entry. Derived HERE on the UI thread — friend keys from the static identity DH, sibling keys from the shared identity seed + the sorted device pair — so the identity seed itself never enters the RX worker (secret-memory hygiene). Kept in lockstep with `contact_pubkeys`: the same reseed walk refills both.
+    pub(super) pong_seal_keys: crate::network::status::PongSealKeys,
+    /// GROUP frames as their authors signed them, per group (molecules.rs `store_group_frame`): what a member hands on to another member who missed them while the author is away.
+    pub(super) molecule_frames: Vec<molecules::GroupFrame>,
+    /// Fleet-first keygen gate edge state — true while the gate is actively holding friend keygens (logs the hold and the release ONCE each, not per tick).
+    pub(super) keygen_fleet_gate_holding: bool,
+    /// The person's people as the identity service handed them (ferros, FACETS.md "People"): each a contact by handle proof, pinned identity key, genesis and the name the person gave them. Empty elsewhere.
+    pub(super) people: Vec<fgtw::people::Person>,
+    /// Watches the wall clock against the monotonic clock; a gross unexplained jump (NTP step, long sleep, or an adversary moving the clock after boot) triggers a fresh consensus re-check.
+    pub(super) clock_jump: crate::network::ClockJumpDetector,
+    /// The booted ledger (manage.rs, storage::booted): every contact this identity booted, re-emitted as a roster tombstone on every push and consulted before any path mints a contact. Loaded with the contacts at attest. Linear search: a handful of entries.
+    pub(super) booted: Vec<crate::storage::booted::Booted>,
+    /// Express frames opened recently, by nonce — the replay guard's memory (bounded; oldest dropped in blocks). See wave_ui::drain_express_signals.
+    pub(super) express_seen: Vec<[u8; 24]>,
+    /// THE FLEET HOLDS EVERYTHING (Nick 2026-10-07): the replication sweep's edges — rows arrived (the total row count moved), presence probes landed, the network went unmetered — each sets this, and one sweep runs per edge. `replicate_rows_seen` / `replicate_metered` are the remembered sides of the first and last edge.
+    pub(super) replicate_dirty: bool,
+    pub(super) replicate_rows_seen: usize,
+    /// `true` while an add-friend FGTW search is in flight (between `submit_add_friend` firing `hq.search` and `on_search_result` landing). Drives the rotating-hourglass-over-the-plus-button cue.
+    pub(super) add_in_flight: bool,
+    /// Rotating start index for the seed-registry resolve walk — the per-pulse device budget used to restart at contact zero every pulse, so head-of-list offline contacts starved everyone behind them of resolution forever.
+    pub(super) pb_resolve_cursor: usize,
+    pub(super) ckpt_mint_due: bool,
+    /// Conversation-state persist worker: the 13-byte unread + history-cursor record, coalesced newest-per-address. The payload is tiny but the vault write is still an encrypt + file IO stall — and a history walk fired one per merged page on the render thread.
+    pub(super) conv_state_persist_tx: Option<
+        std::sync::mpsc::Sender<(
+            [u8; 32],
+            [u8; 13],
+            std::sync::Arc<crate::storage::FlatStorage>,
+        )>,
+    >,
+    /// Our own avatar's fgtw.org sync is owed since the attest: run once nobody here can hand it to us (no live sibling), the seed being the last rung (owner 2026-11-29).
+    pub(super) needs_avatar_sync: bool,
+    /// wave_ids THIS device dialed this session — the license for the stray-answer loud-kill (wave_ui Answer arm): a device that never dialed must never hang up the friend. RAM-only on purpose; a few entries per session, never pruned.
+    pub(super) dialed_wave_ids: crate::linear_map::SortedSet<[u8; 16]>,
+    pub(super) release_unsynced_dirty: bool,
+    pub(super) space_launch_checked: bool,
+    /// Gap-refill replays minted by commit_braid_rx: buffered frames whose predecessor just committed, re-entering the arm's full gates ahead of new channel items (FIFO — a refilled N+1 processes before anything newer).
+    pub(super) chat_replay_queue: std::collections::VecDeque<crate::network::status::StatusUpdate>,
+    /// True when the dual-ring vault flagged a damaged ring on open this session. Drives the persistent amber banner on the Ready screen. Sticky for the session.
+    pub(super) vault_degraded: bool,
+    /// The amber banner was raised by the writer latch (not by a heal-at-open or a dead open) — only that kind may clear itself when a later persist succeeds.
+    pub(super) vault_degraded_latched: bool,
+    /// The severity above degraded (split 2026-09-03): values were pruned/lost, or no vault opened at all. Drives the RED banner — degraded says "distrust", this says "something is gone". Sticky for the session.
+    pub(super) vault_data_lost: bool,
+    /// Fleet ATTENTION holder (2026-08-18): the device with the human's newest input, (device_pubkey, osc), LWW by osc with device-byte tie-break, Lamport-bumped at the sender so local input supersedes any clock skew. `None` = bootstrap/single-device — every gate defaults to legacy behavior. Frames flow only on the transition edge (a NON-holder receives qualifying input), so the fleet is silent while the human stays put. Both ding-suppression gates require holding attention: a parked-but-focused screen must not silently discharge alert duty while the human is demonstrably at another device. RAM-only; dies with the session. Mutate ONLY thru set_fleet_attention (it mirrors the desktop banner-gate atomic).
+    pub(super) fleet_attention: Option<([u8; 32], i64)>,
 }
 
 impl Core {
@@ -939,6 +987,31 @@ impl Core {
             active_wave: None,
             group_wave: None,
             live_group_waves: Vec::new(),
+            contact_pubkeys: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            pong_seal_keys: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::linear_map::SortedMap::new(),
+            )),
+            molecule_frames: Vec::new(),
+            keygen_fleet_gate_holding: false,
+            people: Vec::new(),
+            clock_jump: crate::network::ClockJumpDetector::new(3600),
+            booted: Vec::new(),
+            express_seen: Vec::new(),
+            replicate_dirty: true,
+            replicate_rows_seen: 0,
+            add_in_flight: false,
+            pb_resolve_cursor: 0,
+            ckpt_mint_due: false,
+            conv_state_persist_tx: None,
+            needs_avatar_sync: false,
+            dialed_wave_ids: Default::default(),
+            release_unsynced_dirty: false,
+            space_launch_checked: false,
+            chat_replay_queue: std::collections::VecDeque::new(),
+            vault_degraded: false,
+            vault_degraded_latched: false,
+            vault_data_lost: false,
+            fleet_attention: None,
         }
     }
 }

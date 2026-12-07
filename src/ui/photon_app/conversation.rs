@@ -601,7 +601,7 @@ impl PhotonApp {
             .fleet_focus_claim
             .map(|(_, _, c)| c)
             .into_iter()
-            .chain(self.fleet_attention.map(|(_, c)| c))
+            .chain(self.core.fleet_attention.map(|(_, c)| c))
             .max();
         let osc = floor.map_or(vsf::eagle_time_oscillations(), |f| {
             vsf::eagle_time_oscillations().max(f + 1)
@@ -631,14 +631,14 @@ impl PhotonApp {
 
     /// The ONE mutation point for the fleet-attention slot — mirrors "is it ours" into the desktop banner-gate atomic so the notify path (callable from any thread) never reads stale attention. Miss a mutation site and a focused-but-abandoned desktop stays silent; route everything here.
     pub(super) fn set_fleet_attention(&mut self, v: Option<([u8; 32], i64)>) {
-        self.fleet_attention = v;
+        self.core.fleet_attention = v;
         #[cfg(not(target_os = "android"))]
         crate::platform::desktop_notify::set_attention_ours(self.attention_is_ours());
     }
 
     /// Do WE hold fleet attention? `None` (bootstrap/single-device) and pre-attest default TRUE — the legacy behavior: a lone device is always its own human's attention.
     pub(super) fn attention_is_ours(&self) -> bool {
-        match (self.fleet_attention, self.core.device_keypair.as_ref()) {
+        match (self.core.fleet_attention, self.core.device_keypair.as_ref()) {
             (Some((d, _)), Some(kp)) => d == *kp.public.as_bytes(),
             _ => true,
         }
@@ -646,7 +646,7 @@ impl PhotonApp {
 
     /// Qualifying human input landed HERE while another device held the ball — take it. Adopt with a Lamport bump (max(now, seen+1)): local input supersedes ANY seen osc, so a clock-skewed sibling can never hold attention against the human's actual fingers. Broadcast one `attn` frame; holders emit nothing on further input (the transition edge is the only frame source). Then the housekeeping the gain implies: if a conversation is open+attended here, deterministically re-claim the clearer role (never trust a stale claim slot to spring back) and clear the away-period unread badge.
     pub(super) fn take_fleet_attention(&mut self) -> bool {
-        if self.attention_is_ours() && self.fleet_attention.is_some() {
+        if self.attention_is_ours() && self.core.fleet_attention.is_some() {
             return false;
         }
         let Some(kp) = self.core.device_keypair.clone() else {
@@ -654,11 +654,12 @@ impl PhotonApp {
         };
         let our_dev = *kp.public.as_bytes();
         let osc = self
+            .core
             .fleet_attention
             .map_or(vsf::eagle_time_oscillations(), |(_, seen)| {
                 vsf::eagle_time_oscillations().max(seen + 1)
             });
-        let stolen_from = self.fleet_attention.map(|(d, _)| d);
+        let stolen_from = self.core.fleet_attention.map(|(d, _)| d);
         self.set_fleet_attention(Some((our_dev, osc)));
         if stolen_from.is_some() {
             crate::logf!("ATTN: took the ball (osc {})", osc);
@@ -692,7 +693,7 @@ impl PhotonApp {
             return;
         };
         let our_dev = *kp.public.as_bytes();
-        if let Some((d, osc)) = self.fleet_attention {
+        if let Some((d, osc)) = self.core.fleet_attention {
             if d == our_dev {
                 if let Ok(frame) = crate::network::fgtw::protocol::build_attention_vsf(
                     osc,
@@ -1015,7 +1016,7 @@ impl PhotonApp {
                 && !self.sibling_awaits_list(c)
                 && !ceremony_parked_by(c, our_device, &siblings)
         });
-        if next_idx.is_none() && sibling_probe_pending && !self.keygen_fleet_gate_holding {
+        if next_idx.is_none() && sibling_probe_pending && !self.core.keygen_fleet_gate_holding {
             // Only worth a line when the gate is actually holding candidates back.
             let held = self
                 .core
@@ -1030,11 +1031,11 @@ impl PhotonApp {
                 .count();
             if held > 0 {
                 crate::logf!("CLUTCH: fleet-first — holding {} friend keygen(s) until every sibling is probed (chains may replicate instead)", held);
-                self.keygen_fleet_gate_holding = true;
+                self.core.keygen_fleet_gate_holding = true;
             }
         }
-        if !sibling_probe_pending && self.keygen_fleet_gate_holding {
-            self.keygen_fleet_gate_holding = false;
+        if !sibling_probe_pending && self.core.keygen_fleet_gate_holding {
+            self.core.keygen_fleet_gate_holding = false;
             crate::log("CLUTCH: fleet-first gate released — every sibling probed");
         }
         if let Some(i) = next_idx {
@@ -2398,7 +2399,7 @@ impl PhotonApp {
                             .device_keypair
                             .as_ref()
                             .map_or(false, |kp| *kp.public.as_bytes() != dev)
-                        && self.fleet_attention.map_or(true, |(ad, _)| ad == dev)
+                        && self.core.fleet_attention.map_or(true, |(ad, _)| ad == dev)
                         && self.core.contacts.iter().any(|c| {
                             c.is_sibling && !c.locked_out && c.knows_device(&dev) && c.is_online
                         })
@@ -2731,7 +2732,7 @@ impl PhotonApp {
             self.update_sync_records();
         }
         if !replays.is_empty() {
-            self.chat_replay_queue.extend(replays);
+            self.core.chat_replay_queue.extend(replays);
         }
         // BRIDGE host: dispatch the captured command (or a reset) LAST, past every borrow. The command's own bubble + ACK are already committed above, so the operator's row brightens (reached the terminal) before the reply lands. An empty cmd is the reset sentinel — the peer opened the bridge; drop our shell so their first command starts fresh. A Stop press signals the in-flight job's process group directly (never thru the executor queue — a busy worker must not delay its own interrupt).
         if let Some((ci, p)) = bridge_pigeon {

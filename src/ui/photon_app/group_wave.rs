@@ -197,12 +197,12 @@ impl PhotonApp {
             spools_minted: 0,
             tx: std::sync::Arc::new(crate::wave::engine::GroupTx::new()),
         });
-        self.dialed_wave_ids.insert(wave_id);
+        self.core.dialed_wave_ids.insert(wave_id);
         let sig = WaveSignal::Offer { wave_id, nonce, device: Some(device) };
         if !self.send_group_wave_signal(gid, sig, now) {
             crate::log("WAVE: group offer send failed (no group keys) — not dialing");
             self.core.group_wave = None;
-            self.dialed_wave_ids.remove(&wave_id);
+            self.core.dialed_wave_ids.remove(&wave_id);
             return;
         }
         crate::logf!("WAVE: group wave {} offered in {}", hex::encode(&wave_id[..4]), hex::encode(&gid.0[..4]));
@@ -333,10 +333,10 @@ impl PhotonApp {
             crate::logf!("WAVE: group express {} stamped {}s away — dropped as stale (replay guard)", sig.kind(), skew / vsf::OSCILLATIONS_PER_SECOND as u64);
             return true;
         }
-        if self.express_seen.len() >= 256 {
-            self.express_seen.drain(..64);
+        if self.core.express_seen.len() >= 256 {
+            self.core.express_seen.drain(..64);
         }
-        self.express_seen.push(nonce);
+        self.core.express_seen.push(nonce);
         // The group key proves the sender stands in the group's era; the device signature proves which device — and the roster must still say that device's person stands.
         let Some((party, ci)) = super::molecules::group_member_of(&self.core.contacts, &self.core.molecule_peers, &self.core.molecule_rosters, &gid, &device) else {
             // A member we never friended whose fold we do not hold yet (it lives in RAM, so a restart forgets it): the signal waits for the fold, which is asked for now.

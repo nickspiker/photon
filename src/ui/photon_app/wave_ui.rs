@@ -545,7 +545,7 @@ impl PhotonApp {
         self.wave_playback.take();
         let now = vsf::eagle_time_oscillations();
         // THIS device placed this wave — the only license to loud-kill a strayed answer for it later (see the Answer arm's sibling law).
-        self.dialed_wave_ids.insert(wave_id);
+        self.core.dialed_wave_ids.insert(wave_id);
         // The Outgoing record exists BEFORE the offer goes out: the offer's lane key is captured at its send COMMIT (messaging.rs drain_braid_tx), and that commit can drain during the send itself when the chain is already at its window (2026-09-10 Esme/Nick: two dials in a row committed inside the send, found no active wave, captured nothing — the express offer never fired and the answering side's ring lease lapsed at 3 s).
         self.freshen_clock_for_wave();
         self.core.active_wave = Some(ActiveWave {
@@ -580,7 +580,7 @@ impl PhotonApp {
         if !self.send_wave_signal(ci, sig, now) {
             crate::log("WAVE: offer send failed (no lane) — not dialing");
             self.core.active_wave = None;
-            self.dialed_wave_ids.remove(&wave_id);
+            self.core.dialed_wave_ids.remove(&wave_id);
             return;
         }
         let Some(ringback_digest) = ringback_digest else {
@@ -1268,7 +1268,7 @@ impl PhotonApp {
             }
             WaveSignal::Offer { wave_id, device, .. } => {
                 // OUR fleet's outgoing offer, seen on a device that didn't dial it: a sibling is waving someone — light the presence chip ("wave on <device>"). The dialer itself skips (its own wave UI is the display); the chip clears on the terminal rows above.
-                if !self.dialed_wave_ids.contains(&wave_id)
+                if !self.core.dialed_wave_ids.contains(&wave_id)
                     && self.core.active_wave.as_ref().is_none_or(|c| c.wave_id != wave_id)
                 {
                     self.core.fleet_wave_elsewhere = Some((wave_id, device, peer));
@@ -1288,7 +1288,7 @@ impl PhotonApp {
                     }
                     // An answer with no active wave. Loud-kill ONLY if THIS device dialed that wave this session (the origin dismissed/lost it and the answer strayed in late — without the hangup the friend sits Active on a dead wave). Any other device is a fleet SIBLING hearing the friend's answer fan-out, and it must stay SILENT: the express key is per-friendship so its hangup authenticates as the whole identity, and on 2026-09-08 the non-waving sibling's "kill it loudly" tore down Brittany's engine 107ms after answer — 17s of nobody hearing anybody. Siblings observe, never destroy (fleetwide wave presence — join/switch mid-wave — rides on exactly that). Trade accepted: an origin that CRASHED (RAM set gone) no longer kills its own stray answer; the friend hangs up a one-way wave by hand, which beats every multi-device wave dying at answer.
                     if !from_merge && !row_is_outgoing {
-                        if self.dialed_wave_ids.contains(&wave_id) {
+                        if self.core.dialed_wave_ids.contains(&wave_id) {
                             // chain_transmit logs why a signal could not go.
                             self.send_wave_signal(ci, WaveSignal::Hangup { wave_id }, vsf::eagle_time_oscillations());
                         } else {
@@ -1650,7 +1650,7 @@ impl PhotonApp {
             let Some(nonce) = crate::wave::signal::express_nonce(&bytes) else {
                 continue;
             };
-            if self.express_seen.contains(&nonce) {
+            if self.core.express_seen.contains(&nonce) {
                 crate::log("WAVE: express frame replayed (nonce already opened) — dropped");
                 continue;
             }
@@ -1701,10 +1701,10 @@ impl PhotonApp {
                 crate::logf!("WAVE: express {} stamped {}s away — dropped as stale (replay guard)", sig.kind(), skew / vsf::OSCILLATIONS_PER_SECOND as u64);
                 continue;
             }
-            if self.express_seen.len() >= 256 {
-                self.express_seen.drain(..64);
+            if self.core.express_seen.len() >= 256 {
+                self.core.express_seen.drain(..64);
             }
-            self.express_seen.push(nonce);
+            self.core.express_seen.push(nonce);
             crate::logf!(
                 "WAVE: express {} from {} via {} (jumped the lane; id {}, active {})",
                 sig.kind(),

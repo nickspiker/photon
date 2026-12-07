@@ -905,8 +905,8 @@ impl PhotonApp {
             self.spawn_roster_pull();
         }
         // Our own avatar's seed sync (newest wins between the slot and ours, and ours published): the same gate.
-        if self.needs_avatar_sync && no_sibling_can {
-            self.needs_avatar_sync = false;
+        if self.core.needs_avatar_sync && no_sibling_can {
+            self.core.needs_avatar_sync = false;
             self.spawn_avatar_sync();
         }
         // The network moved: a peer's echo names our public address first; fgtw.org only once nobody here answers.
@@ -931,7 +931,7 @@ impl PhotonApp {
             self.fanout_push_to_siblings();
             self.rotate_avatar_pin();
             // A won rotation is the PCS boundary — fold the fresh fleet key into the epoch spine NOW, not up to a full row-cadence later.
-            self.ckpt_mint_due = true;
+            self.core.ckpt_mint_due = true;
         }
 
         // Fleet roster pull result: merge into the contact list (re-CLUTCH happens via the serialized keygen kick inside merge_roster_entries). Fleet-event push: a sibling device changed the shared roster (fstate) or the membership chain (fleet) — pull the change NOW instead of at our next attest. This is what makes a friend added on one device appear on the rest of the fleet in about a second.

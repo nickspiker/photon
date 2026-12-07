@@ -344,7 +344,7 @@ impl PhotonApp {
         if n == 0 {
             return;
         }
-        let start = self.pb_resolve_cursor % n;
+        let start = self.core.pb_resolve_cursor % n;
         let mut consumed = 0usize;
         for step in 0..n {
             let c = &self.core.contacts[(start + step) % n];
@@ -371,7 +371,7 @@ impl PhotonApp {
             }
             consumed = step + 1;
         }
-        self.pb_resolve_cursor = (start + consumed) % n;
+        self.core.pb_resolve_cursor = (start + consumed) % n;
         if wanted.is_empty() {
             return;
         }

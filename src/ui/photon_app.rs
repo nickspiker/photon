@@ -1822,10 +1822,6 @@ pub struct PhotonApp {
     presence_probe: Option<(ContactId, Instant)>,
     /// Last time the user actually POKED this device — a press, a key press or a text commit; never a hover, a scroll or a focus gain (Nick 2026-10-10: "has to be an actual tap or click; scrolling doesn't count, hovering doesn't count"). This is the clock the notification recency guard reads: the old any-event clock kept being renewed by the mouse crossing a still-focused window, so the desktop counted itself as looking and the phone stayed silent.
     last_poke: Option<Instant>,
-    /// Pubkeys the status checker will answer pings from — kept in lockstep with `self.core.contacts` (seeded on resume-load, appended on add). Shared `Arc<Mutex<..>>` with the checker thread.
-    contact_pubkeys: crate::network::status::ContactPubkeys,
-    /// Pairwise pong-seal keys (peer DEVICE pubkey → key), shared with the checker thread: it seals each outgoing pong's sensitive tail (sync rows + name + avatar pin) to the pinging device and opens inbound tails with the responder's entry. Derived HERE on the UI thread — friend keys from the static identity DH, sibling keys from the shared identity seed + the sorted device pair — so the identity seed itself never enters the RX worker (secret-memory hygiene). Kept in lockstep with `contact_pubkeys`: the same reseed walk refills both.
-    pong_seal_keys: crate::network::status::PongSealKeys,
     /// Decoded attachment pictures by hash (preview blobs and Original decodes): (w, h, packed display pixels); None = decode failed, don't ask again this session.
     img_cache: crate::linear_map::SortedMap<[u8; 32], Option<(usize, usize, Vec<Px>)>>,
     img_pending: crate::linear_map::SortedSet<[u8; 32]>,
@@ -1850,14 +1846,8 @@ pub struct PhotonApp {
     wave_replay: Option<replay::WaveReplay>,
     replay_base: HitId,
     viewer_view_base: HitId,
-    /// Gap-refill replays minted by commit_braid_rx: buffered frames whose predecessor just committed, re-entering the arm's full gates ahead of new channel items (FIFO — a refilled N+1 processes before anything newer).
-    chat_replay_queue: std::collections::VecDeque<crate::network::status::StatusUpdate>,
-    /// GROUP frames as their authors signed them, per group (molecules.rs `store_group_frame`): what a member hands on to another member who missed them while the author is away.
-    molecule_frames: Vec<molecules::GroupFrame>,
     /// Our own picture asked of our siblings (want_own_avatar_from_siblings): which siblings, at which fleet `profile.avatar_ts` (conversation.rs OwnAvatarAsk).
     own_avatar_asked: conversation::OwnAvatarAsk,
-    /// Fleet-first keygen gate edge state — true while the gate is actively holding friend keygens (logs the hold and the release ONCE each, not per tick).
-    keygen_fleet_gate_holding: bool,
     /// The molecule panel's Bonds rows as last drawn (render builds them, the tap handler reads them — one list, so the drawn rows and the tap map never disagree).
     bond_rows: Vec<BondRow>,
     /// Bonds edits not sent yet, (group, party): an invite to send, or an open invite to withdraw. They go out when the Bonds page is left (Nick 2026-10-24), so selecting and unselecting is free until then.
@@ -1880,20 +1870,10 @@ pub struct PhotonApp {
     last_chord_held: bool,
     /// True when anything OTHER than self-damage-tracking widget state changed since the last render — screen content is immediate-mode (contact rows, bubbles, banners, toasts all re-rasterize as a function of app state), so any state change that could move content claims the full viewport in `damage_rect`. What stays narrow: pure widget frames (blinkey flips, drag-select growth) where the widgets' own `damage_rect`s are the whole story. Set by every event except `CursorMoved` (hover lives in the host overlay pass; drag-select is textbox-tracked), by every content-flavoured `needs_redraw` in `tick`, and cleared at the end of `render`. Starts true so the first frame paints everything.
     scene_dirty: bool,
-    /// The person's people as the identity service handed them (ferros, FACETS.md "People"): each a contact by handle proof, pinned identity key, genesis and the name the person gave them. Empty elsewhere.
-    people: Vec<fgtw::people::Person>,
-    /// True when the dual-ring vault flagged a damaged ring on open this session. Drives the persistent amber banner on the Ready screen. Sticky for the session.
-    vault_degraded: bool,
-    /// The amber banner was raised by the writer latch (not by a heal-at-open or a dead open) — only that kind may clear itself when a later persist succeeds.
-    vault_degraded_latched: bool,
-    /// The severity above degraded (split 2026-09-03): values were pruned/lost, or no vault opened at all. Drives the RED banner — degraded says "distrust", this says "something is gone". Sticky for the session.
-    vault_data_lost: bool,
     /// Green confirmation band on the Ready screen ("Device added \u{221a}"). Event-shown, interaction-cleared (clear_hints), NEVER time-based. Stacks above the amber warning bands.
     ready_toast: Option<String>,
     /// The FULL screen state the toast was first RENDERED on — captured lazily by the tick; any mismatch means the user navigated, which clears the toast (screen change = acknowledgement). The whole AppState VALUE, not its discriminant: every Settings page shares one discriminant, so page-to-page navigation inside the panel never cleared ("changing from page to page in settings doesn't clear the toast").
     ready_toast_screen: Option<AppState>,
-    /// Watches the wall clock against the monotonic clock; a gross unexplained jump (NTP step, long sleep, or an adversary moving the clock after boot) triggers a fresh consensus re-check.
-    clock_jump: crate::network::ClockJumpDetector,
     /// FGTW connectivity state — flipped by `HandleQuery::try_recv_online`. Drives the top-left chrome orb's colour (red offline / green online). Starts false; the background worker reports the first real status within the first second of launch.
     online: bool,
     /// What the orb's ring last showed for network_reachable (online or a peer heard): the tick moves the ring on its edge.
@@ -1924,8 +1904,6 @@ pub struct PhotonApp {
     message_textbox: Option<MultiTextbox>,
     /// Compose drafts, one per conversation holding one (drafts.rs, storage/drafts.rs) — unsent text, each stamped with its last edit and shared fleet-wide on every save edge (newest edit wins). Linear search: one entry per conversation with unsent text.
     drafts: Vec<(crate::types::ConversationId, crate::storage::drafts::Draft)>,
-    /// The booted ledger (manage.rs, storage::booted): every contact this identity booted, re-emitted as a roster tombstone on every push and consulted before any path mints a contact. Loaded with the contacts at attest. Linear search: a handful of entries.
-    booted: Vec<crate::storage::booted::Booted>,
     /// A two-tap Manage-page clear armed: Some(false) = clear waves, Some(true) = clear all history. Any other press disarms.
     contact_clear_armed: Option<bool>,
     /// The vault's drafts have been read into `drafts` (writes wait for this, or they would clobber drafts not yet seen).
@@ -1989,19 +1967,12 @@ pub struct PhotonApp {
     tick_stat_dirty: u32,
     /// Per-section tick cost since the last report (label, summed ms) — the idle screen's 3 ms tick on a phone (2026-09-10) had to be named section by section.
     tick_prof: Vec<(&'static str, f32)>,
-    /// Express frames opened recently, by nonce — the replay guard's memory (bounded; oldest dropped in blocks). See wave_ui::drain_express_signals.
-    express_seen: Vec<[u8; 24]>,
     /// Android keep hold: +1 = a keep transcode started (hold a partial wake lock), −1 = it finished (release), 0 = nothing; polled by Kotlin each frame like the session broadcast.
     pub pending_keep_hold: i8,
     /// The last frame the ACTIVE wave screen was repainted for its own sake: the timer, the live stats and the ring change at most once a second (Nick 2026-09-12: "wave screen should update at most every second").
     last_wave_redraw: Option<std::time::Instant>,
     /// The beam picture generation the compact bar's thumbnail last painted (`beam_session::PICTURE_GEN`): minimised, a new picture is the edge that repaints the scene, every fourth one, so the thumbnail moves without the whole frame redrawing at the camera's rate under someone typing.
     bar_picture_gen: u64,
-    /// THE FLEET HOLDS EVERYTHING (Nick 2026-10-07): the replication sweep's edges — rows arrived (the total row count moved), presence probes landed, the network went unmetered — each sets this, and one sweep runs per edge. `replicate_rows_seen` / `replicate_metered` are the remembered sides of the first and last edge.
-    replicate_dirty: bool,
-    replicate_rows_seen: usize,
-    /// `true` while an add-friend FGTW search is in flight (between `submit_add_friend` firing `hq.search` and `on_search_result` landing). Drives the rotating-hourglass-over-the-plus-button cue.
-    add_in_flight: bool,
     /// Hourglass rotation in degrees, advanced with a stochastic wobble each tick while `add_in_flight`.
     hourglass_angle: f32,
     /// xorshift state for the hourglass wobble — avoids a `rand` call per frame.
@@ -2102,8 +2073,6 @@ pub struct PhotonApp {
     add_join_words: Option<String>,
     /// Join flow: progress from the off-thread request-post + matched/membership poll.
     add_join_rx: Option<std::sync::mpsc::Receiver<JoinUpdate>>,
-    /// Fleet ATTENTION holder (2026-08-18): the device with the human's newest input, (device_pubkey, osc), LWW by osc with device-byte tie-break, Lamport-bumped at the sender so local input supersedes any clock skew. `None` = bootstrap/single-device — every gate defaults to legacy behavior. Frames flow only on the transition edge (a NON-holder receives qualifying input), so the fleet is silent while the human stays put. Both ding-suppression gates require holding attention: a parked-but-focused screen must not silently discharge alert duty while the human is demonstrably at another device. RAM-only; dies with the session. Mutate ONLY thru set_fleet_attention (it mirrors the desktop banner-gate atomic).
-    fleet_attention: Option<([u8; 32], i64)>,
     /// Wave overlay controls — retained fluor Buttons (no hand-rolled pills). Painted front-first on EVERY screen (a ring must be answerable from wherever the user is — docs/waves.md); registered cross-screen in `visit_app_widgets` so hover/press/dispatch ride the same walk as every other Button. `wave_status_btn` is the compact bar's chip: a label while the panel shows, and minimised the tap that brings the panel back (walked and stamped only then). `wave_start_btn` = ☎ Wave (conversation, no live wave); `wave_action_btn` = Answer / Hang up / Keep (phase decides the verb); `wave_decline_btn` = Decline / Delete (ringing/ended only).
     wave_status_btn: Option<Button>,
     wave_start_btn: Option<Button>,
@@ -2161,9 +2130,6 @@ pub struct PhotonApp {
     file_drag_from: Option<([u8; 32], String, f32, f32)>,
     /// A waveform scrub in progress (pointer down on a card's waveform); release seeks.
     wave_scrub: Option<WaveScrub>,
-    /// Rotating start index for the seed-registry resolve walk — the per-pulse device budget used to restart at contact zero every pulse, so head-of-list offline contacts starved everyone behind them of resolution forever.
-    pb_resolve_cursor: usize,
-    ckpt_mint_due: bool,
     /// The ONE long-lived OS clipboard handle (desktop). X11/Wayland clipboards are OWNERSHIP-based: the copying app must stay alive serving the selection, and arboard's ownership dies with the instance — the old create-set-drop pattern lost ~48 of every 50 copies (field 2026-09-02, Nick pressing copy fifty times); the strays that landed were a clipboard manager snatching the selection inside the drop window. Lazily created, recreated once on a set/get failure.
     #[cfg(not(any(target_os = "android", target_os = "ferros")))]
     clipboard: Option<arboard::Clipboard>,
@@ -2172,18 +2138,8 @@ pub struct PhotonApp {
         std::sync::mpsc::Sender<MessagesDurableVerdict>,
         std::sync::mpsc::Receiver<MessagesDurableVerdict>,
     ),
-    /// Conversation-state persist worker: the 13-byte unread + history-cursor record, coalesced newest-per-address. The payload is tiny but the vault write is still an encrypt + file IO stall — and a history walk fired one per merged page on the render thread.
-    conv_state_persist_tx: Option<
-        std::sync::mpsc::Sender<(
-            [u8; 32],
-            [u8; 13],
-            std::sync::Arc<crate::storage::FlatStorage>,
-        )>,
-    >,
     /// Last zoom value actually persisted. A touch device saves on the pinch-release edge (FluorApp::on_zoom_end, from Android's onScaleEnd or ferros's first finger up); desktop saves on modifier release. This tracker suppresses redundant re-saves of the restored value.
     zoom_saved_ru: f32,
-    /// Our own avatar's fgtw.org sync is owed since the attest: run once nobody here can hand it to us (no live sibling), the seed being the last rung (owner 2026-11-29).
-    needs_avatar_sync: bool,
     /// This device's avatar in BT.2020 γ=2.0 u8 RGB, sized `crate::avatar::AVATAR_SIZE × AVATAR_SIZE × 3`. `None` until `on_query_result` pulls one from local storage (no saved avatar = stays `None`, Ready screen falls back to the grey placeholder).
     device_avatar_pixels: Option<Vec<u8>>,
     /// Cached Mitchell resize of `device_avatar_pixels` at the current Ready-screen circle diameter. Rebuilt on diameter change (resize / zoom).
@@ -2643,15 +2599,11 @@ pub struct PhotonApp {
     depart_nfc_reader: bool,
     /// The Security page's unbind is asked: the handle box is open under it and the Depart machine waits on the typed handle (fgtw::flow::depart::Removal::TypeHandle).
     settings_removeshred_armed: bool,
-    release_unsynced_dirty: bool,
     /// This Photon's own Sign out on the alias alone: armed by the first tap, running off the UI thread after the second.
     alias_sign_out_armed: bool,
     /// WHAT THIS DEVICE KEEPS (keep.rs): the Vault page's six limit sliders (age, size per kind), the one under the finger, the limits as loaded, and the trim in flight (another edge during it runs one more).
     keep_sliders: Vec<fluor::widgets::Slider>,
     keep_drag: Option<usize>,
-    space_launch_checked: bool,
-    /// wave_ids THIS device dialed this session — the license for the stray-answer loud-kill (wave_ui Answer arm): a device that never dialed must never hang up the friend. RAM-only on purpose; a few entries per session, never pruned.
-    dialed_wave_ids: crate::linear_map::SortedSet<[u8; 16]>,
     /// About page: false = show the version as dozenal GLYPHS (the default — proper rendered dozenal, never arabic); true = the version tapped, spell it out in voca words. Toggles on each tap of the version row.
     about_version_spelled: bool,
     /// One tap on the version reveals the dozenal index; ONE tap within the index reveals the custodian riddle easter egg beneath it (session-permanent once found, hidden with the index when the version collapses).
@@ -2707,7 +2659,6 @@ impl PhotonApp {
             #[cfg(not(any(target_os = "android", target_os = "ferros")))]
             clipboard: None,
             persist_done: std::sync::mpsc::channel(),
-            conv_state_persist_tx: None,
             bg_scroll: 0,
             noise_pin: 0,
             noise_drawn: (0, None),
@@ -2729,10 +2680,6 @@ impl PhotonApp {
             presence_probe: None,
             presence_surface: None,
             last_poke: None,
-            contact_pubkeys: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-            pong_seal_keys: std::sync::Arc::new(std::sync::Mutex::new(
-                crate::linear_map::SortedMap::new(),
-            )),
             img_cache: crate::linear_map::SortedMap::new(),
             img_pending: crate::linear_map::SortedSet::new(),
             img_decoded_tx: {
@@ -2757,10 +2704,7 @@ impl PhotonApp {
             wave_replay: None,
             replay_base: HIT_NONE,
             viewer_view_base: HIT_NONE,
-            chat_replay_queue: std::collections::VecDeque::new(),
-            molecule_frames: Vec::new(),
             own_avatar_asked: conversation::OwnAvatarAsk::default(),
-            keygen_fleet_gate_holding: false,
             bond_rows: Vec::new(),
             bonds_staged: Vec::new(),
             chord_lb_press: None,
@@ -2772,14 +2716,9 @@ impl PhotonApp {
             front8: Vec::new(),
             last_chord_held: false,
             scene_dirty: true,
-            people: Vec::new(),
-            vault_degraded: false,
-            vault_degraded_latched: false,
-            vault_data_lost: false,
             ready_toast: None,
             ready_toast_screen: None,
             // ~1 hour of unexplained wall-vs-monotonic skew triggers a re-check (loose enough to ignore NTP steps and short sleeps, tight enough to catch a day-scale set or long sleep).
-            clock_jump: crate::network::ClockJumpDetector::new(3600),
             online: false,
             shown_reachable: false,
             photon_orb: None,
@@ -2794,7 +2733,6 @@ impl PhotonApp {
             contacts_textbox: None,
             message_textbox: None,
             drafts: Vec::new(),
-            booted: Vec::new(),
             contact_clear_armed: None,
             drafts_loaded: false,
             drafts_loading: false,
@@ -2837,10 +2775,6 @@ impl PhotonApp {
             pending_keep_hold: 0,
             last_wave_redraw: None,
             bar_picture_gen: 0,
-            replicate_dirty: true,
-            replicate_rows_seen: 0,
-            express_seen: Vec::new(),
-            add_in_flight: false,
             hourglass_angle: 0.0,
             hourglass_rng: 0x9E37_79B9_7F4A_7C15,
             search_status: None,
@@ -2893,7 +2827,6 @@ impl PhotonApp {
             add_join_status: String::new(),
             add_join_words: None,
             add_join_rx: None,
-            fleet_attention: None,
             wave_status_btn: None,
             wave_start_btn: None,
             beam_btn: None,
@@ -2926,9 +2859,6 @@ impl PhotonApp {
             msg_attach_visuals: Vec::new(),
             file_drag_from: None,
             wave_scrub: None,
-            pb_resolve_cursor: 0,
-            ckpt_mint_due: false,
-            needs_avatar_sync: false,
             device_avatar_pixels: None,
             device_avatar_scaled: None,
             device_avatar_scaled_diameter: 0,
@@ -3154,12 +3084,9 @@ impl PhotonApp {
             depart_was_denied: false,
             depart_nfc_reader: false,
             settings_removeshred_armed: false,
-            release_unsynced_dirty: false,
             alias_sign_out_armed: false,
             keep_sliders: Vec::new(),
             keep_drag: None,
-            space_launch_checked: false,
-            dialed_wave_ids: Default::default(),
             about_version_spelled: false,
             about_riddle_revealed: false,
             base_opened_osc: None,
@@ -3198,7 +3125,7 @@ impl PhotonApp {
 
     /// Hand in the person's people (ferros, FACETS.md "People"), before `init`.
     pub fn set_people(&mut self, people: Vec<fgtw::people::Person>) {
-        self.people = people;
+        self.core.people = people;
     }
 
     /// Take the one-shot image-picker request. JNI shim polls this once per frame; returns `true` exactly on the frame the user taps the avatar so the Activity launches `ACTION_GET_CONTENT` once per tap.
@@ -3250,7 +3177,7 @@ impl PhotonApp {
 
     /// The noise's base colour: the storage warning's tint while the vault is degraded or lost data this session, else fluor's own (`None`).
     pub(super) fn noise_base(&self) -> Option<u32> {
-        (self.vault_data_lost || self.vault_degraded).then(|| *theme::BG_BASE_WARNING)
+        (self.core.vault_data_lost || self.core.vault_degraded).then(|| *theme::BG_BASE_WARNING)
     }
 
     /// Mark the scene dirty from outside the tick, naming who did for the idle whole-frame log (`damage_rect`): the first to raise it from clear is the one named.

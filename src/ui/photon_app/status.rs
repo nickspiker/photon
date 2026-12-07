@@ -103,7 +103,7 @@ impl PhotonApp {
             .core
             .clock_last_check
             .map_or(true, |t: std::time::Instant| t.elapsed() >= CLOCK_REFRESH);
-        if self.network_reachable() && (self.clock_jump.check_and_reset() || due) {
+        if self.network_reachable() && (self.core.clock_jump.check_and_reset() || due) {
             self.core.clock_last_check = Some(std::time::Instant::now());
             crate::log("Clock: re-verifying via nunc consensus (jump edge or hourly refresh)");
             #[cfg(not(target_os = "android"))]
@@ -291,7 +291,7 @@ impl PhotonApp {
 
         // The braid / strict-ordering replay queue: when a committed decrypt fills a hash-chain gap, commit_braid_rx minted the now-contiguous buffered frames as synthetic ChatMessage updates on chat_replay_queue — seeded here so they re-enter the arm's full gates BEFORE the next channel item (a refilled N+1 processes ahead of anything newer, and can itself cascade). FIFO front-drain.
         let mut replay_queue: std::collections::VecDeque<StatusUpdate> =
-            std::mem::take(&mut self.chat_replay_queue);
+            std::mem::take(&mut self.core.chat_replay_queue);
 
         // Wi-Fi Direct platform events (Kotlin/D-Bus up-calls, queued off-thread): converted here to StatusUpdates so they ride the same arms as everything else. Token matching happens here because it needs the contacts.
         for ev in crate::network::wfd::drain_events() {
@@ -697,7 +697,7 @@ impl PhotonApp {
                             if responder_is_sibling && (record.row_count != 0 || record.row_digest != [0u8; 32]) {
                                 let testimony = (record.row_count, record.row_digest);
                                 if self.core.sibling_rows_seen.insert((*fid, peer_pubkey.key), testimony) != Some(testimony) {
-                                    self.release_unsynced_dirty = true;
+                                    self.core.release_unsynced_dirty = true;
                                 }
                             }
                             if record.row_count != 0 || record.row_digest != [0u8; 32] {
@@ -1163,6 +1163,7 @@ impl PhotonApp {
                                 }
                                 // The dead device can't hold the ball either — back to bootstrap until the human's next input somewhere.
                                 if self
+                                    .core
                                     .fleet_attention
                                     .map_or(false, |(d, _)| d == peer_pubkey.key)
                                 {
@@ -4486,7 +4487,7 @@ impl PhotonApp {
                             );
                             // A claim IS attention (the open was human input THERE) — one frame moves both slots, mirroring the sender's local adopt.
                             let a_newer = attn_adopt
-                                .or(self.fleet_attention)
+                                .or(self.core.fleet_attention)
                                 .map_or(true, |(d, cur)| {
                                     osc > cur || (osc == cur && sender_pubkey.key > d)
                                 });
@@ -4517,7 +4518,7 @@ impl PhotonApp {
                         c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)
                     });
                     if is_sib {
-                        let effective = attn_adopt.or(self.fleet_attention);
+                        let effective = attn_adopt.or(self.core.fleet_attention);
                         let newer = effective.map_or(true, |(d, cur)| {
                             osc > cur || (osc == cur && sender_pubkey.key > d)
                         });
@@ -5694,8 +5695,8 @@ impl PhotonApp {
         close_arm_timer!();
         // Budget-deferred synthetic replays go back on the FRONT so strict ordering holds across ticks (anything newly minted this pass queues behind them).
         if !replay_queue.is_empty() {
-            replay_queue.extend(std::mem::take(&mut self.chat_replay_queue));
-            self.chat_replay_queue = replay_queue;
+            replay_queue.extend(std::mem::take(&mut self.core.chat_replay_queue));
+            self.core.chat_replay_queue = replay_queue;
         }
         // The pass profile — logged for any heavy pass so the field log names the CUMULATIVE eaters, not just single >100ms offenders.
         let pass_ms = pass_start.elapsed().as_millis();
@@ -6365,7 +6366,7 @@ impl PhotonApp {
         }
         // Fleet-attention state changes (deferred past the checker borrow): void the dead holder first, then adopt the drain's LWW winner, then run the sweeps against the settled slots, then heal.
         if let Some(dead) = attn_void {
-            if self.fleet_attention.map_or(false, |(d, _)| d == dead) {
+            if self.core.fleet_attention.map_or(false, |(d, _)| d == dead) {
                 self.set_fleet_attention(None);
                 crate::logf!(
                     "ATTN: holder {} went offline — ball voided",

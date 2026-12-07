@@ -2112,7 +2112,7 @@ impl PhotonApp {
                 .as_ref()
                 .map(|tb| !tb.chars.is_empty())
                 .unwrap_or(false);
-            if self.add_in_flight {
+            if self.core.add_in_flight {
                 if let Some(btn) = self.contacts_plus_btn.as_ref() {
                     let sz = btn.width.min(btn.height);
                     draw_hourglass(
@@ -8132,9 +8132,9 @@ impl PhotonApp {
     pub(super) fn standing_bands(&self) -> Vec<(String, u32)> {
         let mut v: Vec<(String, u32)> = Vec::new();
         // Storage, two severities (2026-09-03): RED lost data, amber degraded.
-        if self.vault_data_lost {
+        if self.core.vault_data_lost {
             v.push((tr(Msg::StorageDataLost).into_owned(), *theme::ERROR_TEXT_COLOUR));
-        } else if self.vault_degraded {
+        } else if self.core.vault_degraded {
             v.push((tr(Msg::StorageDegraded).into_owned(), *theme::DEGRADED_TEXT));
         }
         // Auto-attest armed: a standing security posture the operator must never be allowed to forget (Nick 2026-08-25).

@@ -94,8 +94,8 @@ impl PhotonApp {
     /// The space edges, once per tick: the first tick with a session looks once, and a landed reading is acted on. True when something changed.
     pub(super) fn drain_space(&mut self) -> bool {
         // The launch look waits for the rows (rows_load.rs): letting go of recordings needs every one of them in view.
-        if !self.space_launch_checked && self.core.session.is_some() && self.core.fleet_settings.is_some() && !self.rows_loading() {
-            self.space_launch_checked = true;
+        if !self.core.space_launch_checked && self.core.session.is_some() && self.core.fleet_settings.is_some() && !self.rows_loading() {
+            self.core.space_launch_checked = true;
             self.space_check("session up");
             self.keep_trim("session up");
         }
@@ -129,7 +129,7 @@ impl PhotonApp {
                 if short { "below the floor: recordings stop coming in" } else { "above the floor: recordings come in again" }
             );
             if !short {
-                self.replicate_dirty = true;
+                self.core.replicate_dirty = true;
             }
         }
         self.core.space_short = short;

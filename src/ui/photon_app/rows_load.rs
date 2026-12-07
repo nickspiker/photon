@@ -321,7 +321,7 @@ impl PhotonApp {
         crate::logf!("ROWS: {} frame(s) wait for the rows of {} conversation(s)", held.len(), ids.len());
         match self.core.rows_load.as_mut() {
             Some(load) => load.frames.extend(held),
-            None => self.chat_replay_queue.extend(held.into_iter().map(|(_, u)| u)),
+            None => self.core.chat_replay_queue.extend(held.into_iter().map(|(_, u)| u)),
         }
         for id in ids {
             self.want_rows_now(id);
@@ -435,7 +435,7 @@ impl PhotonApp {
         if !frames.is_empty() {
             crate::logf!("ROWS: {} frame(s) for conversation {} replayed on its rows", frames.len(), hex::encode(&id.as_bytes()[..4]));
         }
-        self.chat_replay_queue.extend(frames);
+        self.core.chat_replay_queue.extend(frames);
         for p in pages {
             crate::log_err!(self.core.hist_opened_tx.send(p), "release a history page that waited on its rows");
         }
@@ -504,7 +504,7 @@ impl PhotonApp {
             load.first_page.map_or(String::new(), |d| format!("; an opened conversation's newest page showed {}ms after Ready", ms(d)))
         );
         // Anything still held names a conversation no job loaded: it goes on as it would have, unheld.
-        self.chat_replay_queue.extend(load.frames.into_iter().map(|(_, u)| u));
+        self.core.chat_replay_queue.extend(load.frames.into_iter().map(|(_, u)| u));
         for (_, p) in load.pages {
             crate::log_err!(self.core.hist_opened_tx.send(p), "release a history page");
         }

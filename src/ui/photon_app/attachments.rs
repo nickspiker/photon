@@ -803,21 +803,21 @@ impl PhotonApp {
     /// THE FLEET HOLDS EVERYTHING (Nick 2026-10-07: "if I have five devices, all five should get copies of waves, pigeons, beams, photons, all of it… be sane"). One pass per edge (`replicate_dirty`: rows arrived, presence answers landed, the network went unmetered): every live file row in every conversation whose bytes this device is KNOWN not to hold — pigeons, wave recordings, wave envelopes, previews' originals — is armed ONCE per session in the fetch map, and the retry tick asks one device at a time (friend's devices and our siblings, easiest first) until it lands. An armed fetch is asked on the next tick; a friend's live attachment row is already recorded as asked of the device pushing it (fetch_expect_push), so nobody else is asked while that push runs. A row whose presence is not known yet queues its probe here and is picked up on the edge its answer raises. Sane: a metered network arms nothing (Android reports it; desktops are never metered here).
     pub(super) fn replicate_sweep(&mut self) {
         let rows: usize = self.core.conversations.iter().map(|c| c.messages.len()).sum();
-        if rows != self.replicate_rows_seen {
-            self.replicate_rows_seen = rows;
-            self.replicate_dirty = true;
+        if rows != self.core.replicate_rows_seen {
+            self.core.replicate_rows_seen = rows;
+            self.core.replicate_dirty = true;
         }
         let metered = crate::network::wfd::net_metered();
         if metered != self.core.replicate_metered {
             self.core.replicate_metered = metered;
-            self.replicate_dirty |= !metered;
+            self.core.replicate_dirty |= !metered;
         }
-        if !std::mem::take(&mut self.replicate_dirty) || !self.signed_in() {
+        if !std::mem::take(&mut self.core.replicate_dirty) || !self.signed_in() {
             return;
         }
         if !self.rewrap_gate() {
             // The sweep is owed, and runs on the tick after the re-wrap job ends.
-            self.replicate_dirty = true;
+            self.core.replicate_dirty = true;
             return;
         }
         let now = std::time::Instant::now();

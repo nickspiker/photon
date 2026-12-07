@@ -318,7 +318,7 @@ impl PhotonApp {
             self.msg_wrap = None;
             self.mark_dirty();
             // New presence answers can name files this device lacks: the replication sweep looks again.
-            self.replicate_dirty = true;
+            self.core.replicate_dirty = true;
             // … and a group picture whose presence was pending may be held now.
             self.group_faces_dirty = true;
         }

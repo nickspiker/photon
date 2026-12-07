@@ -151,7 +151,7 @@ impl PhotonApp {
                     hq.set_handle_proof(data.handle_proof);
                 }
                 // Our own avatar's fgtw.org sync (newest wins, ours published) is owed, run by the tick once no sibling can hand it over (owner 2026-11-29: the seed is the last rung).
-                self.needs_avatar_sync = true;
+                self.core.needs_avatar_sync = true;
                 // Live fleet propagation: subscribe to hub events for this identity (idempotent across resumes/re-attests in one run).
                 self.spawn_fleet_event_sub();
                 // Pubkey emitted as voca-encoded camelCase so a user reading the log can double-click + paste the value as a single word (matches `Development:` key lines from handle_query.rs). The handle is deliberately NOT logged — Photon never surfaces the plaintext handle.
@@ -219,7 +219,7 @@ impl PhotonApp {
                     Instant::now()
                         + std::time::Duration::from_secs(crate::jitter(3600).max(60) as u64),
                 );
-                self.vault_degraded = data.vault_degraded;
+                self.core.vault_degraded = data.vault_degraded;
                 // The worker already loaded this device's avatar (keyed on identity_seed) into `data.avatar_pixels`; colour-convert it to BT.2020 γ=2.0 for the Ready screen. `None` = storage-miss → grey placeholder.
                 if let Some(vsf_rgb) = &data.avatar_pixels {
                     self.device_avatar_pixels =
@@ -245,7 +245,7 @@ impl PhotonApp {
                             Err(e) => {
                                 crate::logf!("STORAGE: init failed: {}", e);
                                 // Hard vault-open failure → surface the red banner (overrides any `false` from `data.vault_degraded` set just above — a local open failure is worse).
-                                self.vault_degraded = true;
+                                self.core.vault_degraded = true;
                             }
                         }
                     }
@@ -253,7 +253,7 @@ impl PhotonApp {
                 // If we just joined a fleet, the vault is now open — persist the fleet key we recovered from the fan-out during pairing so this device shares the fleet's private state.
                 if let Some(k) = self.core.pending_fleet_key.take() {
                     // A fresh fleet key is an epoch-worthy edge: the next checkpoint folds it (rotation = the PCS boundary).
-                    self.ckpt_mint_due = true;
+                    self.core.ckpt_mint_due = true;
                     self.fleet_key_store(&k);
                     self.add_fleet_key_edge();
                     crate::log("FLEET: stored fleet key recovered during pairing");
@@ -361,7 +361,7 @@ impl PhotonApp {
                 }
                 // The booted ledger rides in with the contacts, so the first roster merge already knows who must stay gone.
                 for b in data.booted {
-                    crate::storage::booted::note_boot(&mut self.booted, b);
+                    crate::storage::booted::note_boot(&mut self.core.booted, b);
                 }
                 for offer in data.bond_offers {
                     if !self.core.bond_offers.iter().any(|o| o.molecule_id == offer.molecule_id) {
@@ -502,7 +502,7 @@ impl PhotonApp {
     pub(super) fn on_search_result(&mut self, result: crate::ui::state::SearchResult) {
         use crate::ui::state::SearchResult;
         // Search resolved — drop the hourglass regardless of which branch we take below.
-        self.add_in_flight = false;
+        self.core.add_in_flight = false;
         match result {
             SearchResult::Found(peer) => {
                 // peer.handle is the user's TYPED search input riding along locally — the first-met seam. Dedup by the party id it derives, never by a stored string.

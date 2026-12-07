@@ -1229,13 +1229,13 @@ impl PhotonApp {
                     "CKPT: {} fresh row(s) since the last cadence edge — minting",
                     rows_now - base
                 );
-                self.ckpt_mint_due = true;
+                self.core.ckpt_mint_due = true;
                 self.core.ckpt_rows_base = Some(rows_now);
             }
             _ => {}
         }
         let bootstrap = self.core.fleet_epoch.is_none();
-        if !bootstrap && !self.ckpt_mint_due {
+        if !bootstrap && !self.core.ckpt_mint_due {
             return;
         }
         // Sweep-cadence bound: a wedged bootstrap (custody unreadable, fgtw down) must not become a per-frame fetch storm.
@@ -1255,7 +1255,7 @@ impl PhotonApp {
         ) else {
             return;
         };
-        self.ckpt_mint_due = false;
+        self.core.ckpt_mint_due = false;
         self.core.ckpt_busy = true;
         let root = self.settled_root_now();
         let cur = self.core.fleet_epoch;
@@ -2415,6 +2415,7 @@ impl PhotonApp {
         use crate::network::fgtw::fleet::RosterEntry;
         // Every boot this device remembers rides every push as a tombstone (manage.rs): a lost one-shot push, or a re-seal that rebuilt the slot without it, heals on the next push instead of letting a sibling's live entry win.
         let tombstones = self
+            .core
             .booted
             .iter()
             .filter(|b| !self.core.contacts.iter().any(|c| !c.is_sibling && c.handle_proof == b.handle_proof))
@@ -2595,7 +2596,7 @@ impl PhotonApp {
                 crate::logf!("BOOT: roster entry for booted contact {} refused (stamped before the boot)", crate::fp(&e.handle_proof));
                 continue;
             }
-            if self.booted.iter().any(|b| b.handle_proof == e.handle_proof) && !crate::network::time_base::from_the_future(e.updated) {
+            if self.core.booted.iter().any(|b| b.handle_proof == e.handle_proof) && !crate::network::time_base::from_the_future(e.updated) {
                 self.forget_booted(&e.handle_proof);
             }
             // SELF-GUARD: never mint a NEW row bearing OUR handle_proof under a foreign key — that is the self-contact stub (an empty duplicate whose keygen queue CLUTCHes at our own fleet; the census caught two of them beside the legit self row, 2026-08-11). The true notes-to-self row keys on our identity pid and merges thru the position() match above; anything else claiming our proof is stale roster debris.
@@ -3540,7 +3541,7 @@ impl PhotonApp {
     pub(super) fn reseed_contact_pubkeys(&self) {
         // OUR OWN device never enters the set: a contact row can carry us among its devices (the self row's first-met device is whichever of ours minted it; an echo-poisoned era added us as endpoints) — and a device that pings itself answers itself, which is the echo loop confirming its own poison (field, 2026-08-12).
         let ours = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
-        if let Ok(mut pks) = self.contact_pubkeys.lock() {
+        if let Ok(mut pks) = self.core.contact_pubkeys.lock() {
             pks.clear();
             for c in &self.core.contacts {
                 for k in c.answerable_pubkeys() {
@@ -3602,7 +3603,7 @@ impl PhotonApp {
             }
         }
         crate::network::status::set_sibling_devices(sibs);
-        let Ok(mut keys) = self.pong_seal_keys.lock() else {
+        let Ok(mut keys) = self.core.pong_seal_keys.lock() else {
             return;
         };
         keys.clear();

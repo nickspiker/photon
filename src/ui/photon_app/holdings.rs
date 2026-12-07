@@ -164,10 +164,10 @@ impl PhotonApp {
 
     /// Recount the Release warning (rows_only_here) when an edge marked it stale: the arm, a landed row load, a sibling's testimony changing. Only while Release is armed or a copy-then-release waits; the counts are RAM, the digests cached on each conversation.
     fn release_unsynced_refresh(&mut self) {
-        if !self.release_unsynced_dirty || !(self.settings_removeshred_armed || self.core.release_when_copied) {
+        if !self.core.release_unsynced_dirty || !(self.settings_removeshred_armed || self.core.release_when_copied) {
             return;
         }
-        self.release_unsynced_dirty = false;
+        self.core.release_unsynced_dirty = false;
         // The conversations the sync records cover, as update_sync_records publishes them: a group still waiting for its root advertises nothing, so nothing is compared for it.
         let covered: Vec<FriendshipId> = self.core.friendship_chains.iter().filter(|(_, c)| !(c.molecule && c.awaiting_root())).map(|(f, _)| *f).collect();
         let ours: Vec<(FriendshipId, u32, [u8; 32])> = self
@@ -198,7 +198,7 @@ impl PhotonApp {
     /// LEAVER, on arming Release (or at launch while a copy-then-release is pending): list every attachment the rows point at and hand the presence probe to a worker; the ask goes out when it lands ([`Self::drain_holdings`]).
     pub(super) fn holdings_check_start(&mut self) {
         // The row warning recounts on the same edge: the arm, or the rows landing for an armed Release.
-        self.release_unsynced_dirty = true;
+        self.core.release_unsynced_dirty = true;
         // The list is every attachment the rows point at: while they still load after Ready (rows_load.rs) it would be short, and the last landing starts it again for an armed Release.
         if self.rows_loading() {
             crate::log("HOLDINGS: the rows are still loading; the check runs when they land");

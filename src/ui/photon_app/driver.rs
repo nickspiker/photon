@@ -3100,7 +3100,7 @@ impl FluorApp<Px> for PhotonApp {
         let proving = crate::network::handle_query::ATTEST_STAGE.load(std::sync::atomic::Ordering::Relaxed) == crate::network::handle_query::attest_stage::PROVING;
         let animating = (matches!(self.state, AppState::Launch(LaunchState::Attesting)) && !proving)
             || matches!(self.state, AppState::Searching)
-            || self.add_in_flight
+            || self.core.add_in_flight
             // The full-screen ring panel's pulse rings animate every frame while a wave is Ringing (phase is a pure function of now; the wakeup is what keeps frames coming).
             || self
                 .core
@@ -3221,23 +3221,23 @@ impl FluorApp<Px> for PhotonApp {
         self.core.tick_serial += 1; // u64 per tick — centuries at any frame rate
         // Storage-failure latch → the amber banner. Writer threads and open paths can only set a static (no &mut self there); this mirror is how a fence error or a dead vault open reaches the screen — 1,276 of them once ran for hours as log lines while the UI claimed all was well (2026-08-24).
         dirty_checkpoint!();
-        if crate::storage::vault_sick() && !self.vault_degraded {
-            self.vault_degraded = true;
-            self.vault_degraded_latched = true;
+        if crate::storage::vault_sick() && !self.core.vault_degraded {
+            self.core.vault_degraded = true;
+            self.core.vault_degraded_latched = true;
             self.mark_dirty();
             { needs_redraw = true; self.note_redraw(); }
         }
         // The recovery edge, mirrored back: a writer cleared the latch (a persist succeeded after a failure). Only a LATCH-raised amber clears — a mirror healed at open or a dead open is not undone by a later write. Interaction-free and timer-free: the write itself is the edge.
-        if self.vault_degraded_latched && !crate::storage::vault_sick() {
-            self.vault_degraded = false;
-            self.vault_degraded_latched = false;
+        if self.core.vault_degraded_latched && !crate::storage::vault_sick() {
+            self.core.vault_degraded = false;
+            self.core.vault_degraded_latched = false;
             self.ready_toast = Some(tr(Msg::StorageRecovered).into_owned());
             self.mark_dirty();
             { needs_redraw = true; self.note_redraw(); }
         }
         // The lost latch rides the same mirror, one severity up: pruned values or a dead vault open → the RED banner.
-        if crate::storage::vault_data_lost() && !self.vault_data_lost {
-            self.vault_data_lost = true;
+        if crate::storage::vault_data_lost() && !self.core.vault_data_lost {
+            self.core.vault_data_lost = true;
             self.mark_dirty();
             { needs_redraw = true; self.note_redraw(); }
         }
@@ -3575,7 +3575,7 @@ impl FluorApp<Px> for PhotonApp {
         }
 
         // Add-friend hourglass: stochastic wobble (≈ −12..+13°/tick) while a search is in flight, so the icon "shakes" like sand. xorshift keeps it dependency-free; the icon lives in the foreground (not the bg layer), so a plain redraw repaints it.
-        if self.add_in_flight {
+        if self.core.add_in_flight {
             self.hourglass_rng ^= self.hourglass_rng << 13;
             self.hourglass_rng ^= self.hourglass_rng >> 7;
             self.hourglass_rng ^= self.hourglass_rng << 17;
@@ -4857,7 +4857,7 @@ impl PhotonApp {
             let (brtx, brrx) = std::sync::mpsc::channel();
             self.core.braid_rx_tx = brtx;
             self.core.braid_rx_rx = brrx;
-            self.chat_replay_queue.clear();
+            self.core.chat_replay_queue.clear();
             let (bttx, btrx) = std::sync::mpsc::channel();
             self.core.braid_tx_tx = bttx;
             self.core.braid_tx_rx = btrx;
@@ -4889,9 +4889,9 @@ impl PhotonApp {
             self.core.device_keypair
                 .clone()
                 .expect("device_keypair set above"),
-            self.contact_pubkeys.clone(),
+            self.core.contact_pubkeys.clone(),
             self.core.sync_records.clone(),
-            self.pong_seal_keys.clone(),
+            self.core.pong_seal_keys.clone(),
             proxy.clone(),
             peer_store.clone(),
         );
@@ -4901,9 +4901,9 @@ impl PhotonApp {
             self.core.device_keypair
                 .clone()
                 .expect("device_keypair set above"),
-            self.contact_pubkeys.clone(),
+            self.core.contact_pubkeys.clone(),
             self.core.sync_records.clone(),
-            self.pong_seal_keys.clone(),
+            self.core.pong_seal_keys.clone(),
             peer_store.clone(),
         );
         match checker_result {
@@ -5330,7 +5330,7 @@ impl PhotonApp {
                     Err(e) => {
                         crate::logf!("STORAGE: init failed on resume: {}", e);
                         // A hard vault-open failure (e.g. seal verification failed) is the WORST storage state — no contacts load and nothing persists. The RED banner, not the amber one.
-                        self.vault_data_lost = true;
+                        self.core.vault_data_lost = true;
                     }
                 }
             // The contacts, from the launch or waiting screen; a person already elsewhere (Settings, while ferros's keys arrived) stays there and finds the contacts on Back.
@@ -5409,10 +5409,10 @@ impl PhotonApp {
     /// The person's people as ferros's identity service handed them (FACETS.md "People", PHOTON.md step 4): each becomes a contact by handle proof and pinned identity key, with the genesis pinned and the name the person gave them shown until the contact publishes their own.
     /// A row already held keeps its state; only a missing genesis pin is filled. Each new or changed row is saved at once.
     fn merge_people(&mut self) {
-        if self.people.is_empty() {
+        if self.core.people.is_empty() {
             return;
         }
-        let people = std::mem::take(&mut self.people);
+        let people = std::mem::take(&mut self.core.people);
         let mut added = 0usize;
         for p in &people {
             let idx = match self.core.contacts.iter().position(|c| !c.is_sibling && c.handle_proof == p.handle_proof) {
@@ -5437,7 +5437,7 @@ impl PhotonApp {
             }
         }
         crate::logf!("PEOPLE: {} of the person's people handed in, {} new contact row(s)", people.len(), added);
-        self.people = people;
+        self.core.people = people;
         self.reseed_contact_pubkeys();
         self.dirty_from("the people handed in");
     }

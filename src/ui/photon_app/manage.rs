@@ -18,7 +18,7 @@ impl PhotonApp {
         let Some(storage) = self.core.storage.as_ref().cloned() else {
             return;
         };
-        let snapshot = self.booted.clone();
+        let snapshot = self.core.booted.clone();
         queue_job(&self.core.seal_job_tx, move || {
             if let Err(e) = crate::storage::booted::save_booted(&snapshot, &storage) {
                 crate::logf!("BOOT: booted ledger write failed ({} entr(ies) stay in RAM, the next boot or merge retries): {}", snapshot.len(), e);
@@ -28,16 +28,16 @@ impl PhotonApp {
 
     /// Record a boot (ours or a sibling's tombstone) so it sticks on this device and rides every roster push from here on.
     pub(super) fn note_booted(&mut self, handle_proof: [u8; 32], party_id: [u8; 32], at: i64) {
-        if crate::storage::booted::note_boot(&mut self.booted, Booted { handle_proof, party_id, at }) {
+        if crate::storage::booted::note_boot(&mut self.core.booted, Booted { handle_proof, party_id, at }) {
             self.persist_booted();
         }
     }
 
     /// A deliberate re-add clears the boot: the contact is wanted again.
     pub(super) fn forget_booted(&mut self, handle_proof: &[u8; 32]) {
-        let before = self.booted.len();
-        self.booted.retain(|b| b.handle_proof != *handle_proof);
-        if self.booted.len() != before {
+        let before = self.core.booted.len();
+        self.core.booted.retain(|b| b.handle_proof != *handle_proof);
+        if self.core.booted.len() != before {
             crate::logf!("BOOT: {} re-added — the boot is lifted", crate::fp(handle_proof));
             self.persist_booted();
         }
@@ -45,12 +45,12 @@ impl PhotonApp {
 
     /// Does a recorded boot refuse a live roster entry stamped `updated`? Only a strictly newer entry (a deliberate re-add) gets thru.
     pub(super) fn booted_refuses(&self, handle_proof: &[u8; 32], updated: i64) -> bool {
-        crate::storage::booted::boot_outranks(&self.booted, handle_proof, updated)
+        crate::storage::booted::boot_outranks(&self.core.booted, handle_proof, updated)
     }
 
     /// Is this party id one we booted? Chain adoption and the cloud merge ask before minting anything for it.
     pub(super) fn is_booted_party(&self, party_id: &[u8; 32]) -> bool {
-        self.booted.iter().any(|b| b.party_id == *party_id)
+        self.core.booted.iter().any(|b| b.party_id == *party_id)
     }
 
     /// Clear the ACTIVE conversation across our fleet, whatever its size: every row (or only the waves and their recordings), marked deleted and pushed to every sibling; recordings and attachments deleted from the vault. The other members' copies are theirs.

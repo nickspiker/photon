@@ -166,15 +166,15 @@ impl PhotonApp {
 
     /// Keep a group frame for relaying (once per author device and stamp).
     pub(super) fn store_group_frame(&mut self, frame: GroupFrame) {
-        if frame.raw.is_empty() || self.molecule_frames.iter().any(|f| f.gid == frame.gid && f.ts == frame.ts && f.author_device == frame.author_device) {
+        if frame.raw.is_empty() || self.core.molecule_frames.iter().any(|f| f.gid == frame.gid && f.ts == frame.ts && f.author_device == frame.author_device) {
             return;
         }
         let gid = frame.gid;
-        self.molecule_frames.push(frame);
-        let held = self.molecule_frames.iter().filter(|f| f.gid == gid).count();
+        self.core.molecule_frames.push(frame);
+        let held = self.core.molecule_frames.iter().filter(|f| f.gid == gid).count();
         if held > GROUP_FRAMES_KEPT {
-            if let Some(oldest) = self.molecule_frames.iter().enumerate().filter(|(_, f)| f.gid == gid).min_by_key(|(_, f)| f.ts).map(|(i, _)| i) {
-                self.molecule_frames.remove(oldest);
+            if let Some(oldest) = self.core.molecule_frames.iter().enumerate().filter(|(_, f)| f.gid == gid).min_by_key(|(_, f)| f.ts).map(|(i, _)| i) {
+                self.core.molecule_frames.remove(oldest);
             }
         }
     }
@@ -207,6 +207,7 @@ impl PhotonApp {
         let head_of = |lane: &[u8; 32]| heads.iter().find(|(l, _)| l == lane).map_or(0, |(_, t)| *t);
         let author_here = |dev: &[u8; 32]| self.core.contacts.iter().any(|c| c.knows_device(dev) && c.is_online);
         let mut owed: Vec<(i64, usize)> = self
+            .core
             .molecule_frames
             .iter()
             .enumerate()
@@ -217,7 +218,7 @@ impl PhotonApp {
             .map(|(i, f)| (f.ts, i))
             .collect();
         // Frames it has caught up on stop being tracked.
-        self.core.molecule_relay_tries.retain(|(d, ts), _| *d != peer || self.molecule_frames.iter().any(|f| f.gid == gid && f.ts == *ts && f.ts > head_of(&f.lane)));
+        self.core.molecule_relay_tries.retain(|(d, ts), _| *d != peer || self.core.molecule_frames.iter().any(|f| f.gid == gid && f.ts == *ts && f.ts > head_of(&f.lane)));
         if owed.is_empty() {
             return;
         }
@@ -230,7 +231,7 @@ impl PhotonApp {
         let dispatch = checker.history_dispatch();
         let mut sent = 0usize;
         for (ts, i) in &owed {
-            let Ok(vsf_bytes) = crate::network::fgtw::protocol::build_grp_relay_vsf(&token, &self.molecule_frames[*i].raw, kp.public.as_bytes(), kp.secret.as_bytes()) else {
+            let Ok(vsf_bytes) = crate::network::fgtw::protocol::build_grp_relay_vsf(&token, &self.core.molecule_frames[*i].raw, kp.public.as_bytes(), kp.secret.as_bytes()) else {
                 continue;
             };
             crate::log_err!(dispatch.send(crate::network::status::HistorySendRequest { peer_addr: route.0, alt_addr: route.1, recipient_pubkey: peer, vsf_bytes, relay_to: route.2.clone(), tag: None }), "queue a group relay send");
@@ -1636,7 +1637,7 @@ impl PhotonApp {
         let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.core.molecule_held_frames).into_iter().partition(|(g, _)| *g == gid);
         self.core.molecule_held_frames = rest;
         crate::logf!("MOLECULE: {} held frame(s) in {} replayed — the group moved", mine.len(), hex::encode(&gid.0[..4]));
-        self.chat_replay_queue.extend(mine.into_iter().map(|(_, u)| u));
+        self.core.chat_replay_queue.extend(mine.into_iter().map(|(_, u)| u));
     }
 
     /// The edge a parked group post waits for (keys landed, a cutover): every post parked for this group drains on the next tick.
@@ -2046,7 +2047,7 @@ impl PhotonApp {
         self.group_faces_dirty = true;
         // …and an invitee may have come to stand in it, which ends that invite on this device (each of our devices ends it on its own roster edge).
         self.clear_stood_invites(gid);
-        self.replicate_dirty = true;
+        self.core.replicate_dirty = true;
         let Some(storage) = self.core.storage.as_ref() else {
             return;
         };

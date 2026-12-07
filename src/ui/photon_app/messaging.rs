@@ -577,7 +577,7 @@ impl PhotonApp {
             [u8; 13],
             std::sync::Arc<crate::storage::FlatStorage>,
         );
-        let tx = self.conv_state_persist_tx.get_or_insert_with(|| {
+        let tx = self.core.conv_state_persist_tx.get_or_insert_with(|| {
             let (tx, rx) = std::sync::mpsc::channel::<ConvStateItem>();
             std::thread::spawn(move || {
                 while let Ok(first) = rx.recv() {
@@ -664,7 +664,7 @@ impl PhotonApp {
                         }
                     }
                     // Only a call THIS device dialed can be missing its capture — a re-served history row that happens to be an old offer commits here too (Esme's phone, 2026-09-10) and is not that.
-                    if !captured && !group_captured && self.dialed_wave_ids.contains(&wave_id) {
+                    if !captured && !group_captured && self.core.dialed_wave_ids.contains(&wave_id) {
                         crate::logf!("WAVE: offer {} committed with no matching outgoing wave — lane key NOT captured, the express offer will never fire", hex::encode(&wave_id[..4]));
                     }
                     // The offer's EXPRESS copy fires HERE, not at send: only the commit knows the lane key, and the express payload carries it as the answering side's basket egg (signal.rs). ts = the row's own eagle stamp, so offer_osc and the stale-offer gate agree on both ends whichever copy lands first.
