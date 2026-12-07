@@ -98,7 +98,8 @@ fn decode_request(request: &[u8]) -> Result<Request, &'static str> {
 impl PhotonApp {
     /// Drain and answer every queued command. Called by the headless pump each beat, on the thread that owns the app.
     pub fn serve_headless_commands(&mut self) {
-        #[cfg(unix)]
+        // The command socket is the desktop control socket's (platform::control): unix, and neither Android nor ferros has one.
+        #[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
         for mut cmd in crate::platform::control::take_commands() {
             let answer = self.run_headless_command(&cmd.request);
             crate::log_err!(std::io::Write::write_all(&mut cmd.stream, &answer), "HEADLESS: command reply");

@@ -206,3 +206,9 @@ pub fn request_command(data_dir: &std::path::Path, request: &[u8], wait: std::ti
         Some(reply)
     }
 }
+
+/// Windows has no command socket yet (the control channel there is the loopback TCP handoff, which carries only `show` and `yield`): nobody answers, and photon-cli says so.
+#[cfg(not(unix))]
+pub fn request_command(_data_dir: &std::path::Path, _request: &[u8], _wait: std::time::Duration) -> Option<Vec<u8>> {
+    None
+}
