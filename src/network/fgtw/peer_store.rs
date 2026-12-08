@@ -229,20 +229,10 @@ impl PeerStore {
         true
     }
 
-    /// Get all devices for a specific handle proof (binary search + scan)
+    /// Every device held for a handle proof (binary search + scan), WHATEVER ITS AGE (owner 2026-12-07): a lookup that skipped a record unseen for seven days made a person who was off the grid for two weeks unaddressed on every friend's device, with their last address still held and often still right.
     pub fn get_devices_for_handle(&self, handle_proof: &[u8; 32]) -> Vec<PeerRecord> {
-        let now = crate::network::time_base::now_osc();
         let pos = self.find_position(handle_proof);
-
-        let mut result = Vec::new();
-        let mut i = pos;
-        while i < self.peers.len() && self.peers[i].handle_proof == *handle_proof {
-            if is_fresh(now, self.peers[i].local_seen) {
-                result.push(self.peers[i].clone());
-            }
-            i += 1;
-        }
-        result
+        self.peers[pos..].iter().take_while(|p| p.handle_proof == *handle_proof).cloned().collect()
     }
 
     /// Get all peer records (all handles, all devices)
@@ -337,14 +327,7 @@ impl PeerStore {
         *h.finalize().as_bytes()
     }
 
-    /// Remove stale peers (older than 7 days)
-    pub fn cleanup_stale(&mut self) -> usize {
-        let now = crate::network::time_base::now_osc();
-        let before = self.peers.len();
-        self.peers
-            .retain(|p| is_fresh(now, p.local_seen));
-        before - self.peers.len()
-    }
+    // NO RECORD IS EVER DROPPED FOR ITS AGE (owner 2026-12-07: "do not ever delete someone's bitcoins"): a device silent for weeks is still that person's device, and a newer signed record is the only thing that replaces one.
 }
 
 impl Default for PeerStore {

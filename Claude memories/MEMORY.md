@@ -26,6 +26,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [commit + push, always](feedback_commit_all.md) · [source map](feedback_source_map.md) — keep src/lib.rs map current
 - [no Python](feedback_no_python.md) — HARD; tools are Rust · [launcher is photon](feedback_launcher_named_photon.md)
 - [no wrapped comments](feedback_no_comment_wraps.md) — one sentence per line; comment-gate.sh
+- [never expire people](feedback_never_expire_people.md) — HARD: no person or device record dropped, hidden or skipped for its age
 - [edges, not timers](edges-not-timers.md) · [no time-based UI](feedback_no_time_based_ui.md)
 - [direct pixel only](feedback_direct_pixel_no_floaters.md) · [smoothness](feedback_smoothness_for_humans.md) — C¹+ GUI math
 - [UI scale 25-400%](feedback_ui_scale_range.md) — layouts relative to circle + ru; check both extremes, smooth not clamped
