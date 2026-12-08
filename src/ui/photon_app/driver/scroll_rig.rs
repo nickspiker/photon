@@ -100,6 +100,9 @@ impl Rig {
         conv.hydrated = true;
         r.app.core.look_at(Some(conv.id()));
         r.app.core.conversations.push(conv);
+        if !matches!(screen, crate::ui::AppState::Launch(_)) {
+            r.app.core.phase = super::super::app_core::Phase::Attested;
+        }
         r.app.state = screen;
         r
     }

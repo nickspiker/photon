@@ -15,7 +15,7 @@ impl PhotonApp {
     pub(super) fn join_look(&mut self, session: tohu::SessionIdentity) {
         self.end_join_flow();
         let Some(me) = self.core.device_keypair.as_ref().map(|kp| kp.public.to_bytes()) else {
-            self.state = AppState::Launch(LaunchState::Error(tr(fgtw::text::Msg::NoDeviceKey).into_owned()));
+            self.enter(LaunchState::Error(tr(fgtw::text::Msg::NoDeviceKey).into_owned()));
             return;
         };
         let busy = crate::storage::device_binding::busy_for(&session.handle_proof, &crate::crypto::clutch::identity_party_id(&session.identity_seed));
@@ -46,7 +46,7 @@ impl PhotonApp {
         self.join_selected_by = None;
         self.join_words_copied = false;
         self.launch_add_mode = true;
-        self.state = AppState::Launch(LaunchState::Fresh);
+        self.enter(LaunchState::Fresh);
         self.change_focus(None);
         crate::log("JOIN: the person confirmed on this device; the request goes to their devices nearby");
         self.join_step(fgtw::flow::Event::User(fgtw::flow::UserOp::Confirm { nfc_secret: secret }));
@@ -326,12 +326,12 @@ impl PhotonApp {
             JoinNote::Confirm => {
                 // The question, nothing sent: the KnownHandle screen carries the owner's sentence as its button.
                 crate::log("attest: handle already has a fleet; asking before anything goes out");
-                self.state = AppState::Launch(LaunchState::KnownHandle);
+                self.enter(LaunchState::KnownHandle);
             }
             JoinNote::Busy => {
                 crate::log("JOIN: DEVICE BUSY: bound to another identity; refused post-proof");
                 self.end_join_flow();
-                self.state = AppState::Launch(LaunchState::Error(tr(Msg::IdentityOccupied).into_owned()));
+                self.enter(LaunchState::Error(tr(Msg::IdentityOccupied).into_owned()));
                 self.refocus_handle_select_all();
             }
             JoinNote::Asking => self.add_join_status = tr(fgtw::text::Msg::AddFromSignedIn).into_owned(),
@@ -345,7 +345,7 @@ impl PhotonApp {
                 crate::logf!("JOIN: the binding request could not be minted: {}", e);
                 self.end_join_flow();
                 self.launch_add_mode = false;
-                self.state = AppState::Launch(LaunchState::Error(tr(Msg::JoinFailed(&e)).into_owned()));
+                self.enter(LaunchState::Error(tr(Msg::JoinFailed(&e)).into_owned()));
                 self.refocus_handle_select_all();
             }
             JoinNote::Selected { by } => crate::logf!("JOIN: selected by {}; green, the keys follow the Add there", crate::fp(&by)),

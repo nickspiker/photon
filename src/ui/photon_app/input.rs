@@ -542,7 +542,7 @@ impl PhotonApp {
                 self.launch_refill = self.mint_first_entry.take();
             }
             self.mint_first_entry = None;
-            self.state = AppState::Launch(LaunchState::Fresh);
+            self.enter(LaunchState::Fresh);
             self.probed_session = None;
             self.probed_handle = None;
             if let Some(btn) = self.attest_btn.as_mut() {
@@ -1289,7 +1289,7 @@ impl PhotonApp {
         crate::network::status::set_profile_name(""); // pong slots: empty/zero = omitted
         crate::network::status::set_avatar_pin(&[0u8; 64]);
         self.core.pending_broadcast_signal = -1; // Android: drop the sticky session broadcast now; -3 follows when the sweep is done
-        self.state = self.core.not_signed_in_screen();
+        { let phase = self.core.not_signed_in_phase(); self.enter(phase); }
         // A wipe is the ultimate re-proof teardown: a retained handle turned "attest fresh" into "press the button" (field 2026-08-25 — Shred left the handle sitting in the attest field).
         self.clear_handle_for_reproof();
         crate::log("CLEAN: session cleared; the process ends once the vault is discarded and the contacts backup sweep is done");
@@ -1427,7 +1427,7 @@ impl PhotonApp {
                 self.core.session = None;
                 self.core.private_s = crate::crypto::blind::PrivateS::None; // zeroized on overwrite — no identity, no S
                 self.core.pending_broadcast_signal = -1; // Android: drop the sticky session broadcast.
-                self.state = self.core.not_signed_in_screen();
+                { let phase = self.core.not_signed_in_phase(); self.enter(phase); }
                 self.clear_handle_for_reproof();
                 crate::logf!("[]u de-attested; session cleared — re-type handle to re-attest");
             }

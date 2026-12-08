@@ -253,7 +253,7 @@ impl PhotonApp {
         self.core.session = None;
         self.core.private_s = crate::crypto::blind::PrivateS::None;
         self.core.pending_broadcast_signal = -1;
-        self.state = self.core.not_signed_in_screen();
+        { let phase = self.core.not_signed_in_phase(); self.enter(phase); }
         self.clear_handle_for_reproof();
         crate::log("SECURITY: locked — session cleared, vault kept; re-type handle to unlock");
     }
@@ -272,7 +272,7 @@ impl PhotonApp {
         self.core.session = None;
         self.core.private_s = crate::crypto::blind::PrivateS::None;
         self.core.pending_broadcast_signal = -1;
-        self.state = AppState::Launch(LaunchState::Error(words));
+        self.enter(LaunchState::Error(words));
         self.clear_handle_for_reproof();
         // The page is left with the session: nothing of it stands.
         self.security_page = fgtw::security::Page::new();

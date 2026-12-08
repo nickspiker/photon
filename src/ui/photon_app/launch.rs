@@ -56,7 +56,7 @@ impl PhotonApp {
             } else {
                 crate::log("attest: the retyped handle does not match the first entry — back to it");
                 self.launch_refill = first;
-                self.state = AppState::Launch(LaunchState::Error(tr(fgtw::text::Msg::HandlesDontMatch).into_owned()));
+                self.enter(LaunchState::Error(tr(fgtw::text::Msg::HandlesDontMatch).into_owned()));
                 let field = self.textbox.as_ref().map(|t| t.hit_id());
                 self.change_focus(field);
                 return;
@@ -65,7 +65,7 @@ impl PhotonApp {
         // First press: PROBE the handle against the network before deciding anything. The ~1s proof runs here (once); the branch (permanence warning / add-this-device / resume / taken) is chosen in `on_query_result` from the probe outcome, so "forever" is never shown for a handle that already has a fleet.
         if let Some(hq) = self.core.handle_query.as_ref() {
             hq.probe(handle);
-            self.state = AppState::Launch(LaunchState::Attesting);
+            self.enter(LaunchState::Attesting);
             self.change_focus(None);
         }
     }
@@ -75,7 +75,7 @@ impl PhotonApp {
         self.attest_roots = Some(session);
         if let Some(hq) = self.core.handle_query.as_ref() {
             hq.query_first_attest_with_roots(session);
-            self.state = AppState::Launch(LaunchState::Attesting);
+            self.enter(LaunchState::Attesting);
             self.change_focus(None);
         }
     }
@@ -110,7 +110,7 @@ impl PhotonApp {
                         if let Some(tb) = self.textbox.as_mut() {
                             tb.clear();
                         }
-                        self.state = AppState::Launch(LaunchState::Confirm);
+                        self.enter(LaunchState::Confirm);
                         let field = self.textbox.as_ref().map(|t| t.hit_id());
                         self.change_focus(field);
                         if let Some(btn) = self.attest_btn.as_mut() {
@@ -127,14 +127,14 @@ impl PhotonApp {
                         self.join_look(session);
                     }
                     ProbeOutcome::Taken => {
-                        self.state = AppState::Launch(LaunchState::Error(
+                        self.enter(LaunchState::Error(
                             tr(Msg::HandleTaken).into_owned(),
                         ));
                         self.refocus_handle_select_all();
                     }
                     ProbeOutcome::DeviceBusy => {
                         // The post-proof marker refusal (docs/lifecycle.md D2) — same message the old cheap gate showed, now ~1s later and oracle-free.
-                        self.state = AppState::Launch(LaunchState::Error(
+                        self.enter(LaunchState::Error(
                             tr(Msg::IdentityResumeHint).into_owned(),
                         ));
                         self.refocus_handle_select_all();
@@ -411,9 +411,8 @@ impl PhotonApp {
                 // Notes-to-self is not created here either — see the resume path. Adding yourself is a deliberate act.
                 self.hints_dismissed = false;
                 // Only flip to Ready on the INITIAL attest (we were still on the Launch screen). This Success branch also fires on every recurring background resume refresh — if the user has already navigated in-app (Ready, or inside a Conversation), forcing Ready here would yank them out of an open chat back to the contact list each sweep.
-                if !in_app {
-                    self.state = AppState::Ready;
-                }
+                // The phase is Attested from here whatever the screen; only a person still on the launch screen is moved to the contacts.
+                self.attested_now();
             }
             QueryResult::AlreadyAttested(peer) => {
                 let msg = tr(Msg::HandleAttestedElsewhere(&voca::encode(BigUint::from_bytes_be(peer.device_pubkey.as_bytes())))).into_owned();
@@ -424,7 +423,7 @@ impl PhotonApp {
                 // AlreadyAttested is now sent ONLY on a CHAIN-PROVEN takeover: the worker fold-verified a fleet chain whose genesis identity is not ours (handle_query.rs verdict). This is the genuine takeover case, so clearing the contested roots is correct — an indeterminate result (fold/parse/transport error) arrives as QueryResult::Error below, which does NOT clear the session. Clear so the next launch can't auto-resume into the same rejection, and bail to the attest screen (even from an optimistic Ready).
                 tohu::clear_session();
                 self.core.session = None;
-                self.state = AppState::Launch(LaunchState::Error(msg));
+                self.enter(LaunchState::Error(msg));
                 self.refocus_handle_select_all();
             }
             QueryResult::Locked => {
@@ -437,7 +436,7 @@ impl PhotonApp {
                 self.core.session = None;
                 self.core.private_s = crate::crypto::blind::PrivateS::None;
                 self.core.pending_broadcast_signal = -1;
-                self.state = AppState::Launch(LaunchState::Locked);
+                self.enter(LaunchState::Locked);
                 // A locked device must not keep the handle in its field: the retained text would auto-populate the attest screen the retry pill returns to.
                 self.clear_handle_for_reproof();
             }
@@ -451,17 +450,17 @@ impl PhotonApp {
                     match self.attest_roots.take() {
                         Some(session) => self.join_look(session),
                         None => {
-                            self.state = AppState::Launch(LaunchState::Error(e));
+                            self.enter(LaunchState::Error(e));
                             self.refocus_handle_select_all();
                         }
                     }
                 } else if e.contains("device_owned") || e.contains("another identity's fleet") {
                     // JOINER-SIDE HONESTY (the 2026-09-04 retire/Release incident): the new user staring at branded hardware gets the truth — who can free it and where — instead of a mystery brick. The fgtw fallback string stays for logs; the screen speaks the catalog.
                     crate::logf!("attest: refused — hardware branded to another identity ({})", e);
-                    self.state = AppState::Launch(LaunchState::Error(tr(fgtw::text::Msg::DeviceBrandedHint).into_owned()));
+                    self.enter(LaunchState::Error(tr(fgtw::text::Msg::DeviceBrandedHint).into_owned()));
                     self.refocus_handle_select_all();
                 } else {
-                    self.state = AppState::Launch(LaunchState::Error(e));
+                    self.enter(LaunchState::Error(e));
                     self.refocus_handle_select_all();
                 }
             }

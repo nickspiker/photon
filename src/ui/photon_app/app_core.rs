@@ -16,6 +16,8 @@ pub(crate) enum CoreEvent {
 pub struct Core {
     /// EVENTS OUT (stage 2 of the core/view split): what the core has to tell the person, in order, until the app drains it (`drain_core_events`). The core never writes the screen.
     pub(super) events: Vec<CoreEvent>,
+    /// Where the attest is. Written only by the app's enter and attested_now today, since every attest step still runs in the app; when the first of them becomes a core method it writes the phase and says so with an event, and the app shows it at its drain.
+    pub(super) phase: Phase,
     /// Shared peer store (self-signed routing records), cloned from HandleQuery's. Populated by fgtw fetches AND by phonebook-gossip responses (see status.rs); the app harvests learned addresses from it for stalled contacts whose own fgtw fetch keeps failing. `None` until init.
     pub(super) peer_store: Option<std::sync::Arc<std::sync::Mutex<crate::network::fgtw::PeerStore>>>,
     /// The phonebook has unpersisted changes. Set by `request_peer_persist`, cleared by the tick's debounce gate (`PEER_PERSIST_DEBOUNCE`) which fires the off-thread write. Coalesces a burst of gossip merges / address re-publishes into at most one write per interval — the store is a cache, so a delayed write loses nothing a re-exchange won't restore.
@@ -1051,6 +1053,7 @@ impl Core {
             group_faces_dirty: true,
             scene_dirty: true,
             events: Vec::new(),
+            phase: Phase::Launch(LaunchState::Fresh),
             redraw_why: Vec::new(),
             frame_why: Vec::new(),
             active_conversation: None,
@@ -1073,3 +1076,13 @@ impl Core {
         self.active_conversation = conversation;
     }
 }
+
+/// WHERE THE ATTEST IS (stage 2 of the core/view split): the core's own phase, apart from which screen the view draws. The view shows the launch screen's face from it; the core never names a screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// Not attested: the step the attest is at (the handle field, the permanence interstitial, attesting, an error, locked, waiting for keys, the vault opening).
+    Launch(LaunchState),
+    /// Attested: a session is open and the vault with it.
+    Attested,
+}
+

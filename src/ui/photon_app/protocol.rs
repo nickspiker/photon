@@ -896,7 +896,7 @@ impl PhotonApp {
                     // Attest with the roots the join thread already derived — no handle re-entry, no second ~1s proof, and no route thru submit_handle's permanence interstitial (this claims nothing new; the fleet exists and we were just bound into it).
                     if let Some(hq) = self.core.handle_query.as_ref() {
                         hq.query_first_attest_with_roots(session);
-                        self.state = AppState::Launch(LaunchState::Attesting);
+                        self.enter(LaunchState::Attesting);
                         self.change_focus(None);
                     }
                 }

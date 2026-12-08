@@ -900,7 +900,7 @@ impl FluorApp<Px> for PhotonApp {
             crate::log(
                 "LOCKED: user claims an unlock — returning to the resume screen for a fresh attest",
             );
-            self.state = AppState::Launch(LaunchState::Fresh);
+            self.enter(LaunchState::Fresh);
             self.refocus_handle_select_all();
             ctx.window.request_redraw();
             return EventResponse::Handled;
@@ -970,11 +970,12 @@ impl FluorApp<Px> for PhotonApp {
             if matches!(self.state, AppState::Settings(_)) {
                 self.change_focus(None);
                 // Back returns to the screen the orb opened settings FROM: Ready when attested, else the Launch/attest screen (pre-attest the orb opens About/Updates over Launch, so back must land there, not a Ready that doesn't exist yet).
-                self.state = if self.core.signed_in() {
-                    AppState::Ready
+                if self.core.signed_in() {
+                    self.state = AppState::Ready;
                 } else {
-                    self.core.not_signed_in_screen()
-                };
+                    let phase = self.core.not_signed_in_phase();
+                    self.enter(phase);
+                }
                 ctx.window.request_redraw();
                 return EventResponse::Handled;
             }
@@ -1127,7 +1128,7 @@ impl FluorApp<Px> for PhotonApp {
                         tohu::clear_session();
                         self.core.session = None;
                         self.core.private_s = crate::crypto::blind::PrivateS::None;
-                        self.state = self.core.not_signed_in_screen();
+                        { let phase = self.core.not_signed_in_phase(); self.enter(phase); }
                         self.clear_handle_for_reproof();
                         crate::log("SECURITY: kill — session cleared, vault kept; ending the process");
                         crate::flush_log_buffer();
@@ -2786,11 +2787,12 @@ impl FluorApp<Px> for PhotonApp {
                         if matches!(self.state, AppState::Settings(_)) {
                             // Mirror the panel's Back affordance: Settings closes to the contacts screen (post-attest) or the launch screen.
                             self.change_focus(None);
-                            self.state = if self.core.signed_in() {
-                                AppState::Ready
+                            if self.core.signed_in() {
+                                self.state = AppState::Ready;
                             } else {
-                                self.core.not_signed_in_screen()
-                            };
+                                let phase = self.core.not_signed_in_phase();
+                                self.enter(phase);
+                            }
                             ctx.window.request_redraw();
                             return EventResponse::Handled;
                         }
@@ -2814,7 +2816,7 @@ impl FluorApp<Px> for PhotonApp {
                             return EventResponse::Handled;
                         }
                         if matches!(self.state, AppState::Launch(LaunchState::Attesting)) {
-                            self.state = AppState::Launch(LaunchState::Fresh);
+                            self.enter(LaunchState::Fresh);
                             ctx.window.request_redraw();
                             return EventResponse::Handled;
                         }
@@ -4940,7 +4942,7 @@ impl PhotonApp {
         #[cfg(target_os = "ferros")]
         if self.core.photon_keys.is_none() {
             crate::log("RESUME: no PhotonKeys yet; waiting for the identity service");
-            self.state = AppState::Launch(LaunchState::WaitingForIdentity);
+            self.enter(LaunchState::WaitingForIdentity);
         }
         if self.core.photon_keys.as_ref().is_some_and(|k| k.legacy_seed.is_none()) {
             self.open_with_photon_keys();
@@ -4982,6 +4984,7 @@ impl PhotonApp {
             }
             // The vault worker finishes the resume (Ready, the announce, the first pings) when the handle lands; only the no-thread fallback reached Ready synchronously above.
             if self.core.resume_vault_rx.is_none() && !matches!(self.state, AppState::Ready) {
+            self.core.phase = super::app_core::Phase::Attested;
             self.state = AppState::Ready;
             if let Some(hq) = self.core.handle_query.as_ref() {
                 crate::log("UI: resumed to Ready from local session roots (tohu) — FGTW announce + presence run in background");
@@ -5000,7 +5003,7 @@ impl PhotonApp {
     /// A person already elsewhere (Settings, while ferros's keys arrived) stays there.
     pub(super) fn show_opening(&mut self) {
         if matches!(self.state, AppState::Launch(_)) {
-            self.state = AppState::Launch(LaunchState::Opening);
+            self.enter(LaunchState::Opening);
             self.core.mark_dirty();
         }
     }
@@ -5324,7 +5327,7 @@ impl PhotonApp {
                         // This device signed out of the person whose keys came in (alias.rs): the keys are let go and Photon waits, signed out.
                         crate::log("RESUME: this device signed out of this person; the keys handed in are let go");
                         self.core.photon_keys = None;
-                        self.state = self.core.not_signed_in_screen();
+                        { let phase = self.core.not_signed_in_phase(); self.enter(phase); }
                         return;
                     }
                     Err(e) => {
@@ -5334,9 +5337,7 @@ impl PhotonApp {
                     }
                 }
             // The contacts, from the launch or waiting screen; a person already elsewhere (Settings, while ferros's keys arrived) stays there and finds the contacts on Back.
-            if matches!(self.state, AppState::Launch(_)) {
-                self.state = AppState::Ready;
-            }
+            self.attested_now();
             if let Some(hq) = self.core.handle_query.as_ref() {
                 crate::log("UI: resumed to Ready from local session roots (tohu) — FGTW announce + presence run in background");
                 if let Some(remembered) = remembered {

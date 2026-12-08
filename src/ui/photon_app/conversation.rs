@@ -21,6 +21,30 @@ impl PhotonApp {
         self.ready_toast_screen = None;
     }
 
+    /// The launch screen follows the core's phase: its step while unattested, and the contacts once attested if the person was on the launch screen (anyone on another screen stays there).
+    pub(super) fn show_phase(&mut self) {
+        match &self.core.phase {
+            super::app_core::Phase::Launch(step) => self.state = AppState::Launch(step.clone()),
+            super::app_core::Phase::Attested => {
+                if matches!(self.state, AppState::Launch(_)) {
+                    self.state = AppState::Ready;
+                }
+            }
+        }
+    }
+
+    /// A press or an answer handled by the app moves the attest to that step and shows it at once.
+    pub(super) fn enter(&mut self, step: LaunchState) {
+        self.core.phase = super::app_core::Phase::Launch(step);
+        self.show_phase();
+    }
+
+    /// The attest is done, handled by the app: the phase and the screen move together.
+    pub(super) fn attested_now(&mut self) {
+        self.core.phase = super::app_core::Phase::Attested;
+        self.show_phase();
+    }
+
     /// EVENTS OUT (the core/view split, stage 2): take what the core has said since the last drain and show it. Called before anything reads the toast: the draw tick, the frame, the headless tick and the headless command that answers with it.
     pub(super) fn drain_core_events(&mut self) {
         for event in std::mem::take(&mut self.core.events) {

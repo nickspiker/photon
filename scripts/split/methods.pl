@@ -84,6 +84,7 @@ if ($cmd eq 'sole') { my %h; for my $n (keys %m) { next unless $bad{$n}; my %s; 
 if ($cmd eq 'list') { for my $n (@order) { next if $bad{$n}; print "$m{$n}[0]{file} $n\n"; } exit; }
 die "unknown command $cmd\n" unless $cmd eq 'move';
 my @names = grep { !$bad{$_} } @order;
+if (!@names) { print "moved 0 methods\n"; exit; }
 my $alt = join '|', map { quotemeta } sort { length($b) <=> length($a) } @names;
 my $n_moved = 0;
 for my $f (@files) {

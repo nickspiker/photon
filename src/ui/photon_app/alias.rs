@@ -487,11 +487,11 @@ impl super::app_core::Core {
     }
 
     /// Where a Photon not signed in lands: the handle screen, except on ferros, which has none and waits for its keys.
-    pub(super) fn not_signed_in_screen(&self) -> super::AppState {
+    pub(super) fn not_signed_in_phase(&self) -> super::LaunchState {
         #[cfg(target_os = "ferros")]
-        return super::AppState::Launch(super::LaunchState::WaitingForIdentity);
+        return super::LaunchState::WaitingForIdentity;
         #[cfg(not(target_os = "ferros"))]
-        super::AppState::Launch(super::LaunchState::Fresh)
+        super::LaunchState::Fresh
     }
 
     /// A sibling that waits for the alias's list: one that never wove, under a held list that does not name it. A fleet member that is not a Photon (ferros's identity service, baf3dec7) never joins the list and never answers a ceremony; offering it one cost a 573 KB offer it took whole and died on (the Pro, 2026-11-17). A new Photon of ours joins the list at its first settle and weaves then; a sibling that already wove is never held back.

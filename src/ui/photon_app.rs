@@ -3078,6 +3078,10 @@ impl PhotonApp {
     pub fn take_keep_hold(&mut self) -> i8 {
         self.core.take_keep_hold()
     }
+
+    pub fn set_people(&mut self, people: Vec<fgtw::people::Person>) {
+        self.core.set_people(people);
+    }
 }
 
 impl app_core::Core {
