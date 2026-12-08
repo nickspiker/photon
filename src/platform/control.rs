@@ -76,6 +76,45 @@ pub fn take_commands() -> Vec<PendingCommand> {
     COMMANDS.lock().unwrap().drain(..).collect()
 }
 
+/// The user id of the process at the other end of a control connection, asked of the kernel (never of the peer). `None` = the kernel would not say.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn peer_uid(s: &std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` is a live `ucred` and `len` its exact size; the kernel writes at most `len` bytes and the descriptor is this stream's own for the whole call.
+    let rc = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut libc::ucred as *mut libc::c_void, &mut len) };
+    (rc == 0 && len as usize == std::mem::size_of::<libc::ucred>()).then_some(cred.uid)
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn peer_uid(s: &std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let (mut uid, mut gid): (libc::uid_t, libc::gid_t) = (0, 0);
+    // SAFETY: both out-pointers are live locals and the descriptor is this stream's own for the whole call.
+    let rc = unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) };
+    (rc == 0).then_some(uid)
+}
+
+/// THE CONTROL SOCKET ANSWERS ITS OWN USER ONLY (security audit UPW-018, and the gate docs/headless-cli.md's verbs wait on): the connection's far end is the user this process runs as, by the kernel's word.
+/// The socket's directory is already private to that user; this holds when the directory is not (a shared temp fallback, a loosened mode, a descriptor handed across users).
+#[cfg(unix)]
+fn peer_is_us(s: &std::os::unix::net::UnixStream) -> bool {
+    // SAFETY: `geteuid` takes nothing, changes nothing and cannot fail.
+    let ours = unsafe { libc::geteuid() };
+    match peer_uid(s) {
+        Some(uid) if uid == ours => true,
+        Some(uid) => {
+            crate::logf!("CONTROL: refused a connection from user {} (this process is user {})", uid, ours);
+            false
+        }
+        None => {
+            crate::log("CONTROL: refused a connection whose user the kernel would not name");
+            false
+        }
+    }
+}
+
 /// A command document is a COMPLETE VSF file (its `RÅ<` magic); the legacy `show`/`yield` handoff words never start with it.
 #[cfg(unix)]
 const COMMAND_MAX: u64 = 1 << 20;
@@ -108,6 +147,9 @@ pub fn spawn_accept_thread(
             ControlListener::Unix(l) => {
                 for stream in l.incoming() {
                     let Ok(mut s) = stream else { continue };
+                    if !peer_is_us(&s) {
+                        continue;
+                    }
                     // The same read deadline the TCP branch has (security audit UPW-018): a local connector that opens the socket and sends nothing would otherwise park this accept thread forever, and the second-launch show/yield handoff with it.
                     if !crate::log_err!(s.set_read_timeout(Some(std::time::Duration::from_millis(500))), "CONTROL: read deadline set") {
                         continue;
@@ -211,4 +253,16 @@ pub fn request_command(data_dir: &std::path::Path, request: &[u8], wait: std::ti
 #[cfg(not(unix))]
 pub fn request_command(_data_dir: &std::path::Path, _request: &[u8], _wait: std::time::Duration) -> Option<Vec<u8>> {
     None
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn a_connection_from_this_process_is_its_own_user() {
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        // SAFETY: `geteuid` takes nothing, changes nothing and cannot fail.
+        let ours = unsafe { libc::geteuid() };
+        assert_eq!(super::peer_uid(&a), Some(ours));
+        assert!(super::peer_is_us(&b));
+    }
 }

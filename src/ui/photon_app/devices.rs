@@ -3743,7 +3743,6 @@ impl PhotonApp {
 
 #[cfg(test)]
 mod tests {
-    use super::PhotonApp;
 
     /// The denied-requests list round-trips typed (ke leaver, hb salt, e6 stamp per request), and a blob that is not a `denied` field reads as empty, never as a guess.
     #[test]

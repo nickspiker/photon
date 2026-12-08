@@ -5,7 +5,6 @@
 //! The selection always prefers the new root's vault when it exists, so an interrupted move leaves the device running as the new device with whatever was carried; [`Owed::Cleanup`] then finishes the fleet half and removes the old vault, and the fleet refills the rest.
 //! Logs carry BLAKE3 prefixes of device keys only, never a root.
 
-use super::PhotonApp;
 use crate::network::fgtw::fleet::{self, DeviceSigner, FleetSigner, SigningBundle};
 use std::sync::Mutex;
 
@@ -27,7 +26,7 @@ static REEXEC_OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// Without this the old device exited before any sibling heard the add, and the desktop took 82 minutes to find the new key at the seed, rejecting the phone's history requests until then (2026-11-02).
 static CHAIN_PUSH: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
 
-/// The root selection hands over what it found; taken once by [`PhotonApp::root_conversion_tick`].
+/// The root selection hands over what it found; taken once by `Core::root_conversion_tick`.
 pub fn note_owed(owed: Owed) {
     if let Ok(mut g) = OWED.lock() {
         *g = Some(owed);
