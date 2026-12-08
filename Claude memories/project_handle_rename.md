@@ -22,3 +22,7 @@ CONSTRAINTS TO RESPECT NOW (cheap while no SuccessorRecord exists in the wild): 
 Estimate: fgtw op + record ~1 day, worker migration ~½ day, vault re-home ~1 day, friends' receive re-key ~1 day.
 
 Related: [[project_security_audit]], [[project_android_widevine_plate]] (the root conversion is the re-home pattern), [[project_total_loss_recovery]], [[project_identity_never_dies]].
+
+**Owner 2026-12-07: a renamed handle is TOMBSTONED and then claimable by someone else.** (I had proposed "the old handle is never freed"; the owner decided the opposite.) The reason given for renames: a handle picked at twelve is not one to hand out on a form as an adult.
+This does not contradict [[never-expire-people]]: the person moved to the successor by their own signed act, nothing aged out.
+Open design points this adds, none settled: (a) the tombstone is a signed record at the old slot naming the successor, and the migration still happens first (never release-then-reclaim); (b) a later claimant derives the SAME identity_seed from the same handle string, so everything the old owner had under that seed alone must already be re-homed or unreachable to them (check against the vault domain separation and the seed stretch before building); (c) a friend's device that never saw the successor record must read the new claimant as a stranger with another genesis, never as the old friend (the genesis pin); (d) whether a tombstone has a waiting period before the handle can be claimed is the owner's call and, if there is one, it is the owner choosing a timer.
