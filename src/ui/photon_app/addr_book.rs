@@ -8,7 +8,7 @@ use crate::network::fgtw::{PeerRecord, PeerStore};
 use crate::types::contact::AddrSource;
 use crate::types::molecule::MoleculePeer;
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// The key our address book travels under between this device and sibling `device`: the pair key for an alias sibling (alias_seal_key); None for a fleet sibling, which gossips phonebooks with us already.
     fn addr_book_key(&self, device: &[u8; 32]) -> Option<[u8; 32]> {
         self.alias_seal_key(device, b"addr_book")
@@ -16,11 +16,11 @@ impl PhotonApp {
 
     /// What we hold that sibling `to` may not: our own record signed now, every signed record of a device we can bind to someone we hold, and every address we heard a known device at ourselves.
     fn addr_book_for(&self, to: &[u8; 32]) -> AddrBook {
-        let (Some(own_hp), Some(own_dev)) = (self.our_handle_proof(), self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())) else {
+        let (Some(own_hp), Some(own_dev)) = (self.our_handle_proof(), self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())) else {
             return AddrBook::default();
         };
-        let held = self.core.peer_store.as_ref().map(|s| s.lock().unwrap().get_all_peers()).unwrap_or_default();
-        let mut book = book_from(&held, &self.core.contacts, &self.core.molecule_peers, own_hp, own_dev, to);
+        let held = self.peer_store.as_ref().map(|s| s.lock().unwrap().get_all_peers()).unwrap_or_default();
+        let mut book = book_from(&held, &self.contacts, &self.molecule_peers, own_hp, own_dev, to);
         if let Some(own) = self.own_peer_record() {
             book.records.insert(0, own);
         }
@@ -29,11 +29,10 @@ impl PhotonApp {
 
     /// Hand our address book to each alias sibling, or `only` that one, sealed for it alone. No fleet sibling gets it (they gossip phonebooks already) and nothing goes to a sibling whose pair secret is not read here yet: the read's own edge (drain_alias_pairs) sends it then.
     pub(super) fn addr_book_push(&self, only: Option<[u8; 32]>, why: &str) {
-        let Some(kp) = self.core.device_keypair.as_ref() else {
+        let Some(kp) = self.device_keypair.as_ref() else {
             return;
         };
         let sibs: Vec<([u8; 32], [u8; 32])> = self
-            .core
             .contacts
             .iter()
             .filter(|c| c.is_sibling && !c.locked_out)
@@ -56,10 +55,13 @@ impl PhotonApp {
             }
         }
     }
+}
+
+impl PhotonApp {
 
     /// A sibling's address book: opened under the key we share with it alone, each record checked and adopted newest-wins, and whatever it taught goes to the punch at once. True when it changed anything.
     pub(super) fn take_addr_book(&mut self, sealed: &[u8], sender: [u8; 32]) -> bool {
-        let Some(key) = self.addr_book_key(&sender) else {
+        let Some(key) = self.core.addr_book_key(&sender) else {
             crate::logf!("ADDRBOOK: a book from sibling {} before its pair secret is read here — dropped; its next push lands", crate::fp(&sender));
             return false;
         };
@@ -70,7 +72,7 @@ impl PhotonApp {
                 return false;
             }
         };
-        let (Some(store), Some(own_hp), Some(own_dev)) = (self.core.peer_store.clone(), self.our_handle_proof(), self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())) else {
+        let (Some(store), Some(own_hp), Some(own_dev)) = (self.core.peer_store.clone(), self.core.our_handle_proof(), self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes())) else {
             return false;
         };
         let got = {
@@ -87,7 +89,7 @@ impl PhotonApp {
             if got.refused.is_empty() { String::new() } else { format!(" ({})", got.refused.join(", ")) }
         );
         if got.merged > 0 {
-            self.request_peer_persist();
+            self.core.request_peer_persist();
         }
         if got.endpoints + got.hinted == 0 {
             return got.merged > 0;
@@ -95,7 +97,7 @@ impl PhotonApp {
         // The same edge a record from fgtw.org raises: punch now, and every fetch that found nobody to ask asks again.
         self.core.stalled_refetch_streak = 0;
         self.ping_contacts();
-        self.attach_address_edge("a sibling's address book");
+        self.core.attach_address_edge("a sibling's address book");
         true
     }
 }

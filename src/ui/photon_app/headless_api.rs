@@ -114,8 +114,8 @@ impl PhotonApp {
         let to = req.to;
         match req.verb {
             Some(verb::STATUS) => self.cmd_status(),
-            Some(verb::CONTACTS) => self.cmd_contacts(),
-            Some(verb::MESSAGES) => self.cmd_messages(to.as_deref(), req.count.unwrap_or(20)),
+            Some(verb::CONTACTS) => self.core.cmd_contacts(),
+            Some(verb::MESSAGES) => self.core.cmd_messages(to.as_deref(), req.count.unwrap_or(20)),
             Some(verb::SEND) => self.cmd_send(to.as_deref(), req.text.as_deref()),
             Some(verb::LOGIN) => self.cmd_login(req.text, false),
             Some(verb::CONFIRM) => self.cmd_login(req.text, true),
@@ -183,9 +183,11 @@ impl PhotonApp {
         reply_doc(true, &self.launch_words(), Vec::new())
     }
 
+}
+
+impl super::app_core::Core {
     fn cmd_contacts(&self) -> Vec<u8> {
         let items = self
-            .core
             .contacts
             .iter()
             .enumerate()
@@ -216,10 +218,10 @@ impl PhotonApp {
     fn contact_named(&self, to: Option<&str>) -> Result<usize, String> {
         let to = to.ok_or("no contact named")?;
         if let Ok(i) = to.parse::<usize>() {
-            return if i < self.core.contacts.len() { Ok(i) } else { Err(format!("no contact at index {i}")) };
+            return if i < self.contacts.len() { Ok(i) } else { Err(format!("no contact at index {i}")) };
         }
         let want = to.to_lowercase();
-        let hits: Vec<usize> = (0..self.core.contacts.len()).filter(|&i| self.core.contacts[i].display_name().to_lowercase() == want).collect();
+        let hits: Vec<usize> = (0..self.contacts.len()).filter(|&i| self.contacts[i].display_name().to_lowercase() == want).collect();
         match hits.as_slice() {
             [one] => Ok(*one),
             [] => Err(format!("no contact named '{to}'")),
@@ -232,7 +234,7 @@ impl PhotonApp {
             Ok(ci) => ci,
             Err(e) => return refuse(&e),
         };
-        let Some(id) = self.our_party_id(&self.core.contacts[ci]).map(|us| self.core.contacts[ci].conversation(&us).id()) else {
+        let Some(id) = self.our_party_id(&self.contacts[ci]).map(|us| self.contacts[ci].conversation(&us).id()) else {
             return refuse("not attested yet");
         };
         let Some(conv) = self.conv_by_id(id) else {
@@ -251,9 +253,12 @@ impl PhotonApp {
             .collect();
         reply_doc(true, "", items)
     }
+}
+
+impl PhotonApp {
 
     fn cmd_send(&mut self, to: Option<&str>, text: Option<&str>) -> Vec<u8> {
-        let ci = match self.contact_named(to) {
+        let ci = match self.core.contact_named(to) {
             Ok(ci) => ci,
             Err(e) => return refuse(&e),
         };
@@ -267,7 +272,7 @@ impl PhotonApp {
         if self.core.contacts[ci].friendship_id.is_none() && !self.core.contacts[ci].is_sibling {
             self.found_pair_conversation(ci);
         }
-        let Some(id) = self.our_party_id(&self.core.contacts[ci]).map(|us| self.core.contacts[ci].conversation(&us).id()) else {
+        let Some(id) = self.core.our_party_id(&self.core.contacts[ci]).map(|us| self.core.contacts[ci].conversation(&us).id()) else {
             return refuse("not attested yet");
         };
         let name = self.core.contacts[ci].display_name();

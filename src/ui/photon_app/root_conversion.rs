@@ -34,7 +34,7 @@ pub fn note_owed(owed: Owed) {
     }
 }
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// On the status tick, once per process: when the session is live and the device vault is open, start whatever the root selection left owed.
     /// The edge is the first tick with a session and an open vault; nothing is timed.
     pub(super) fn root_conversion_tick(&mut self) {
@@ -43,7 +43,7 @@ impl PhotonApp {
             match std::env::current_exe() {
                 Ok(exe) => {
                     crate::log("ROOT: moved; starting again on the papers (the session registers carry over: the desktop keeps them in RAM, not sealed to the root)");
-                    self.core.update_reexec = Some(exe);
+                    self.update_reexec = Some(exe);
                 }
                 Err(e) => crate::logf!("ROOT: moved, but this image cannot find itself to start again ({}); the next launch runs on the papers", e),
             }
@@ -58,16 +58,16 @@ impl PhotonApp {
             crate::log_err!(done.send(()), "the chain-push answer to the root conversion worker");
         }
         // A chain op made on this device (the self-sponsor's key move, a declare, a lock, a consented remove, a checkpoint: fleet::CHAIN_PUSH_OWED), taken once the session and a device to reach are in.
-        if self.core.session.is_some() && !self.core.contacts.is_empty() && fleet::CHAIN_PUSH_OWED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        if self.session.is_some() && !self.contacts.is_empty() && fleet::CHAIN_PUSH_OWED.swap(false, std::sync::atomic::Ordering::AcqRel) {
             crate::log("FLEET: a chain op made here goes to the siblings and every contact's devices");
             self.fleet_chain_push(&[]);
             self.fleet_chain_push_to_contacts();
             self.fleet_chain_store();
         }
-        if self.core.root_conversion_started {
+        if self.root_conversion_started {
             return;
         }
-        let Some(session) = self.core.session.as_ref() else {
+        let Some(session) = self.session.as_ref() else {
             return;
         };
         let (Some(ours), Some(hp)) = (self.device_signer(), self.our_handle_proof()) else {
@@ -77,7 +77,7 @@ impl PhotonApp {
             return;
         }
         let owed = OWED.lock().ok().and_then(|mut g| g.take());
-        self.core.root_conversion_started = true;
+        self.root_conversion_started = true;
         let Some(owed) = owed else {
             return;
         };

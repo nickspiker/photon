@@ -74,7 +74,7 @@ impl Rig {
         }
         let me = [1u8; 32];
         let them = [2u8; 32];
-        r.app.set_device_keypair(crate::network::fgtw::derive_device_keypair(&[7u8; 32]));
+        r.app.core.set_device_keypair(crate::network::fgtw::derive_device_keypair(&[7u8; 32]));
         r.app.core.photon_keys = Some(crate::crypto::photon_keys::PhotonKeys::new([9u8; 32], [8u8; 32], me, Vec::new(), None));
         for k in 0..64u8 {
             let mut pid = them;

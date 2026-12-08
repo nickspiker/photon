@@ -3094,15 +3094,40 @@ impl PhotonApp {
         }
     }
 
+}
+
+/// THE PLATFORM'S DOOR TO THE CORE (the core/view split): code outside this module holds the app, never the core, so what the Android shim sets and polls is forwarded here by name.
+impl PhotonApp {
+    pub fn set_device_keypair(&mut self, keypair: crate::network::fgtw::Keypair) {
+        self.core.set_device_keypair(keypair);
+    }
+
+    pub fn set_signing_bundle(&mut self, bundle: crate::network::fgtw::fleet::SigningBundle) {
+        self.core.set_signing_bundle(bundle);
+    }
+
+    pub fn take_broadcast_signal(&mut self) -> i8 {
+        self.core.take_broadcast_signal()
+    }
+
+    pub fn take_wiped_exit(&mut self) -> bool {
+        self.core.take_wiped_exit()
+    }
+}
+
+impl app_core::Core {
     /// Inject the device keypair before `init` runs. Used by the Android JNI shim to pass thru the keypair that `PhotonConnectionService` derives from the OS-provided device fingerprint — that fingerprint lives in Java (`Build.FINGERPRINT` / `Settings.Secure.ANDROID_ID`) and reaches the native side via `NetworkContext`. On desktop this stays unset; `init` falls back to `get_machine_fingerprint` (which reads `/etc/machine-id` etc.) and derives the keypair internally.
     pub fn set_device_keypair(&mut self, keypair: crate::network::fgtw::Keypair) {
-        self.core.device_keypair = Some(keypair);
+        self.device_keypair = Some(keypair);
     }
 
     /// Inject the signing bundle beside the keypair, before `init` — Android's `NetworkContext` derives both from the one device oracle. On desktop `init` derives the bundle itself from the fingerprint.
     pub fn set_signing_bundle(&mut self, bundle: crate::network::fgtw::fleet::SigningBundle) {
-        self.core.signing_bundle = Some(bundle);
+        self.signing_bundle = Some(bundle);
     }
+}
+
+impl PhotonApp {
 
     /// Hand in the person as the messenger knows them (ferros's std/photon, PHOTON.md step 4): the alias, the handle proof, the pinned identity key and the binding. Before `init`, or later, when the identity service answers.
     /// The binding is taken only when it names this alias and this handle proof; one that does not is refused loudly, and on ferros Photon keeps waiting for its identity.
@@ -3111,7 +3136,7 @@ impl PhotonApp {
         let alias = fgtw::alias::ed25519_public(&keys.alias);
         match fgtw::binding::Binding::from_vsf_bytes(&keys.binding) {
             Ok(b) if b.alias_key() == alias && b.handle_proof == keys.handle_proof => {
-                let was_signed_in = self.signed_in();
+                let was_signed_in = self.core.signed_in();
                 self.core.photon_keys = Some(keys);
                 // Handed in after init (core_init made the HandleQuery) to a Photon not signed in yet, whatever screen is up (the person may be in Settings): the vault opens now, and the resume lands on the contacts. Before init, init opens it.
                 if !was_signed_in && self.core.handle_query.is_some() && self.core.storage.is_none() && self.core.resume_vault_rx.is_none() {
@@ -3123,10 +3148,16 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl app_core::Core {
     /// Hand in the person's people (ferros, FACETS.md "People"), before `init`.
     pub fn set_people(&mut self, people: Vec<fgtw::people::Person>) {
-        self.core.people = people;
+        self.people = people;
     }
+}
+
+impl PhotonApp {
 
     /// Take the one-shot image-picker request. JNI shim polls this once per frame; returns `true` exactly on the frame the user taps the avatar so the Activity launches `ACTION_GET_CONTENT` once per tap.
     /// Android: drain the paperclip's system-file-picker request (mirrors [`Self::take_picker_request`]).
@@ -3175,10 +3206,16 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl app_core::Core {
     /// The noise's base colour: the storage warning's tint while the vault is degraded or lost data this session, else fluor's own (`None`).
     pub(super) fn noise_base(&self) -> Option<u32> {
-        (self.core.vault_data_lost || self.core.vault_degraded).then(|| *theme::BG_BASE_WARNING)
+        (self.vault_data_lost || self.vault_degraded).then(|| *theme::BG_BASE_WARNING)
     }
+}
+
+impl PhotonApp {
 
     /// Mark the scene dirty from outside the tick, naming who did for the idle whole-frame log (`damage_rect`): the first to raise it from clear is the one named.
     pub(crate) fn dirty_from(&mut self, who: &'static str) {
@@ -3214,18 +3251,21 @@ impl PhotonApp {
         s
     }
 
+}
+
+impl app_core::Core {
     pub fn take_broadcast_signal(&mut self) -> i8 {
-        let s = self.core.pending_broadcast_signal;
-        self.core.pending_broadcast_signal = 0;
+        let s = self.pending_broadcast_signal;
+        self.pending_broadcast_signal = 0;
         s
     }
 
     /// The background service's poll while no screen shows: the wipe's end (-3), taken so the service ends the process; any other signal stays for the screen's own poll.
     pub fn take_wiped_exit(&mut self) -> bool {
-        if self.core.pending_broadcast_signal != -3 {
+        if self.pending_broadcast_signal != -3 {
             return false;
         }
-        self.core.pending_broadcast_signal = 0;
+        self.pending_broadcast_signal = 0;
         true
     }
 
@@ -3236,10 +3276,10 @@ impl PhotonApp {
             r.push(fk);
         }
         if let (Some(ours), Some(storage)) = (
-            self.core.device_keypair.as_ref().map(|k| *k.public.as_bytes()),
-            self.core.storage.as_ref(),
+            self.device_keypair.as_ref().map(|k| *k.public.as_bytes()),
+            self.storage.as_ref(),
         ) {
-            for c in self.core.contacts.iter().filter(|c| !c.is_sibling) {
+            for c in self.contacts.iter().filter(|c| !c.is_sibling) {
                 let Some(their_dev) = c.device_key() else {
                     continue;
                 };
@@ -3253,12 +3293,15 @@ impl PhotonApp {
 
     /// Our own devices, the signers we trust for our own scoped avatar: this device plus the sibling set (which the sibling reconcile keeps equal to our fleet minus this device), refused devices excluded.
     pub(super) fn own_fleet_devices(&self) -> Vec<[u8; 32]> {
-        let mut d: Vec<[u8; 32]> = self.core.device_keypair.as_ref().map(|k| *k.public.as_bytes()).into_iter().collect();
-        d.extend(self.core.contacts.iter().filter(|c| c.is_sibling).flat_map(|c| c.answerable_pubkeys()));
+        let mut d: Vec<[u8; 32]> = self.device_keypair.as_ref().map(|k| *k.public.as_bytes()).into_iter().collect();
+        d.extend(self.contacts.iter().filter(|c| c.is_sibling).flat_map(|c| c.answerable_pubkeys()));
         d.sort_unstable();
         d.dedup();
         d
     }
+}
+
+impl PhotonApp {
 
     /// Encode + save + reload an avatar image picked from the OS image picker. Pipeline: raw file bytes → `encode_avatar_from_image` (handles JPEG/PNG/WebP and the ICC-profile colour management — VSF spectral γ=2.0 RGB out) → `save_avatar` (encrypted handle-keyed storage) → `load_avatar` (round-trip check) → `vsf_rgb_to_bt2020` (display conversion for the Android BT.2020 buffer tag) → installed as `device_avatar_pixels` with the scaled cache invalidated. Uploads to FGTW when a `handle_proof` is available so other devices can fetch it. Skipped if the user hasn't attested yet (no handle to derive the storage key from).
     pub fn set_avatar_from_file(&mut self, image_bytes: Vec<u8>) {
@@ -3284,7 +3327,7 @@ impl PhotonApp {
         };
         // NOTHING runs on the UI thread (a 50MP photo's decode + Lanczos is hundreds of ms — no half of this pipeline is frame-safe): one LOW-PRIORITY worker decodes, sends the display pixels back thru `avatar_set_rx` (installed next tick, typically a frame or two later), then grinds thru the rav1e encode, vault save, and upload behind everything else.
         // Pin + upload material gathered here first (ensure_avatar_pin may mint + persist, needs &mut self); the pong slot updates now so friends' next ping already carries the pin.
-        let proof = self.our_handle_proof();
+        let proof = self.core.our_handle_proof();
         // ROTATE the pin on every set: a fresh random key ‖ lookup per avatar change. Two birds — friends detect the change (the pin rides every pong, a new pin = refetch, closing the stale-avatar-until-next-session gap), and any cross-identity pin pollution heals on the next set (the old slot is deleted after the new upload lands).
         let old_pin = self
             .core
@@ -3312,7 +3355,7 @@ impl PhotonApp {
             vsf::VsfType::e(vsf::types::EtType::e6(vsf::eagle_time_oscillations())),
         );
         let kp = self.core.device_keypair.clone();
-        let scoped_readers = self.scoped_avatar_readers();
+        let scoped_readers = self.core.scoped_avatar_readers();
         let (px_tx, px_rx) = std::sync::mpsc::channel();
         self.avatar_set_rx = Some(px_rx);
         // The fresh wall blob carries the preferred name beside the new pixels (same pin).
@@ -3799,7 +3842,7 @@ impl PhotonApp {
     /// Every APP widget (NOT chrome) active on the current screen, yielded to `f` — the single per-widget registry (see [`Container::visit`]). Screen-gated: an off-screen widget is neither dispatched to, tab-focusable, hover-lit, nor damage-claimed. An inherent method (not part of `Container`) so hover/damage passes can call it directly.
     fn visit_app_widgets(&mut self, f: &mut dyn FnMut(&mut dyn Widget)) {
         // Wave controls ride EVERY screen (a ring must be answerable from wherever the user is — docs/waves.md), so they're yielded BEFORE the per-state matches — hover/press/dispatch/apply_pressed/overlay-tint all walk this one registry. The status chip is NOT yielded (non-interactive label). Visibility mirrors the render gate exactly: a live wave yields the action (+ decline in ringing/ended); an open callable conversation with no wave yields the ☎ start pill. A dimmed (not-yet-reachable) start pill is drawn but withheld here so a dead tap can't dispatch.
-        if let Some(phase) = self.wave_phase() {
+        if let Some(phase) = self.core.wave_phase() {
             use crate::wave::WavePhase;
             // The action button is live in EVERY phase (Answer / End wave / Hang up / Keep).
             if let Some(b) = self.wave_action_btn.as_mut() {
@@ -4375,12 +4418,12 @@ fn sibling_presence_snapshot(contacts: &[crate::types::Contact]) -> Vec<SiblingP
         .collect()
 }
 
-impl PhotonApp {
+impl app_core::Core {
     /// OUR identity handle proof, session-first: a sticky-broadcast resume can reach Ready with HandleQuery's worker-populated `last_handle_proof` still unset, and every fleet-plane gate that read only the cache sat silently dead for the whole session — no fstate pull, no roster push, no fleet-key sync, so §4.2 ownership never converged between siblings (a resumed phone, 36 minutes, 2026-08-04). Signed in ⇒ session ⇒ handle_proof; the cache covers the pre-session attest window.
     /// With PhotonKeys handed in (ferros) the proof is theirs: there is no session.
     fn our_handle_proof(&self) -> Option<[u8; 32]> {
-        self.core.photon_keys.as_ref().map(|k| k.handle_proof).or_else(|| self.core.session.as_ref().map(|s| s.handle_proof)).or_else(|| {
-            self.core.handle_query
+        self.photon_keys.as_ref().map(|k| k.handle_proof).or_else(|| self.session.as_ref().map(|s| s.handle_proof)).or_else(|| {
+            self.handle_query
                 .as_ref()
                 .and_then(|hq| hq.get_handle_proof())
         })
@@ -4388,25 +4431,25 @@ impl PhotonApp {
 
     /// The root the messenger's own records derive from (PHOTON.md groups 2, 3, 4 and 6): PhotonKeys' when handed in, else the session's identity seed, the same bytes the desktop and Android have always used.
     pub(super) fn messenger_root(&self) -> Option<[u8; 32]> {
-        match &self.core.photon_keys {
+        match &self.photon_keys {
             Some(k) => Some(k.messenger_root()),
-            None => self.core.session.as_ref().map(|s| s.identity_seed),
+            None => self.session.as_ref().map(|s| s.identity_seed),
         }
     }
 
     /// OUR party id as a friend pins it (PHOTON.md group 0, M2: the pinned identity key stays the identifier): PhotonKeys' identity key when handed in, else Ed25519 of the session's seed, which is the same key, cached since the derivation is a scalar multiply.
     pub(super) fn own_party_id(&self) -> Option<[u8; 32]> {
-        if let Some(k) = &self.core.photon_keys {
+        if let Some(k) = &self.photon_keys {
             return Some(k.identity_pub);
         }
-        self.core.session.as_ref().map(|s| {
-            if let Some((seed, pid)) = self.core.identity_pid_cache.get() {
+        self.session.as_ref().map(|s| {
+            if let Some((seed, pid)) = self.identity_pid_cache.get() {
                 if seed == s.identity_seed {
                     return pid;
                 }
             }
             let pid = crate::crypto::clutch::identity_party_id(&s.identity_seed);
-            self.core.identity_pid_cache.set(Some((s.identity_seed, pid)));
+            self.identity_pid_cache.set(Some((s.identity_seed, pid)));
             pid
         })
     }

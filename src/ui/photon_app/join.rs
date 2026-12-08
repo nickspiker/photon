@@ -134,7 +134,7 @@ impl PhotonApp {
         self.join_chain_asked.push(device);
         crate::logf!("JOIN: {} spoke to us before any chain of the fleet landed; asking it for the chain", crate::fp(&device));
         if let Some(addr) = self.add_join_sponsors.iter().find(|(k, _)| *k == device).map(|(_, a)| *a) {
-            self.send_frame_direct(frame.clone(), device, addr, None);
+            self.core.send_frame_direct(frame.clone(), device, addr, None);
         }
         crate::network::http::runtime().spawn(async move {
             if let Err(e) = crate::network::fgtw::relay::send_via_relay_always(&kp, &device, &frame).await {
@@ -169,7 +169,7 @@ impl PhotonApp {
                             let port = self.core.handle_query.as_ref().map(|h| h.port()).unwrap_or(crate::PHOTON_PORT);
                             checker.send_lan_unicast(roots.handle_proof, port, addr);
                         }
-                        self.send_frame_direct(frame, to, addr, None);
+                        self.core.send_frame_direct(frame, to, addr, None);
                     }
                     None => crate::logf!("JOIN: no address for {}; the request waits for its beacon", crate::fp(&to)),
                 },
@@ -227,7 +227,7 @@ impl PhotonApp {
 
     /// Do::Mint: the binding request minted and signed (all eggs: off this thread), with the tap secret drawn at the yes.
     fn join_mint(&self) {
-        let (Some(roots), Some(secret), Some(tx), Some(device_key)) = (self.join_roots, self.join_nfc_secret, self.join_tx.clone(), self.device_signer()) else {
+        let (Some(roots), Some(secret), Some(tx), Some(device_key)) = (self.join_roots, self.join_nfc_secret, self.join_tx.clone(), self.core.device_signer()) else {
             crate::log("JOIN: nothing to mint the request with (no roots, secret or device key)");
             return;
         };

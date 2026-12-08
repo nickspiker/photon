@@ -233,7 +233,7 @@ impl PhotonApp {
         if title.is_empty() {
             return;
         }
-        let from_genesis = self.molecule_default_from_genesis();
+        let from_genesis = self.core.molecule_default_from_genesis();
         if let Some(gid) = self.found_atom_alone(&title, from_genesis) {
             // The friends picked while naming are invited as it is founded (Nick 2026-10-27: "so that way they can invite people when they create, not just on the settings screen after") — each joins by their own consent, as from the Bonds page.
             for party in std::mem::take(&mut self.atom_picks) {
@@ -552,12 +552,12 @@ impl PhotonApp {
     /// Which settings pages the nav rail shows, gated by attest state. Pre-attest (no session) there is no identity to configure — You/Fleet/Recovery/Appearance/Notifications/Diagnostics all need one — so About, Updates, and Security, which says that nothing here can be changed or destroyed before attest (owner, 2026-11-24).
     pub(super) fn settings_pages(&self) -> &'static [SettingsPage] {
         #[cfg(test)]
-        if self.signed_in() && FERROS_PAGES_IN_TEST.with(|f| f.get()) {
+        if self.core.signed_in() && FERROS_PAGES_IN_TEST.with(|f| f.get()) {
             return &SettingsPage::FERROS;
         }
-        if self.signed_in() && self.octopus_open {
+        if self.core.signed_in() && self.octopus_open {
             &SettingsPage::ALL_OCTOPUS
-        } else if self.signed_in() {
+        } else if self.core.signed_in() {
             &SettingsPage::ALL
         } else {
             // Security is the identity's, and on ferros the identity is `ahau`'s, the OS capsule (`SettingsPage::ALL`).
@@ -1000,30 +1000,36 @@ impl PhotonApp {
         crate::log_err!(spawned, "the contacts backup sweep thread spawn");
     }
 
+}
+
+impl super::app_core::Core {
     /// The wipe's last edge, once per tick (draw or headless): the disk half and the contacts backup sweep are both done (every sender of `wipe_exit_rx` is gone), so the log is flushed and the process ends.
     /// Android closes Photon and does not start it again (owner 2026-11-22: "Just close Photon"): signal -3 has Kotlin clear the session broadcast, finish the task and end the process. A desktop re-execs into a pristine image.
     pub(super) fn wipe_exit_tick(&mut self) {
-        let Some(rx) = self.core.wipe_exit_rx.as_ref() else { return };
+        let Some(rx) = self.wipe_exit_rx.as_ref() else { return };
         if let Err(std::sync::mpsc::TryRecvError::Empty) = rx.try_recv() {
             return;
         }
-        self.core.wipe_exit_rx = None;
+        self.wipe_exit_rx = None;
         #[cfg(target_os = "android")]
         {
             crate::log("CLEAN: the vault is discarded and the contacts backup sweep is done; closing Photon");
             crate::flush_log_buffer();
-            self.core.pending_broadcast_signal = -3;
+            self.pending_broadcast_signal = -3;
         }
         #[cfg(not(target_os = "android"))]
         {
             crate::log("CLEAN: the vault is discarded and the contacts backup sweep is done; starting again as a blank slate");
             crate::flush_log_buffer();
             match std::env::current_exe() {
-                Ok(exe) => self.core.update_reexec = Some(exe),
+                Ok(exe) => self.update_reexec = Some(exe),
                 Err(e) => crate::logf!("CLEAN: this image cannot find itself to start again ({}); the next launch starts blank", e),
             }
         }
     }
+}
+
+impl PhotonApp {
 
     /// The wipe's disk half, on the device-wipe worker: the binding cleared on the live vault (an open after the retire would found a fresh vault just to clear it), then the engine retired and its files discarded thru kete, then the strays.
     fn wipe_device_disk() {
@@ -1280,7 +1286,7 @@ impl PhotonApp {
         crate::network::status::set_profile_name(""); // pong slots: empty/zero = omitted
         crate::network::status::set_avatar_pin(&[0u8; 64]);
         self.core.pending_broadcast_signal = -1; // Android: drop the sticky session broadcast now; -3 follows when the sweep is done
-        self.state = self.not_signed_in_screen();
+        self.state = self.core.not_signed_in_screen();
         // A wipe is the ultimate re-proof teardown: a retained handle turned "attest fresh" into "press the button" (field 2026-08-25 — Shred left the handle sitting in the attest field).
         self.clear_handle_for_reproof();
         crate::log("CLEAN: session cleared; the process ends once the vault is discarded and the contacts backup sweep is done");
@@ -1418,7 +1424,7 @@ impl PhotonApp {
                 self.core.session = None;
                 self.core.private_s = crate::crypto::blind::PrivateS::None; // zeroized on overwrite — no identity, no S
                 self.core.pending_broadcast_signal = -1; // Android: drop the sticky session broadcast.
-                self.state = self.not_signed_in_screen();
+                self.state = self.core.not_signed_in_screen();
                 self.clear_handle_for_reproof();
                 crate::logf!("[]u de-attested; session cleared — re-type handle to re-attest");
             }

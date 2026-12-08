@@ -20,32 +20,35 @@ pub(super) fn tone_fill(tone: Tone) -> (u32, u32) {
     }
 }
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// The fleet's other members as the page shows them: every sibling row holding a device key, in the rows' order, minus the retired; revoked when the fleet has it locked out.
     fn security_others(&self) -> Vec<Other> {
-        let me = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
+        let me = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
         let locked = self.locked_devices();
         let mut others: Vec<Other> = Vec::new();
-        for c in self.core.contacts.iter().filter(|c| c.is_sibling) {
+        for c in self.contacts.iter().filter(|c| c.is_sibling) {
             let Some(key) = c.device_key() else {
                 continue;
             };
-            if Some(key) == me || self.core.fleet_retired.contains(&key) || others.iter().any(|o| o.key == key) {
+            if Some(key) == me || self.fleet_retired.contains(&key) || others.iter().any(|o| o.key == key) {
                 continue;
             }
             others.push(Other { key, revoked: c.locked_out || locked.contains(&key) });
         }
         others
     }
+}
+
+impl PhotonApp {
 
     /// The page's words at the top and its rows, from what this device knows now.
     pub(super) fn security_model(&self) -> (fgtw::text::Msg<'static>, Vec<Row>) {
-        let others = self.security_others();
+        let others = self.core.security_others();
         let present = self.core.session.is_some();
         let me = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
         let facts = Facts {
             present,
-            member: present && me.is_some_and(|k| !self.is_locked_device(&k)),
+            member: present && me.is_some_and(|k| !self.core.is_locked_device(&k)),
             // The RAM copy: the render makes no vault call.
             fleet_key: self.core.fleet_key_ram.lock().ok().is_some_and(|g| g.is_some()),
             leaving: self.depart.as_ref().is_some_and(|m| m.asking() || matches!(m.removal(), fgtw::flow::depart::Removal::Held { .. })),
@@ -54,13 +57,19 @@ impl PhotonApp {
         (fgtw::security::intro(&facts), fgtw::security::rows(&facts))
     }
 
+}
+
+impl super::app_core::Core {
     /// The device a row names, by its name in this fleet.
     pub(super) fn security_device_name(&self, act: Act) -> String {
-        match (act.device(), self.core.session.as_ref()) {
-            (Some(k), Some(s)) => super::machine_name(&k, &s.identity_seed, self.core.fleet_settings.as_ref()),
+        match (act.device(), self.session.as_ref()) {
+            (Some(k), Some(s)) => super::machine_name(&k, &s.identity_seed, self.fleet_settings.as_ref()),
             _ => String::new(),
         }
     }
+}
+
+impl PhotonApp {
 
     /// The handle box is open: an unbind or a shred is asked.
     pub(super) fn security_box_open(&self) -> bool {
@@ -99,12 +108,12 @@ impl PhotonApp {
         match act {
             Act::Revoke(k) | Act::Reinstate(k) => {
                 let reinstate = matches!(act, Act::Reinstate(_));
-                let name = self.security_device_name(act);
+                let name = self.core.security_device_name(act);
                 let words = if reinstate {
                     tr(Msg::ConfirmReinstate(&name)).into_owned()
                 } else {
                     // The last other device able to reinstate: the row's warning, said again where the handle is typed.
-                    let live = self.security_others().iter().filter(|o| !o.revoked).count();
+                    let live = self.core.security_others().iter().filter(|o| !o.revoked).count();
                     tr(Msg::ConfirmRevoke { name: &name, last_unlocker: live == 1 }).into_owned()
                 };
                 self.confirm_by_attest(k, name, reinstate, words);
@@ -229,7 +238,7 @@ impl PhotonApp {
                 self.security_page.finished(act, true);
             }
             Act::Reinstate(k) => {
-                let name = self.security_device_name(act);
+                let name = self.core.security_device_name(act);
                 self.reinstate_fleet_device(k, &name);
                 self.security_page.finished(act, true);
             }
@@ -244,7 +253,7 @@ impl PhotonApp {
         self.core.session = None;
         self.core.private_s = crate::crypto::blind::PrivateS::None;
         self.core.pending_broadcast_signal = -1;
-        self.state = self.not_signed_in_screen();
+        self.state = self.core.not_signed_in_screen();
         self.clear_handle_for_reproof();
         crate::log("SECURITY: locked — session cleared, vault kept; re-type handle to unlock");
     }

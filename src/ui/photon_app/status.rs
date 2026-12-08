@@ -56,7 +56,7 @@ impl PhotonApp {
         self.group_faces_tick();
         // One look per process for a root move the selection left owed (Android onto Widevine, Linux and Windows onto the papers).
         #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
-        self.root_conversion_tick();
+        self.core.root_conversion_tick();
         timed_drain!("img_decoded", self.drain_img_decoded());
         timed_drain!("img_view", self.drain_img_view());
         timed_drain!("img_wants", self.drain_img_wants());
@@ -72,7 +72,7 @@ impl PhotonApp {
         // Braid decrypts the workers finished — commit before the arm loop so a gap-refill replay re-enters THIS tick's gates.
         timed_drain!("braid_rx", self.drain_braid_rx());
         // Send encrypts the workers finished — commit + hand to the durable-transmit writer.
-        timed_drain!("braid_tx", self.drain_braid_tx());
+        timed_drain!("braid_tx", self.core.drain_braid_tx());
         // Durable verdicts from the message writer — self rows flip bright + release their sibling push only HERE, after the disk confirmed (the zero-remote write-confirm-then-send law, 2026-08-21 erasure ticket).
         timed_drain!("persist_done", self.drain_persist_done());
 
@@ -90,11 +90,11 @@ impl PhotonApp {
         }
 
         // Fleet-locked pubkeys, snapshotted before the contacts loop borrows (the rotation filter below reads it mid-&mut-walk).
-        let locked_device_set = self.locked_devices();
+        let locked_device_set = self.core.locked_devices();
         // Clock sanity: drain any completed nunc verdict, then (if the wall clock has grossly jumped since the last baseline) spawn a fresh re-check. Both are cheap — the jump check is two clock reads and a subtraction; a re-check only spawns on an actual jump.
-        self.drain_clock_check();
+        self.core.drain_clock_check();
         // A key exchange wedged on repeated ceremony-id mismatches is discarded and re-keyed from its deterministic posture.
-        self.break_wedged_ceremonies();
+        self.core.break_wedged_ceremonies();
         // Surface any fleet-inbox alerts pulled since the last tick (bind attempts on our devices).
         self.drain_fleet_inbox();
         // Clock discipline refresh: on the jump edge (an NTP step, a long sleep, a hand on the clock) OR on the hourly cadence, because quartz drifts ±20-50 ppm — up to ~180 ms an hour, which is the scale that reorders a live conversation. A measurement cadence, like the engine's learner tick or PT's RTO; never UI timing.
@@ -138,7 +138,7 @@ impl PhotonApp {
             // Probe cache taken out for the closure (contacts holds the self borrow), restored after. The vault read behind a miss takes the VAULT MUTEX that persist workers hold thru whole table writes — per-tick probing turned every background write into a UI stall (2026-08-15 "status pre-loop" 400-1794ms). One probe per contact per session; avatar installs / pin adoptions clear the map.
             let mut probe_cache = std::mem::take(&mut self.avatar_probe_cache);
             // A friend made Complete by replicated chains on the alias alone is never asked directly: its devices take no frame from us yet, so its avatar comes as it did before the chains (FGTW, or a sibling).
-            let alias_alone = self.alias_alone();
+            let alias_alone = self.core.alias_alone();
             let plans: Vec<AvatarPlan> = self
                 .core
                 .contacts
@@ -179,7 +179,7 @@ impl PhotonApp {
                     } => match self.core.avatar_req_pending.get(&recipient_pubkey).copied() {
                         // Never asked this peer — send the P2P request now, record when.
                         None => {
-                            self.spawn_avatar_request_p2p(peer_addr, recipient_pubkey, now);
+                            self.core.spawn_avatar_request_p2p(peer_addr, recipient_pubkey, now);
                         }
                         // Asked, but the peer hasn't answered within the window — fall back to FGTW (dedup'd by avatar_dl_started, so this fires at most once per peer).
                         Some(sent_at) if now - sent_at > AVATAR_P2P_FALLBACK_OSC => {
@@ -195,7 +195,7 @@ impl PhotonApp {
 
         // A device with no party id holds no identity yet: a join is all that can be under way, and every arm below needs the identity it does not hold.
         // Until 2026-11-22 the drain returned here and dropped everything, the answers a joiner's beacon draws included, so a join over the LAN never heard a fleet device (the 8a joining Brittany).
-        if self.own_party_id().is_none() {
+        if self.core.own_party_id().is_none() {
             return self.drain_joining_updates();
         }
 
@@ -205,7 +205,7 @@ impl PhotonApp {
         };
 
         // Our party id for CLUTCH: the identity PUBKEY (the value contacts pin at first-met). It rides CLUTCH offers for contact matching — public by design; the secret identity binding is the friendship-secret egg, never this id. (Was the raw identity seed, which also parked our seed in every peer's contact row — docs/identity-profile.md.)
-        let our_handle_hash = match self.own_party_id()
+        let our_handle_hash = match self.core.own_party_id()
         {
             Some(h) => h,
             None => return false, // Can't do CLUTCH without our party id
@@ -872,7 +872,7 @@ impl PhotonApp {
                     // Rotated lanes flush AFTER the drain loop (the loop pins `checker` = &self.core.status_checker, so no &mut self method fits anywhere in this arm — same constraint the digest branch documents above).
                     rotated_flush.extend(rotated_fids);
                     // LOCKOUT gate: a locked device is still a fold member, so knows_device would happily honour its pong — presence, addresses, relay flags, all of it. Refuse the frame at the door instead; the lockout is precisely "stop listening".
-                    if self.is_locked_device(&peer_pubkey.key) {
+                    if self.core.is_locked_device(&peer_pubkey.key) {
                         crate::logf!(
                             "Status: frame from LOCKED-OUT device {} — refused",
                             crate::fp(&peer_pubkey.key)
@@ -1379,12 +1379,12 @@ impl PhotonApp {
                     raw,
                     relayed_by,
                 } => {
-                    if let Some(id) = self.rows_pending_for_token(&conversation_token) {
+                    if let Some(id) = self.core.rows_pending_for_token(&conversation_token) {
                         rows_held.push((id, StatusUpdate::ChatMessage { conversation_token, lane, prev_msg_hp, ciphertext, timestamp, sender_addr, sender_pubkey, era, raw, relayed_by }));
                         continue;
                     }
                     // Get our handle_hash for chain lookups
-                    let our_handle_hash = match self.own_party_id()
+                    let our_handle_hash = match self.core.own_party_id()
                     {
                         // PARTY ID: the friendship chain + slots are keyed on party ids (from_clutch + send both use our_party_id); matching on the raw seed here dropped every incoming message/probe as "not a participant" and hung the weave.
                         Some(h) => h,
@@ -1394,7 +1394,7 @@ impl PhotonApp {
                         }
                     };
                     // Sibling pid candidate, resolved BEFORE the chains borrow (a &self method call inside would conflict). Sibling chains carry the device-derived pid as our participant, not the identity seed.
-                    let our_sibling_pid = self.our_sibling_pid();
+                    let our_sibling_pid = self.core.our_sibling_pid();
 
                     // Find friendship by conversation_token
                     let chains_result = self
@@ -1789,7 +1789,7 @@ impl PhotonApp {
                     sender_pubkey,
                     sender_addr,
                 } => {
-                    if let Some(id) = self.rows_pending_for_token(&conversation_token) {
+                    if let Some(id) = self.core.rows_pending_for_token(&conversation_token) {
                         rows_held.push((id, StatusUpdate::MessageAck { conversation_token, acked_eagle_time, plaintext_hash, sender_pubkey, sender_addr }));
                         continue;
                     }
@@ -1799,7 +1799,7 @@ impl PhotonApp {
                         continue;
                     }
                     // Get our handle_hash
-                    let our_handle_hash = match self.own_party_id()
+                    let our_handle_hash = match self.core.own_party_id()
                     {
                         // PARTY ID: the friendship chain + slots are keyed on party ids (from_clutch + send both use our_party_id); matching on the raw seed here dropped every incoming message/probe as "not a participant" and hung the weave.
                         Some(h) => h,
@@ -1809,7 +1809,7 @@ impl PhotonApp {
                         }
                     };
                     // Sibling pid candidate, resolved BEFORE the chains borrow (see the ChatMessage arm).
-                    let our_sibling_pid = self.our_sibling_pid();
+                    let our_sibling_pid = self.core.our_sibling_pid();
 
                     // Find friendship by conversation_token
                     let chains_result = self
@@ -2028,7 +2028,7 @@ impl PhotonApp {
                         // Live fleet propagation of the delivered tick (the sibling merge upgrades its copy monotonically).
                         if !delivered_rows.is_empty() {
                             let conv_id = self.core.conversations[conv_pos].id();
-                            self.push_conversation_rows_to_siblings(conv_id, &delivered_rows, None);
+                            self.core.push_conversation_rows_to_siblings(conv_id, &delivered_rows, None);
                         }
                     } else {
                         crate::logf!(
@@ -2074,7 +2074,7 @@ impl PhotonApp {
                     use crate::network::status::ClutchOfferRequest;
                     use crate::types::ClutchState;
                     // LOCKOUT gate: a locked-out device must never re-enter thru a ceremony — accepting its offer would weave fresh chains with hardware the fleet declared stolen.
-                    if self.is_locked_device(&sender_pubkey) {
+                    if self.core.is_locked_device(&sender_pubkey) {
                         crate::logf!(
                             "CLUTCH: offer from LOCKED-OUT device {} — refused",
                             crate::fp(&sender_pubkey)
@@ -2093,7 +2093,7 @@ impl PhotonApp {
                         std::net::SocketAddr::new(raw_sender_addr.ip(), crate::PHOTON_PORT);
 
                     // Get our handle_hash
-                    let our_handle_hash = match self.own_party_id()
+                    let our_handle_hash = match self.core.own_party_id()
                     {
                         // PARTY ID (not raw seed): the conversation token + slots key on party ids on the SEND side; the receive path must match or every friend ceremony stalls at "unknown conversation_token".
                         Some(h) => h,
@@ -2104,7 +2104,7 @@ impl PhotonApp {
                             continue;
                         }
                     };
-                    let our_sibling_pid = self.our_sibling_pid();
+                    let our_sibling_pid = self.core.our_sibling_pid();
 
                     // Find contact by conversation_token (compute token for each contact and match). Party-id seam: sibling candidates token with the device-derived pid pair; the resolved "our" id shadows the seed for the whole arm. The matched INDEX travels with the pair — the trust gate below must judge THE ROW THE TOKEN NAMED, and a re-find by handle_hash first-match could bind a different row sharing the hash (the shadow-row class again: sibling vs debris vs self, and the gate then reads the wrong row's trust).
                     let (matched_ci, their_handle_hash, our_handle_hash) =
@@ -2139,7 +2139,7 @@ impl PhotonApp {
                     );
 
                     // Gate: the sender must be a CURRENTLY-TRUSTED device of this contact (fold-respecting `knows_device`). Post-fold this widens to ANY current fleet member (a friend's 2nd device can now CLUTCH — was pinned to first-met only) AND revokes a removed device (it fails membership); pre-fold + siblings pin to the one known device exactly as before.
-                    if !self.sender_trusted_for(&self.core.contacts[matched_ci], &sender_pubkey) {
+                    if !self.core.sender_trusted_for(&self.core.contacts[matched_ci], &sender_pubkey) {
                         crate::logf!(
                             "CLUTCH: offer from untrusted/removed device {} for {} (row: fp {} sib={} first-met {}) — dropping",
                             hex::encode(&sender_pubkey[..8]),
@@ -2170,7 +2170,7 @@ impl PhotonApp {
                         None => self.core.contacts[matched_ci].era_prior_claim = None,
                         Some((tag, idx)) => {
                             // The era a claim names is the BOND's (docs/conversations.md §7).
-                            let held = self.bond_chains_id(&self.core.contacts[matched_ci]).and_then(|f| self.core.friendship_chains.iter().find(|(id, _)| *id == f).map(|(_, ch)| ch));
+                            let held = self.core.bond_chains_id(&self.core.contacts[matched_ci]).and_then(|f| self.core.friendship_chains.iter().find(|(id, _)| *id == f).map(|(_, ch)| ch));
                             let verdict: Result<(), &str> = match held {
                                 Some(ch) if ch.era_tag() == Some(tag) && ch.era_index == idx => Ok(()),
                                 Some(ch) if ch.retired_era().is_some_and(|r| r.tag == tag) => Err("behind"),
@@ -2195,7 +2195,7 @@ impl PhotonApp {
                                 Err(why) => {
                                     crate::logf!("ERA: {} offers a weave from era#{} ({:08x}) — {}; offer not answered", crate::fp(&self.core.contacts[matched_ci].handle_proof), idx, tag, match why { "behind" => "that is our RETIRED era, the peer is behind (its pong shows it)", "unknown" => "an era we do not hold — asking the fleet", _ => "we hold no era for this friendship" });
                                     if why == "unknown" {
-                                        if let Some(f) = self.bond_chains_id(&self.core.contacts[matched_ci]) {
+                                        if let Some(f) = self.core.bond_chains_id(&self.core.contacts[matched_ci]) {
                                             era_triggers_after.push((f, super::era::RepairTrigger::StaleEraObserved { peer_index: idx, peer_tag: tag }));
                                         }
                                     }
@@ -2800,7 +2800,7 @@ impl PhotonApp {
                         std::net::SocketAddr::new(raw_sender_addr.ip(), crate::PHOTON_PORT);
 
                     // Get our handle_hash
-                    let our_handle_hash = match self.own_party_id()
+                    let our_handle_hash = match self.core.own_party_id()
                     {
                         // PARTY ID (not raw seed): the conversation token + slots key on party ids on the SEND side; the receive path must match or every friend ceremony stalls at "unknown conversation_token".
                         Some(h) => h,
@@ -2811,7 +2811,7 @@ impl PhotonApp {
                             continue;
                         }
                     };
-                    let our_sibling_pid = self.our_sibling_pid();
+                    let our_sibling_pid = self.core.our_sibling_pid();
 
                     // Find contact by conversation_token. Party-id seam: sibling candidates token with the device-derived pid pair; the resolved "our" id shadows the seed for the whole arm.
                     let (their_handle_hash, our_handle_hash) =
@@ -2851,7 +2851,7 @@ impl PhotonApp {
                         .contacts
                         .iter()
                         .find(|c| c.handle_hash == their_handle_hash)
-                        .map(|c| self.sender_trusted_for(c, &sender_pubkey));
+                        .map(|c| self.core.sender_trusted_for(c, &sender_pubkey));
                     match sender_known {
                         None => {
                             #[cfg(feature = "development")]
@@ -3017,8 +3017,8 @@ impl PhotonApp {
                     );
 
                     // Find contact by conversation_token. Party-id seam: BOTH participants token on their PARTY IDS (send derives ours via identity_party_id; matching on the raw seed here was the "unknown conversation_token" stall). Sibling candidates token with the device-derived pid pair. (Our id isn't needed downstream — completion derives it internally — so it's discarded.)
-                    let our_sibling_pid = self.our_sibling_pid();
-                    let our_handle_hash = match self.own_party_id()
+                    let our_sibling_pid = self.core.our_sibling_pid();
+                    let our_handle_hash = match self.core.own_party_id()
                     {
                         Some(h) => h,
                         None => continue,
@@ -3047,7 +3047,7 @@ impl PhotonApp {
                         .contacts
                         .iter()
                         .find(|c| c.handle_hash == their_handle_hash)
-                        .map(|c| self.sender_trusted_for(c, &sender_pubkey));
+                        .map(|c| self.core.sender_trusted_for(c, &sender_pubkey));
                     match sender_known {
                         None => {
                             #[cfg(feature = "development")]
@@ -3297,7 +3297,7 @@ impl PhotonApp {
                         }
                     }
                     // An OWN-handle beacon from another device = a machine on this network claiming to be part of (or asking to join) OUR fleet — the proximity evidence the AddDevice tap list runs on. Record it and light any matching candidate immediately; the registry entry it must match is still signature-verified, so a LAN squatter with no valid bindreq never becomes tappable.
-                    let own_hp = self.our_handle_proof();
+                    let own_hp = self.core.our_handle_proof();
                     if Some(handle_proof) == own_hp {
                         if let Some(dk) = device_pubkey {
                             let now = std::time::Instant::now();
@@ -3387,8 +3387,8 @@ impl PhotonApp {
                     }
                     // A multicast beacon from a Photon sibling of ours with no proven path is answered with ours, every time: a session-start beacon reaches only the devices up at that moment, so two Photons that started apart (the desktop reloading while the Pro's Photon beaconed, 2026-11-17) would otherwise never meet. Only that sender, only while its path is unproven, and never a unicast beacon, which is itself an answer: answering answers made the desktop and the Pro ping-pong beacons every 100 ms (2026-11-17).
                     if via_multicast
-                        && Some(handle_proof) == self.our_handle_proof()
-                        && device_pubkey.is_some_and(|dk| self.core.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(dk) && !c.locked_out && c.validated_path.is_none() && !self.sibling_awaits_list(c)))
+                        && Some(handle_proof) == self.core.our_handle_proof()
+                        && device_pubkey.is_some_and(|dk| self.core.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(dk) && !c.locked_out && c.validated_path.is_none() && !self.core.sibling_awaits_list(c)))
                     {
                         let to = lan_addr;
                         if !joiner_beacon_reply.contains(&to) {
@@ -3396,7 +3396,7 @@ impl PhotonApp {
                         }
                     }
                     // A beacon names its device (ke), so an own-handle beacon from one of our sibling devices says which one it is: its source is that sibling's LAN address, and the sibling is pinged there straight away. This is how a ferros Photon, which reaches neither fgtw.org's phonebook nor the relay, and its siblings find each other on one network (2026-11-16: the desktop and the Pro's Photon only ever tried the relay, and neither ever heard the other).
-                    if let Some(dk) = device_pubkey.filter(|_| Some(handle_proof) == self.our_handle_proof()) {
+                    if let Some(dk) = device_pubkey.filter(|_| Some(handle_proof) == self.core.our_handle_proof()) {
                         if let Some(idx) = self.core.contacts.iter().position(|c| c.is_sibling && c.device_key() == Some(dk)) {
                             let c = &mut self.core.contacts[idx];
                             // A beacon repeats the address it gave last time; only a move is a change the screen (the Fleet page's addresses) has to show.
@@ -3497,7 +3497,7 @@ impl PhotonApp {
                             .and_then(crate::storage::fleet_settings::as_text)
                             .filter(|n| !n.is_empty());
                         let served = self
-                            .ensure_avatar_pin_readonly()
+                            .core.ensure_avatar_pin_readonly()
                             .ok_or_else(|| "no avatar pin yet".to_string())
                             .and_then(|pin| {
                                 self.core.device_keypair
@@ -3623,7 +3623,7 @@ impl PhotonApp {
                         }
 
                         // MEMBER route, any size (docs/conversations.md Phase 2): bind token → chains (history key) → the member whose device asked (molecules::member_by_device) — a pair's peer, who must be a mutual contact owning that device, or a standing member of a roster conversation, friended or not (their fold already holds the device). The page comes from the conversation's own table: a roster conversation's id, a pair's derived from the contact (the SHADOW SEAM rule: rows live where the contact derives them).
-                        let our_pid = self.own_party_id();
+                        let our_pid = self.core.own_party_id();
                         let friend_route: Option<([u8; 32], [u8; 32], Option<u64>)> = our_pid.and_then(|us| {
                             let (_, chains) = self.core.friendship_chains.iter().find(|(_, c)| c.conversation_token == conversation_token && !c.bond)?;
                             let key = chains.history_key().copied()?;
@@ -3648,7 +3648,7 @@ impl PhotonApp {
                                 return None;
                             }
                             // An alias sibling (a ferros Photon of ours) is answered under the pair key our sibling ceremony made with it, never the fleet's (alias_seal_key); a fleet sibling under the epoch's.
-                            let (key, k) = match self.alias_seal_key(&sender_pubkey.key, b"hist_page") {
+                            let (key, k) = match self.core.alias_seal_key(&sender_pubkey.key, b"hist_page") {
                                 Some(a) => (a, 0),
                                 None => {
                                     let (k, epoch) = self.core.fleet_epoch?;
@@ -3658,7 +3658,7 @@ impl PhotonApp {
                             // The table: a roster conversation's own id, else the conversation the token derives for a contact (notes, a pair, a conversation the sibling knows only from the roster).
                             let table = match self.core.friendship_chains.iter().find(|(_, c)| c.conversation_token == conversation_token && c.molecule) {
                                 Some((fid, _)) => *fid.as_bytes(),
-                                None => *self.conversation_for_token(&conversation_token)?.as_bytes(),
+                                None => *self.core.conversation_for_token(&conversation_token)?.as_bytes(),
                             };
                             Some((table, key, Some(k)))
                         });
@@ -3808,9 +3808,9 @@ impl PhotonApp {
                     sender_pubkey,
                     sender_addr,
                 } => {
-                    let known = self.attach_peer_known(&sender_pubkey.key, &conversation_token);
-                    let wire_key = self.attach_wire_key(&sender_pubkey.key, &conversation_token);
-                    let seed = self.messenger_root();
+                    let known = self.core.attach_peer_known(&sender_pubkey.key, &conversation_token);
+                    let wire_key = self.core.attach_wire_key(&sender_pubkey.key, &conversation_token);
+                    let seed = self.core.messenger_root();
                     // The sender is not quiet: every ask aimed at it waits on (attach_fetch_retry_tick).
                     if known {
                         self.core.attach_heard.insert(sender_pubkey.key, std::time::Instant::now());
@@ -3861,7 +3861,7 @@ impl PhotonApp {
                         if wire_key.is_some() {
                             crate::log("ATTACH: a blob arrived before the session — dropped");
                         } else {
-                            self.say_key_miss_once("a blob", &sender_pubkey.key, &conversation_token);
+                            self.core.say_key_miss_once("a blob", &sender_pubkey.key, &conversation_token);
                         }
                     }
                 }
@@ -3873,9 +3873,9 @@ impl PhotonApp {
                     sender_pubkey,
                     sender_addr: raw_sender_addr,
                 } => {
-                    let known = self.attach_peer_known(&sender_pubkey.key, &conversation_token);
-                    let wire_key = self.attach_wire_key(&sender_pubkey.key, &conversation_token);
-                    let seed = self.messenger_root();
+                    let known = self.core.attach_peer_known(&sender_pubkey.key, &conversation_token);
+                    let wire_key = self.core.attach_wire_key(&sender_pubkey.key, &conversation_token);
+                    let seed = self.core.messenger_root();
                     if known {
                         self.core.attach_heard.insert(sender_pubkey.key, std::time::Instant::now());
                     }
@@ -3949,7 +3949,7 @@ impl PhotonApp {
                         if wire_key.is_some() {
                             crate::log("ATTACH: a manifest arrived before the session — dropped");
                         } else {
-                            self.say_key_miss_once("a manifest", &sender_pubkey.key, &conversation_token);
+                            self.core.say_key_miss_once("a manifest", &sender_pubkey.key, &conversation_token);
                         }
                     }
                 }
@@ -3961,9 +3961,9 @@ impl PhotonApp {
                     sender_pubkey,
                     sender_addr,
                 } => {
-                    let known = self.attach_peer_known(&sender_pubkey.key, &conversation_token);
-                    let wire_key = self.attach_wire_key(&sender_pubkey.key, &conversation_token);
-                    let seed = self.messenger_root();
+                    let known = self.core.attach_peer_known(&sender_pubkey.key, &conversation_token);
+                    let wire_key = self.core.attach_wire_key(&sender_pubkey.key, &conversation_token);
+                    let seed = self.core.messenger_root();
                     if known {
                         self.core.attach_heard.insert(sender_pubkey.key, std::time::Instant::now());
                     }
@@ -3992,7 +3992,7 @@ impl PhotonApp {
                         if wire_key.is_some() {
                             crate::log("ATTACH: a chunk arrived before the session — dropped");
                         } else {
-                            self.say_key_miss_once("a chunk", &sender_pubkey.key, &conversation_token);
+                            self.core.say_key_miss_once("a chunk", &sender_pubkey.key, &conversation_token);
                         }
                     }
                 }
@@ -4101,8 +4101,8 @@ impl PhotonApp {
                     sender_pubkey,
                     sender_addr,
                 } => {
-                    let known = self.attach_peer_known(&sender_pubkey.key, &conversation_token);
-                    let seed = self.messenger_root();
+                    let known = self.core.attach_peer_known(&sender_pubkey.key, &conversation_token);
+                    let seed = self.core.messenger_root();
                     // THE RELAY COPY ONLY WHERE THE DIRECT LEG IS UNPROVEN (field 2026-09-17, Nick: "re-uploads/replications of pigeons"): every served chunk went out twice — PT direct AND a Cloudflare relay copy, unconditionally — so a 142 MB pigeon cost 284 MB and every relay byte. A requester we hold a punch-validated path to gets the direct leg alone (PT is reliable on it); a relay-injected request, or a requester with no validated path, still gets the relay copy — that is the one-directional-reverse-path case the copy existed for.
                     let relay_needed = crate::network::traverse::gather::is_bogus_addr(&sender_addr)
                         || !self.core.contacts.iter().any(|c| c.knows_device(&sender_pubkey.key) && c.validated_path.is_some());
@@ -4125,7 +4125,7 @@ impl PhotonApp {
                         crate::log("ATTACH: a serve of this blob to that device is still running — it answers this ask");
                     } else if let (Some(seed), Some(wire_key), Some(kp)) = (
                         seed,
-                        self.attach_wire_key(&sender_pubkey.key, &conversation_token),
+                        self.core.attach_wire_key(&sender_pubkey.key, &conversation_token),
                         self.core.device_keypair.as_ref(),
                     ) {
                         // OFF-THREAD: serving a blob is a vault read + a kete seal over an ARBITRARY-size file — both ran inline on the render thread. Authorization stays here; the worker loads, seals, builds, and dispatches.
@@ -4271,7 +4271,7 @@ impl PhotonApp {
                         continue;
                     }
                     // An ALIAS sibling's frame (a ferros Photon's, or the fleet's to one) opens under the pair key our sibling ceremony made with it (alias_seal_key, 2026-11-18), whatever epoch it names; it never asks for spine state, which an alias sibling neither holds nor serves.
-                    let alias_key = self.alias_seal_key(&sender_pubkey.key, b"chain_sync");
+                    let alias_key = self.core.alias_seal_key(&sender_pubkey.key, b"chain_sync");
                     // The B3 re-seal: a fleet sibling's blob opens under the chain_sync key of the epoch it names — current, or prev across a checkpoint crossing. A frame ahead of our spine means we lag; ask the sender to serve its state and drop (the chain re-pushes on its next advance).
                     let epoch = match (self.core.fleet_epoch, self.core.fleet_epoch_prev) {
                         (Some((k, e)), _) if k == epoch_k => Some(e),
@@ -4280,7 +4280,7 @@ impl PhotonApp {
                     };
                     let keys: Vec<[u8; 32]> = alias_key.into_iter().chain(epoch.map(|e| crate::crypto::clutch::fleet_epoch_seal_key(&e, b"chain_sync"))).collect();
                     // No key to open it: from an alias sibling whose pair secret is not read here yet (or on the alias alone, where every sibling is one) it is dropped, never a spine request; its next push, or our owed serve, lands once the pair is read.
-                    if keys.is_empty() && (self.alias_alone() || self.alias_sibling_root(&sender_pubkey.key, &self.fleet_members_held()).is_some()) {
+                    if keys.is_empty() && (self.core.alias_alone() || self.core.alias_sibling_root(&sender_pubkey.key, &self.core.fleet_members_held()).is_some()) {
                         crate::logf!("CHAIN-SYNC: frame from alias sibling {} before its pair secret is read here — dropped", crate::fp(&sender_pubkey.key));
                         continue;
                     }
@@ -4293,7 +4293,7 @@ impl PhotonApp {
                                 kp.public.as_bytes(),
                                 kp.secret.as_bytes(),
                             ) {
-                                self.dispatch_frame_to_siblings(frame);
+                                self.core.dispatch_frame_to_siblings(frame);
                             }
                         }
                         continue;
@@ -4345,7 +4345,7 @@ impl PhotonApp {
                         continue;
                     }
                     let (Some((our_k, our_epoch)), Some(fleet_key)) =
-                        (self.core.fleet_epoch, self.fleet_key_cached())
+                        (self.core.fleet_epoch, self.core.fleet_key_cached())
                     else {
                         continue;
                     };
@@ -4360,7 +4360,7 @@ impl PhotonApp {
                                         kp.secret.as_bytes(),
                                     )
                                 {
-                                    self.dispatch_frame_to_siblings(frame);
+                                    self.core.dispatch_frame_to_siblings(frame);
                                 }
                             }
                         }
@@ -4376,7 +4376,7 @@ impl PhotonApp {
                                 kp.public.as_bytes(),
                                 kp.secret.as_bytes(),
                             ) {
-                                self.dispatch_frame_to_siblings(frame);
+                                self.core.dispatch_frame_to_siblings(frame);
                             }
                         }
                         continue;
@@ -4386,7 +4386,7 @@ impl PhotonApp {
                         continue;
                     };
                     // Divergence diagnostic, not a gate: a differing local root means we hold a different settled set — repair is convergence (the history sweep), never a wedge.
-                    let local_root = self.settled_root_now();
+                    let local_root = self.core.settled_root_now();
                     if local_root != root {
                         crate::logf!("CKPT DIVERGENCE: minter's settled root for k={} differs from ours — adopting theirs, the history sweep reconciles rows", k);
                     }
@@ -4399,9 +4399,9 @@ impl PhotonApp {
                     );
                     self.core.fleet_epoch_prev = Some((our_k, our_epoch));
                     self.core.fleet_epoch = Some((k, epoch));
-                    self.fleet_epoch_store();
+                    self.core.fleet_epoch_store();
                     // Pong tails ride the epoch key — flip on the same edge as the spine.
-                    self.reseed_pong_seal_keys();
+                    self.core.reseed_pong_seal_keys();
                     crate::logf!(
                         "CKPT: advanced to k={} from {}'s root hand-off",
                         k,
@@ -4415,7 +4415,7 @@ impl PhotonApp {
                     sender_addr: _,
                 } => {
                     // THE MUTUALITY EDGE (consent gate, 2026-08-25): a knock resolvable against OUR roster means the knocker is someone WE added — both humans have now entered each other's handles, and the ceremony may finally arm. An unmatched token is a stranger: drop silently, remember nothing (they get no storage, no reply, no evidence they were heard). The knock's whole job ends here; the ceremony pipeline from keygen onward is unchanged.
-                    let our_pid = self.own_party_id();
+                    let our_pid = self.core.own_party_id();
                     let matched = our_pid.and_then(|us| {
                         self.core.contacts.iter().position(|c| {
                             !c.is_sibling
@@ -4435,7 +4435,7 @@ impl PhotonApp {
                         }
                         continue;
                     };
-                    if !self.sender_trusted_for(&self.core.contacts[ci], &sender_pubkey.key) {
+                    if !self.core.sender_trusted_for(&self.core.contacts[ci], &sender_pubkey.key) {
                         continue; // matched row but an unknown/refused device — same silence
                     }
                     // THE KNOCK-BACK HEAL (Nick 2026-10-01, "make get dev auto-heal"): a knock from someone we ALREADY hold mutual consent with means their side never got our offer (it left before they had added us, or was dropped as a stranger's) — they re-knock on every new session while their consent is still false, so answer by re-firing our offer on the next pong edge. Edge-driven, idempotent, nothing re-blasted at anyone who did not knock.
@@ -4572,13 +4572,13 @@ impl PhotonApp {
                 }
                 // Only a live device of OUR fleet gets our fan-out: it wraps the fleet key, and only a member's wrap opens.
                 StatusUpdate::FanoutAsked { handle_proof, held_revision, sender_pubkey, sender_addr } => {
-                    if self.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)) {
+                    if self.core.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)) {
                         fanout_asks_after.push((handle_proof, held_revision, sender_pubkey.key, sender_addr));
                     }
                 }
                 // DEVICES FIRST on this link (ferros, 2026-11-10): a fleet_req for OUR identity heard on the beacon port. A device our fold knows gets the chain over PT at its frame port; any other device here gets our beacon, a few bytes it could hear by listening; another identity's ask gets nothing.
                 StatusUpdate::LanFleetAsked { handle_proof, sender_pubkey, src } => {
-                    if self.our_handle_proof() == Some(handle_proof) {
+                    if self.core.our_handle_proof() == Some(handle_proof) {
                         if self.core.contacts.iter().any(|c| c.knows_device(&sender_pubkey.key)) {
                             fleet_asks_after.push((handle_proof, sender_pubkey.key, crate::network::udp::with_port(src, crate::PHOTON_PORT)));
                         } else if let (Some(checker), Some(hq)) = (self.core.status_checker.as_ref(), self.core.handle_query.as_ref()) {
@@ -4589,8 +4589,8 @@ impl PhotonApp {
                 }
                 // A chain handed to us: adopted after the drain by the same rule a seed copy is (fold, slot, genesis pin, monotonic tip) — the carrier earns no trust, so no sender gate here beyond caring about the handle (ours, a contact's, or the fleet this device is joining).
                 StatusUpdate::FleetChainReceived { handle_proof, chain, sender_pubkey, .. } => {
-                    let ours = self.our_handle_proof() == Some(handle_proof) || self.add_join_hp == Some(handle_proof);
-                    if ours || self.core.contacts.iter().any(|c| c.handle_proof == handle_proof) || self.molecule_party_for_proof(&handle_proof).is_some() {
+                    let ours = self.core.our_handle_proof() == Some(handle_proof) || self.add_join_hp == Some(handle_proof);
+                    if ours || self.core.contacts.iter().any(|c| c.handle_proof == handle_proof) || self.core.molecule_party_for_proof(&handle_proof).is_some() {
                         fleet_chains_after.push((handle_proof, chain, sender_pubkey.key));
                     }
                 }
@@ -4626,31 +4626,31 @@ impl PhotonApp {
                 // A fan-out for our fleet (a sibling's grow or rotation), or for the fleet this device is joining (the sponsor's grow — its key).
                 StatusUpdate::FleetStatePushed { handle_proof, sealed, sender_pubkey } => {
                     // Only a live device of OUR fleet hands us our state; anything else is dropped unopened.
-                    let ours = self.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key));
+                    let ours = self.core.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key));
                     if ours {
                         fstate_pushes_after.push((sealed, sender_pubkey.key));
                     }
                 }
                 // The alias's device list from any device of this person: the document proves itself against the chain (take_alias_list), so the sender need not be known yet.
                 StatusUpdate::AliasListPushed { handle_proof, doc, sender_pubkey } => {
-                    if self.our_handle_proof() == Some(handle_proof) || self.core.photon_keys.as_ref().is_some_and(|k| k.handle_proof == handle_proof) {
+                    if self.core.our_handle_proof() == Some(handle_proof) || self.core.photon_keys.as_ref().is_some_and(|k| k.handle_proof == handle_proof) {
                         alias_lists_after.push((doc, sender_pubkey.key));
                     }
                 }
                 // The identity space from a live member of OUR fleet (it is sealed under the fleet key only a member holds).
                 StatusUpdate::SpacePushed { handle_proof, sealed, sender_pubkey } => {
-                    if self.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)) {
+                    if self.core.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)) {
                         spaces_after.push((sealed, sender_pubkey.key));
                     }
                 }
                 // A friend's avatar among our own devices: only a live sibling of ours asks or answers.
                 StatusUpdate::AvatarWanted { handle_proof, who, sender_pubkey } => {
-                    if self.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)) {
+                    if self.core.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)) {
                         avatar_wants_after.push((who, sender_pubkey.key));
                     }
                 }
                 StatusUpdate::AvatarGiven { handle_proof, who, sealed, sender_pubkey } => {
-                    if self.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)) {
+                    if self.core.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)) {
                         avatar_gives_after.push((who, sealed, sender_pubkey.key));
                     }
                 }
@@ -4668,7 +4668,7 @@ impl PhotonApp {
                 }
                 StatusUpdate::FanoutReceived { handle_proof, blob, sender_pubkey, .. } => {
                     let joining = self.core.session.is_none() && self.add_join_hp == Some(handle_proof);
-                    let ours = self.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && c.knows_device(&sender_pubkey.key));
+                    let ours = self.core.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && c.knows_device(&sender_pubkey.key));
                     if joining || ours {
                         fanouts_after.push((handle_proof, blob, sender_pubkey.key));
                     }
@@ -4691,7 +4691,7 @@ impl PhotonApp {
                     }
                     let (Some((our_k, our_epoch)), Some(fleet_key), Some(kp), Some(checker)) = (
                         self.core.fleet_epoch,
-                        self.fleet_key_cached(),
+                        self.core.fleet_key_cached(),
                         self.core.device_keypair.as_ref(),
                         self.core.status_checker.as_ref(),
                     ) else {
@@ -4751,7 +4751,7 @@ impl PhotonApp {
                     }) {
                         continue;
                     }
-                    let Some(fleet_key) = self.fleet_key_cached() else {
+                    let Some(fleet_key) = self.core.fleet_key_cached() else {
                         continue;
                     };
                     let our_k = self.core.fleet_epoch.map(|(x, _)| x).unwrap_or(0);
@@ -4781,9 +4781,9 @@ impl PhotonApp {
                     }
                     self.core.fleet_epoch_prev = prev;
                     self.core.fleet_epoch = Some((sk, epoch));
-                    self.fleet_epoch_store();
+                    self.core.fleet_epoch_store();
                     // Pong tails ride the epoch key — flip on the same edge as the spine.
-                    self.reseed_pong_seal_keys();
+                    self.core.reseed_pong_seal_keys();
                     crate::logf!(
                         "CKPT: adopted spine state k={} from {}",
                         sk,
@@ -4805,7 +4805,7 @@ impl PhotonApp {
                         );
                         continue;
                     };
-                    let Some(fleet_key) = self.fleet_key_cached() else {
+                    let Some(fleet_key) = self.core.fleet_key_cached() else {
                         crate::log("CHAIN-RESET: no fleet key in hand — dropped (will heal on a later frame)");
                         continue;
                     };
@@ -4856,9 +4856,9 @@ impl PhotonApp {
                         c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)
                     });
                     // An alias sibling's page (a ferros Photon's, or the fleet's to one) seals under the pair key our sibling ceremony made, never the fleet's (alias_seal_key).
-                    let alias_key = if from_sibling { self.alias_seal_key(&sender_pubkey.key, b"hist_page") } else { None };
+                    let alias_key = if from_sibling { self.core.alias_seal_key(&sender_pubkey.key, b"hist_page") } else { None };
                     let (key, contact_idx) = if let Some(k) = alias_key {
-                        (Some(k), self.contact_idx_for_conversation_token(&conversation_token))
+                        (Some(k), self.core.contact_idx_for_conversation_token(&conversation_token))
                     } else if from_sibling {
                         // Fleet-route pages seal under the EPOCH hist_page key (the B-arc re-seal): `ek` names the sealing epoch; we open at our k or k−1 across a checkpoint crossing. Behind the sender → request spine state (the chain_sync catch-up move) and drop; the request re-fires and self-heals. `ek` absent from a sibling = a pre-epoch build — flag-day drop, loudly.
                         let key = match (epoch_k, self.core.fleet_epoch, self.core.fleet_epoch_prev) {
@@ -4879,7 +4879,7 @@ impl PhotonApp {
                                             kp.secret.as_bytes(),
                                         )
                                     {
-                                        self.dispatch_frame_to_siblings(frame);
+                                        self.core.dispatch_frame_to_siblings(frame);
                                     }
                                 }
                                 None
@@ -4891,11 +4891,11 @@ impl PhotonApp {
                         };
                         (
                             key,
-                            self.contact_idx_for_conversation_token(&conversation_token),
+                            self.core.contact_idx_for_conversation_token(&conversation_token),
                         )
                     } else {
                         // Participants are PARTY IDS (chains key on them since the pin-set migration) — resolve "other" against OUR party id, never the raw seed.
-                        let our_pid = self.own_party_id();
+                        let our_pid = self.core.own_party_id();
                         let key_and_other = self
                             .core
                             .friendship_chains
@@ -4924,7 +4924,7 @@ impl PhotonApp {
                     let group = self.core.molecule_rosters.iter().find(|(g, _)| g.token() == conversation_token).map(|(g, _)| *g);
                     // THE SELF ATOM ON DEMAND (2026-11-02, Nick's reset Pixel: "my Self atom disappeared" — 80 sibling pages for it dropped as "token resolves to no contact"): a device founds the self atom only when it holds a row, and a device that holds none never got one, because the pages that carry them were dropped for want of the atom. A sibling's page for its token proves the fleet holds rows: the atom is founded after this pass (the same atom every device derives from the identity seed), and the sibling's next re-serve lands.
                     if from_sibling && group.is_none() {
-                        if let Some(us) = self.own_party_id() {
+                        if let Some(us) = self.core.own_party_id() {
                             let self_gid = crate::types::molecule::MoleculeId(*crate::types::Conversation::new([us]).id().as_bytes());
                             if self_gid.token() == conversation_token {
                                 self_atom_wanted_after = true;
@@ -5016,14 +5016,14 @@ impl PhotonApp {
                     if sent_osc != 0 && (now.saturating_sub(sent_osc) > BLIND_STALE_OSC || crate::network::time_base::from_the_future(sent_osc)) { // symmetric window, as for hist_req
                         continue;
                     }
-                    let Some(our_friend_pid) = self.own_party_id() else {
+                    let Some(our_friend_pid) = self.core.own_party_id() else {
                         continue;
                     };
 
                     match kind {
                         // A friend's device deposits its blind with us (or asks for it back) — or a FLEET SIBLING asks for S over its own token. Authorization for all: the token must resolve to a contact AND the signer must be a device we trust for it AND the relationship must be mutual (for a sibling that means the exact device + Complete ceremony).
                         BlindFrameKind::Put | BlindFrameKind::Get => {
-                            let our_sibling_pid = self.our_sibling_pid();
+                            let our_sibling_pid = self.core.our_sibling_pid();
                             // Friend tokens derive from the identity PARTY IDS (never the raw seed — the peer derives with pids, so a seed here rejects every legitimate frame as unknown-token).
                             
                             let cidx = self.core.contacts.iter().position(|c| {
@@ -5733,14 +5733,14 @@ impl PhotonApp {
             self.on_bond_ack(bond, acked);
         }
         for fid in rotated_flush {
-            self.persist_chains_async(&fid);
+            self.core.persist_chains_async(&fid);
             if let Some(ci) = self
                 .core
                 .contacts
                 .iter()
                 .position(|c| c.friendship_id == Some(fid))
             {
-                self.resend_held_messages(ci);
+                self.core.resend_held_messages(ci);
             }
         }
 
@@ -5760,7 +5760,7 @@ impl PhotonApp {
                     crate::logf!("CHAT: re-serve stops at {} in flight — leaving the last window slot for a live send", in_flight);
                     break;
                 }
-                let bw = self.bridge_wire_for_row(ci, ts);
+                let bw = self.core.bridge_wire_for_row(ci, ts);
                 if self.chain_transmit(ci, &content, ts, reference, bw.as_ref()) {
                     served += 1;
                     self.core.lane_reserved_rows.insert((fid, ts));
@@ -5782,7 +5782,7 @@ impl PhotonApp {
 
         // COMPLETE-WITHOUT-CHAINS SELF-HEAL (field 2026-08-26, Emma's device after the pre-fix crypto wipe): the wipe cleared her friendship chains, the RAM resurrection restored a contact CLAIMING Complete — so every inbound frame dropped "No friendship found" forever and nothing ever triggered a repair, because the state said there was nothing to fix. The evidence is the frame we couldn't route: a probed token whose contact claims Complete while its chains are ABSENT gets the same reset the offer-while-Complete re-key path runs, and the fresh offer walks the peer thru the normal accepting-re-key flow. Evidence-driven (never fires on healthy or mid-ceremony state), once per contact per session via the keygen-in-progress latch.
         for token in rekey_probe {
-            let our_pid = self.own_party_id();
+            let our_pid = self.core.own_party_id();
             let Some(us) = our_pid else { break };
             let Some(ci) = self.core.contacts.iter().position(|c| {
                 !c.is_sibling
@@ -5817,7 +5817,7 @@ impl PhotonApp {
                     );
                     if let Some(kp) = self.core.device_keypair.as_ref() {
                         if let Ok(frame) = crate::network::fgtw::protocol::build_chain_pull_vsf(&token, kp.public.as_bytes(), kp.secret.as_bytes(), None, None) {
-                            self.dispatch_frame_to_siblings(frame);
+                            self.core.dispatch_frame_to_siblings(frame);
                         }
                     }
                 }
@@ -5844,7 +5844,7 @@ impl PhotonApp {
                 crate::logf!("CHAIN-PULL: era_pull from {} names the era we hold too (#{} {:08x}) — miss", crate::fp(&sender_key), held_era.unwrap_or(0), held_tag.unwrap_or(0));
                 if let Some(kp) = self.core.device_keypair.as_ref() {
                     if let Ok(frame) = crate::network::fgtw::protocol::build_chain_pull_miss_vsf(&token, kp.public.as_bytes(), kp.secret.as_bytes()) {
-                        self.dispatch_frame_to_siblings(frame);
+                        self.core.dispatch_frame_to_siblings(frame);
                     }
                 }
                 continue;
@@ -5881,7 +5881,7 @@ impl PhotonApp {
                     kp.public.as_bytes(),
                     kp.secret.as_bytes(),
                 ) {
-                    self.dispatch_frame_to_siblings(frame);
+                    self.core.dispatch_frame_to_siblings(frame);
                 }
             }
         }
@@ -5901,7 +5901,7 @@ impl PhotonApp {
                 healed.push(fid);
                 continue;
             }
-            let friends_device = self.core.contacts.iter().any(|c| !c.is_sibling && c.knows_device(&device) && (c.friendship_id == Some(fid) || self.bond_chains_id(c) == Some(fid)));
+            let friends_device = self.core.contacts.iter().any(|c| !c.is_sibling && c.knows_device(&device) && (c.friendship_id == Some(fid) || self.core.bond_chains_id(c) == Some(fid)));
             if friends_device && self.heal_era_mismatch(fid, tag) {
                 healed.push(fid);
             }
@@ -5909,7 +5909,7 @@ impl PhotonApp {
         let era_triggers_after: Vec<_> = era_triggers_after.into_iter().filter(|(fid, _)| !healed.contains(fid)).collect();
         for (fid, trigger) in era_triggers_after {
             // Era observations name a BOND (docs/conversations.md §7) — a conversation record's era is a mint's business, never the ratchet's.
-            if let Some(ci) = self.core.contacts.iter().position(|c| !c.is_sibling && self.bond_chains_id(c) == Some(fid)) {
+            if let Some(ci) = self.core.contacts.iter().position(|c| !c.is_sibling && self.core.bond_chains_id(c) == Some(fid)) {
                 self.repair_dispatch(ci, trigger);
             }
         }
@@ -5920,7 +5920,7 @@ impl PhotonApp {
             self.on_pigeon_chunk(hash, index, sealed, size, sealed_name, from);
         }
         for (hash, want, from) in pigeon_wants_after {
-            self.on_pigeon_want(hash, want, from);
+            self.core.on_pigeon_want(hash, want, from);
         }
         for (token, sender_key) in chain_pull_misses_after {
             // A miss answering an era_pull means "no sibling holds a newer era" — a repair-decision input, never the wipe-debris re-key below.
@@ -5945,7 +5945,7 @@ impl PhotonApp {
             if !all_missed {
                 continue;
             }
-            let us = self.own_party_id();
+            let us = self.core.own_party_id();
             let Some(ci) = us.and_then(|us| {
                 self.core.contacts.iter().position(|c| {
                     !c.is_sibling
@@ -5979,14 +5979,14 @@ impl PhotonApp {
 
         // The self atom a sibling's page asked for (see THE SELF ATOM ON DEMAND): founded now, empty, exactly as every device of ours derives it — the sibling's next re-serve fills it.
         if self_atom_wanted_after {
-            if let Some(us) = self.own_party_id() {
+            if let Some(us) = self.core.own_party_id() {
                 if self.found_self_atom(crate::types::Conversation::new([us])).is_some() {
                     crate::log("MOLECULE: a sibling holds rows of the conversation with only us in it — its atom is founded here to take them");
                 }
             }
         }
         for (pinged, responder) in wrong_responders_after {
-            self.fetch_wrong_responder(&pinged, &responder);
+            self.core.fetch_wrong_responder(&pinged, &responder);
         }
         if !stale_folds_after.is_empty() {
             stale_folds_after.sort_unstable();
@@ -6019,13 +6019,13 @@ impl PhotonApp {
         }
 
         for (hash, from) in fetch_none_after {
-            self.fetch_answered_none(&hash, &from);
+            self.core.fetch_answered_none(&hash, &from);
         }
         for dev in fetch_pongs_after {
-            self.fetch_pong_from(&dev);
+            self.core.fetch_pong_from(&dev);
         }
         for (addr, device) in fetch_unreachable_after {
-            self.fetch_peer_unreachable(addr, device);
+            self.core.fetch_peer_unreachable(addr, device);
         }
 
         for (kind, nonce, sealed, sender, addr) in holdings_after {
@@ -6041,10 +6041,10 @@ impl PhotonApp {
 
         // Membership chains over the mesh (deferred): answer asks from the chain we hold; adopt chains handed to us.
         for (hp, asker, addr) in fleet_asks_after {
-            self.answer_fleet_ask(hp, asker, addr);
+            self.core.answer_fleet_ask(hp, asker, addr);
         }
         for (hp, held, asker, addr) in fanout_asks_after {
-            self.answer_fanout_ask(hp, held, asker, addr);
+            self.core.answer_fanout_ask(hp, held, asker, addr);
         }
         for (hp, chain, sender) in fleet_chains_after {
             if self.adopt_peer_chain(hp, &chain, sender) {
@@ -6052,12 +6052,12 @@ impl PhotonApp {
             }
         }
         for (hp, rotation, sender) in rotations_after {
-            if self.take_rotation(hp, &rotation, sender) {
+            if self.core.take_rotation(hp, &rotation, sender) {
                 changed!();
             }
         }
         for record in addresses_after {
-            self.pass_address_on(record);
+            self.core.pass_address_on(record);
         }
         for (dk, addr) in join_heard_after {
             self.join_heard(dk, addr);
@@ -6082,13 +6082,13 @@ impl PhotonApp {
             }
         }
         for dev in fstate_to_siblings_after {
-            self.fleet_state_push(Some(dev));
+            self.core.fleet_state_push(Some(dev));
             // An alias sibling back online is owed every friendship's chains too: lanes that moved while it was away reached it only if they moved again since.
-            self.owe_alias_chains(dev);
+            self.core.owe_alias_chains(dev);
             // …and our address book, which it cannot ask fgtw.org for.
-            self.addr_book_push(Some(dev), "it came online");
+            self.core.addr_book_push(Some(dev), "it came online");
             // …the alias's device list and the identity space as we hold them, fgtw.org's slots being the mirror (owner 2026-11-29).
-            self.alias_list_push(Some(dev), "it came online");
+            self.core.alias_list_push(Some(dev), "it came online");
             self.space_push(Some(dev), "it came online");
         }
         for dev in reachable_after {
@@ -6100,7 +6100,7 @@ impl PhotonApp {
         }
         // A sibling's state, opened under the fleet key we hold and merged exactly as a slot read would be; one we cannot open waits for the key sync, and the next push or online edge carries it again.
         for (who, sender) in avatar_wants_after {
-            self.answer_avatar_want(who, sender);
+            self.core.answer_avatar_want(who, sender);
         }
         for (who, sealed, sender) in avatar_gives_after {
             self.take_avatar_give(who, sealed, sender);
@@ -6118,10 +6118,10 @@ impl PhotonApp {
             self.release_told(manifest, sender);
         }
         for (device, claim) in release_claims_after {
-            self.release_claimed(device, claim);
+            self.core.release_claimed(device, claim);
         }
         if addr_edge {
-            self.attach_address_edge("a device came online or a direct path proved out");
+            self.core.attach_address_edge("a device came online or a direct path proved out");
         }
         for (doc, sender) in alias_lists_after {
             self.take_alias_list(&doc, sender);
@@ -6131,9 +6131,9 @@ impl PhotonApp {
         }
         for (sealed, sender) in fstate_pushes_after {
             // An alias sibling's state is sealed under the alias's state key (a ferros Photon holds no fleet key); a member sibling's under the fleet key.
-            let fleet = self.fleet_members_held();
-            let alias_key = self.alias_sibling_root(&sender, &fleet).and(self.core.photon_keys.as_ref().map(|k| k.alias_state_key()));
-            let Some(key) = alias_key.or_else(|| self.fleet_key_cached()) else {
+            let fleet = self.core.fleet_members_held();
+            let alias_key = self.core.alias_sibling_root(&sender, &fleet).and(self.core.photon_keys.as_ref().map(|k| k.alias_state_key()));
+            let Some(key) = alias_key.or_else(|| self.core.fleet_key_cached()) else {
                 crate::logf!("FLEET: state from sibling {} arrived before our fleet key — the next push or online edge carries it again", crate::fp(&sender));
                 continue;
             };
@@ -6156,7 +6156,7 @@ impl PhotonApp {
                             self.spawn_fleet_key_sync();
                         }
                         _ => {
-                            let asked = self.our_handle_proof().is_some_and(|hp| self.ask_sibling_for_fanout(hp, sender));
+                            let asked = self.core.our_handle_proof().is_some_and(|hp| self.core.ask_sibling_for_fanout(hp, sender));
                             self.core.fleet_key_sync_for = Some((held, !asked));
                             if !asked {
                                 crate::logf!("FLEET: state from sibling {} did not open under our key ({}); no fan-out held to compare, so syncing the key from fgtw.org's", crate::fp(&sender), e);
@@ -6187,14 +6187,14 @@ impl PhotonApp {
         // Wi-Fi Direct beacon answer-back (the group-up pt_disc exchange's second leg).
         if let (Some(target), Some(hp), Some(hq), Some(checker)) = (
             wfd_beacon_reply,
-            self.our_handle_proof(),
+            self.core.our_handle_proof(),
             self.core.handle_query.as_ref(),
             self.core.status_checker.as_ref(),
         ) {
             checker.send_lan_unicast(hp, hq.port(), target);
         }
         // Beacons answered directly: a device first heard on this network, or a device of ours we have not bound (see the LanPeerDiscovered arm).
-        if let (Some(hp), Some(hq), Some(checker)) = (self.our_handle_proof(), self.core.handle_query.as_ref(), self.core.status_checker.as_ref()) {
+        if let (Some(hp), Some(hq), Some(checker)) = (self.core.our_handle_proof(), self.core.handle_query.as_ref(), self.core.status_checker.as_ref()) {
             for target in joiner_beacon_reply {
                 crate::logf!("LAN: answering a device first heard on this network, directly at {}", target);
                 checker.send_lan_unicast(hp, hq.port(), target);
@@ -6202,7 +6202,7 @@ impl PhotonApp {
         }
 
         if seal_reseed_requested {
-            self.reseed_contact_pubkeys();
+            self.core.reseed_contact_pubkeys();
         }
         // Tripwire refetches collected on pong edges — EDGES, no wall clock (Nick 2026-09-08): the pursuit map records the claim we acted on; while a pursuit stands, only a strictly NEWER claim re-fires. The pursuit ends on the result edge (or the fetch-error sentinel) in the fold drain — if the adoption still trails, the next pong re-fires, paced by the ping cadence that delivered it. Bounded by construction: keys only ever come from matched contacts.
         if !stale_fold_hps.is_empty() {
@@ -6239,7 +6239,7 @@ impl PhotonApp {
 
         // Consent knocks collected on pong edges (after releasing the checker borrow), plus the roster ride for any Mutual flip this drain confirmed — siblings learn the flip so whichever device is in hand completes the handshake.
         for ci in knock_back_after {
-            self.send_friend_knock_back(ci);
+            self.core.send_friend_knock_back(ci);
         }
         let friend_came_online = !reoffer_after.is_empty();
         let came_online_ids = reoffer_after.clone();
@@ -6261,7 +6261,7 @@ impl PhotonApp {
         }
         for id in knock_after {
             if let Some(ci) = self.core.contacts.iter().position(|c| c.id == id) {
-                self.send_friend_knock(ci);
+                self.core.send_friend_knock(ci);
             }
         }
         if consent_roster_push {
@@ -6272,7 +6272,7 @@ impl PhotonApp {
         for idx in offer_refire_indices {
             crate::logf!("CLUTCH: {} direct path came up while the ceremony is parked — re-firing our offer on it", crate::fp(&self.core.contacts[idx].handle_proof));
             self.core.contacts[idx].clutch_offer_sent = false;
-            self.resend_clutch_offer(idx);
+            self.core.resend_clutch_offer(idx);
         }
 
         // Spawn deferred KEM decapsulations (after releasing checker borrow)
@@ -6289,15 +6289,15 @@ impl PhotonApp {
         // Deferred probe-before-generate verdict (a blind_srv miss landed while S was None).
         if reseed_after {
             self.reseed_reflexive_from_fgtw();
-            self.start_portmap();
+            self.core.start_portmap();
         }
         if check_s_genesis {
-            self.maybe_generate_s();
+            self.core.maybe_generate_s();
         }
 
         // Ping contacts immediately when a new LAN address is discovered Fixes timing gap: startup ping fires before first LAN discovery arrives
         for idx in lan_ping_indices {
-            self.ping_contact(idx);
+            self.core.ping_contact(idx);
         }
 
         // Chain-weave probe (deferred past the checker borrow): fire the one hidden probe for any contact that just reached CLUTCH Complete, then seal any contact whose chain is now proven both ways (their probe seen + our TX ACK-advanced). Order: probe first, then seal, so a probe+ACK that both landed in this same drain still seals in the same pass.
@@ -6307,11 +6307,11 @@ impl PhotonApp {
         for idx in chain_seal_indices {
             self.seal_chain_if_ready(idx);
             // ACK-ADVANCE FLUSH: the serial-send gate holds every message behind the one in flight, so the ACK that just advanced the lane is the edge that releases the next held row at the fresh chain position. No-op when nothing is held.
-            self.resend_held_messages(idx);
+            self.core.resend_held_messages(idx);
         }
         // Coalesced off-thread chains persists (ACK pending-removals, chain-sync adopts) — the safe-to-delay saves, now that the checker borrow has ended.
         for fid in chains_persist_fids {
-            self.persist_chains_async(&fid);
+            self.core.persist_chains_async(&fid);
         }
         for (gid, device, ts) in molecule_acks {
             if self.on_molecule_ack(gid, device, ts) {
@@ -6321,17 +6321,17 @@ impl PhotonApp {
         catching_up.sort_unstable_by_key(|g| g.0);
         catching_up.dedup();
         for (gid, update) in molecule_held {
-            self.hold_molecule_frame(gid, update);
+            self.core.hold_molecule_frame(gid, update);
         }
-        self.hold_frames_for_rows(rows_held);
+        self.core.hold_frames_for_rows(rows_held);
         for dev in wave_devices_offline {
             self.on_group_wave_device_offline(dev);
         }
         for frame in group_frames_after {
-            self.store_group_frame(frame);
+            self.core.store_group_frame(frame);
         }
         for (gid, peer, era, heads) in group_heads_after {
-            self.relay_group_frames(gid, peer, era, &heads);
+            self.core.relay_group_frames(gid, peer, era, &heads);
         }
         for (fid, party) in molecule_stragglers {
             self.deliver_era_to_straggler(fid, party);
@@ -6339,18 +6339,18 @@ impl PhotonApp {
         // CATCHING UP, DERIVED (settle_catching_up): the devices seen on our era first, then every group this batch touched settles from what it still holds.
         let mut touched = catching_up.clone();
         for (gid, dev, ts) in molecule_current_from {
-            self.note_device_on_held_era(gid, dev, ts);
+            self.core.note_device_on_held_era(gid, dev, ts);
             touched.push(gid);
         }
         touched.sort_unstable_by_key(|g| g.0);
         touched.dedup();
-        if self.settle_catching_up(&touched) {
+        if self.core.settle_catching_up(&touched) {
             changed!();
         }
         for gid in catching_up {
             // Our own devices may already hold the era we cannot open: ask them first, once per held era — only while a frame still waits on it.
             if self.core.molecule_locals.iter().any(|(g, l)| *g == gid && l.phase == crate::storage::molecule::MoleculePhase::CatchingUp) {
-                self.pull_era_from_fleet(crate::types::FriendshipId::from_bytes(gid.0));
+                self.core.pull_era_from_fleet(crate::types::FriendshipId::from_bytes(gid.0));
             }
         }
         // Sibling fork repair (deferred past the checker borrow): apply inbound resets first (each echoes once so the initiator converges), then fire any detector-initiated resets (mint nonce + apply + send).
@@ -6359,15 +6359,15 @@ impl PhotonApp {
             changed!();
         }
         if fleet_sweep_due {
-            self.kick_fleet_history_sweep("sibling online");
-            self.reserve_fleet_forwards();
-            self.reshare_fleet_leaves();
-            self.reshare_fleet_invites();
+            self.core.kick_fleet_history_sweep("sibling online");
+            self.core.reserve_fleet_forwards();
+            self.core.reshare_fleet_leaves();
+            self.core.reshare_fleet_invites();
         }
         // Fleet-attention state changes (deferred past the checker borrow): void the dead holder first, then adopt the drain's LWW winner, then run the sweeps against the settled slots, then heal.
         if let Some(dead) = attn_void {
             if self.core.fleet_attention.map_or(false, |(d, _)| d == dead) {
-                self.set_fleet_attention(None);
+                self.core.set_fleet_attention(None);
                 crate::logf!(
                     "ATTN: holder {} went offline — ball voided",
                     crate::fp(&dead)
@@ -6375,18 +6375,18 @@ impl PhotonApp {
             }
         }
         if let Some(v) = attn_adopt {
-            self.set_fleet_attention(Some(v));
+            self.core.set_fleet_attention(Some(v));
         }
         for (tok, min_osc) in claim_sweeps {
             self.sweep_undischarged(tok, min_osc);
         }
         for tok in claim_reads {
-            if let Some(id) = self.conversation_for_token(&tok) {
-                self.clear_unread_of(id);
+            if let Some(id) = self.core.conversation_for_token(&tok) {
+                self.core.clear_unread_of(id);
             }
         }
         if heal_due {
-            self.reannounce_attention_state();
+            self.core.reannounce_attention_state();
         }
 
         // Retransmit pending messages to contacts that just came online Use last_received_ef6 from pong to only retransmit messages they don't have
@@ -6454,13 +6454,13 @@ impl PhotonApp {
         self.retransmit_due_messages();
 
         // History recovery: fire the next backfill page request for any contact mid-recovery (newest-first cursor; urgent jumps the trickle interval; in-flight expiry re-requests lost pages).
-        self.drive_history_recovery();
+        self.core.drive_history_recovery();
 
         // Bridge stream-loss watch: a host that went dark mid-command gets its streamed row stamped closed (idempotent — the stamp ends the in-flight state it keys on).
         self.bridge_watch_stream_loss();
 
         // Private-identity-secret S: probe/reconstitute/deposit blinds toward whichever friends need an op (no-op at steady state).
-        self.drive_blind_ops();
+        self.core.drive_blind_ops();
 
         // Automatic update poll (release channel, ~6–8h jittered, updates.auto-gated): any build — dev included — installs a newer release thru the stamp window; a newer dev is never automatic.
         self.drive_auto_update();

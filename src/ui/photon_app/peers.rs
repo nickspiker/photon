@@ -11,13 +11,13 @@ const PHONEBOOK_PUSH_SHARE: usize = 1 << 5;
 /// The friend list last handed to the phonebook store (`give_phonebook_friends`), so the store is told only when it changes.
 static PHONEBOOK_FRIENDS_GIVEN: std::sync::Mutex<Vec<[u8; 32]>> = std::sync::Mutex::new(Vec::new());
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// Hand the phonebook store the identities it keeps first at its cap: our own and every friend's handle proof (owner, 2026-11-26: "friend priority of course"). Told only when the set changes.
     pub(super) fn give_phonebook_friends(&self) {
-        let Some(store) = self.core.peer_store.as_ref() else {
+        let Some(store) = self.peer_store.as_ref() else {
             return;
         };
-        let mut friends: Vec<[u8; 32]> = self.core.contacts.iter().map(|c| c.handle_proof).chain(self.our_handle_proof()).collect();
+        let mut friends: Vec<[u8; 32]> = self.contacts.iter().map(|c| c.handle_proof).chain(self.our_handle_proof()).collect();
         friends.sort();
         friends.dedup();
         let mut given = PHONEBOOK_FRIENDS_GIVEN.lock().unwrap();
@@ -67,9 +67,9 @@ impl PhotonApp {
 
     pub(super) fn publish_self_peer_record(&mut self) {
         let (Some(store), Some(kp), Some(addr), Some(hp)) = (
-            self.core.peer_store.as_ref(),
-            self.core.device_keypair.as_ref(),
-            self.core.our_reflexive,
+            self.peer_store.as_ref(),
+            self.device_keypair.as_ref(),
+            self.our_reflexive,
             self.our_handle_proof(),
         ) else {
             return; // pre-attest, or no reflexive echo yet — nothing honest to publish
@@ -82,7 +82,6 @@ impl PhotonApp {
 
         // LAN slot: the beacon-observed address FIRST (kernel truth for the interface the beacon left on), the routing-trick detection only as the fallback — the trick names the internet-routing interface, which on a phone routing over cellular is the CLAT/CGNAT one while the Wi-Fi holds the real LAN address (a record without its LAN entry left the peer probing an unreachable-without-hairpin WAN, 2026-08-11).
         let local_ip = self
-            .core
             .our_lan_ip
             .or_else(crate::network::udp::get_local_ip)
             .map(std::net::IpAddr::V4);
@@ -92,7 +91,7 @@ impl PhotonApp {
             ip: addr,
             local_ip,
             // The port we listen on at local_ip, stated so a peer on our LAN aims at it rather than at the NAT's public mapping (2026-10-15).
-            local_port: self.core.handle_query.as_ref().map_or(0, |hq| hq.port()),
+            local_port: self.handle_query.as_ref().map_or(0, |hq| hq.port()),
             last_seen: crate::network::time_base::now_osc(), // the corrected clock — see PeerRecord::new
             signature: [0u8; 64],
             local_seen: crate::network::time_base::now_osc(),
@@ -101,7 +100,7 @@ impl PhotonApp {
         debug_assert!(rec.verify(), "a record we just signed must verify");
 
         store.lock().unwrap().add_peer(rec);
-        self.core.self_record_published_for = Some(addr);
+        self.self_record_published_for = Some(addr);
         // Our address changed: each alias sibling, which cannot ask fgtw.org where we went, gets our book with the new record in it.
         self.addr_book_push(None, "our address changed");
         // And every fleet sibling gets the record itself, over whatever path reaches it, the relay included: their phonebook gossip needs a path between us, so a sibling we reach only thru the relay kept our old record (2026-11-26: the MacBook held the desktop's dead IPv6 all day while the desktop's new record sat unsent).
@@ -110,9 +109,9 @@ impl PhotonApp {
             self.dispatch_frame_to_siblings(frame);
         }
         // Same edge, second registry: a fresh reflexive publish is also the moment to re-check the primary registry against the last-adopted fold (empty plan when in sync — one cheap GET).
-        if !self.core.registry_converged_fold.is_empty() {
+        if !self.registry_converged_fold.is_empty() {
             if let Some(our_hp) = self.our_handle_proof() {
-                self.spawn_registry_converge(our_hp, self.core.registry_converged_fold.clone());
+                self.spawn_registry_converge(our_hp, self.registry_converged_fold.clone());
             }
         }
         crate::logf!(
@@ -125,8 +124,8 @@ impl PhotonApp {
             return;
         };
         let local = local_ip; // the same beacon-first LAN value the signed record carries — the seed must never publish a WORSE address than gossip does
-        let local_port = self.core.handle_query.as_ref().map_or(0, |hq| hq.port());
-        let reflexive_other = self.core.our_reflexive_other;
+        let local_port = self.handle_query.as_ref().map_or(0, |hq| hq.port());
+        let reflexive_other = self.our_reflexive_other;
         crate::network::http::runtime().spawn(async move {
             let me = fgtw::pq::FleetSigner::keypair(&signer).public.to_bytes();
             let mask = crate::network::fgtw::fleet::declared_mask(&hp, &me);
@@ -155,17 +154,17 @@ impl PhotonApp {
     /// Results land in `device_endpoints`, which is what `gather_peer_candidates` reads to build punch candidates. They are NOT written to the contact-level `ip` slot: a resolved address is a claim we have not yet round-tripped, and the punch is what promotes it to a real path.
     /// PUSH REROUTE (Nick 2026-09-11: "if we know our network address changed, we doorbell cloudflare and the phonebook gets updated so we should be able to make this a push reroute"). The seed publish above is a pull for everyone else; this is the push for the few who are wrong RIGHT NOW: the device we are in a wave with, and any contact holding a validated direct path to our old address. It rides the relay, the one channel a moved device can still reach, and carries the same self-signed record gossip carries — so the receiver's existing merge verifies the signature and adopts only a strictly newer record. Traffic: one small frame per device that actually cares, not a fan-out to the roster.
     pub(super) fn push_address_change(&mut self) {
-        if self.core.our_reflexive.is_none() {
+        if self.our_reflexive.is_none() {
             return; // the address-change edge without an address: nothing new to say yet
         }
         // The wave's peer first, at once over the relay: its media is aimed at where we no longer are.
-        if let Some(dev) = self.core.active_wave.as_ref().and_then(|c| c.peer_device) {
+        if let Some(dev) = self.active_wave.as_ref().and_then(|c| c.peer_device) {
             self.push_address_record_to(vec![dev]);
         }
         let Some((addr, frame)) = self.own_record_frame() else {
             return;
         };
-        let Some(checker) = self.core.status_checker.as_ref() else {
+        let Some(checker) = self.status_checker.as_ref() else {
             return;
         };
         let dispatch = checker.history_dispatch();
@@ -173,7 +172,7 @@ impl PhotonApp {
         let our_lan = crate::network::udp::get_local_ip();
         // EVERY DEVICE IN THE PHONEBOOK (owner, 2026-11-26: "see my address change and immediately update EVERY SINGLE DEVICE in my phonebook"), friends first: every device of every friend (our siblings get it from the publish), direct where a path is proven and the relay beside it until that path is trusted, the relay alone where we hold no address.
         let mut told: Vec<[u8; 32]> = Vec::new();
-        for c in self.core.contacts.iter().filter(|c| !c.is_sibling && !c.locked_out) {
+        for c in self.contacts.iter().filter(|c| !c.is_sibling && !c.locked_out) {
             let relays = super::relay_unless_direct_trusted(c, our_lan);
             for dev in c.device_endpoints.iter().map(|e| e.pubkey).chain(c.device_key()) {
                 if told.contains(&dev) {
@@ -190,18 +189,17 @@ impl PhotonApp {
         let friends = told.len();
         // Then everyone else the phonebook holds, nearest to us first by node id (BLAKE3 of the device key, XOR distance), direct only: the share of the network this device answers for (docs/phonebook-web.md "The web"), which while the network is small is all of it; the relay is spent on friends alone.
         // Bytes, not text: the node id hashes the 32-byte device key (raised in text-hash-gate.sh, 2026-11-28).
-        let Some(mine) = self.core.device_keypair.as_ref().map(|k| *blake3::hash(k.public.as_bytes()).as_bytes()) else {
+        let Some(mine) = self.device_keypair.as_ref().map(|k| *blake3::hash(k.public.as_bytes()).as_bytes()) else {
             return;
         };
         let own_hp = self.our_handle_proof();
         let mut rest: Vec<([u8; 32], crate::network::fgtw::PeerRecord)> = self
-            .core
             .peer_store
             .as_ref()
             .map(|s| s.lock().unwrap().get_all_peers())
             .unwrap_or_default()
             .into_iter()
-            .filter(|r| Some(r.handle_proof) != own_hp && !told.contains(r.device_pubkey.as_bytes()) && !self.core.contacts.iter().any(|c| c.handle_proof == r.handle_proof))
+            .filter(|r| Some(r.handle_proof) != own_hp && !told.contains(r.device_pubkey.as_bytes()) && !self.contacts.iter().any(|c| c.handle_proof == r.handle_proof))
             .filter(|r| !crate::network::traverse::gather::is_bogus_addr(&r.ip))
             .map(|r| {
                 // Bytes, not text: a device key.
@@ -225,8 +223,8 @@ impl PhotonApp {
     /// A friend's device told us where it moved and it was news: pass its own signed record on to our siblings, once (docs/phonebook-web.md "Changes travel to the people who care").
     /// Our siblings track the same friends and may not reach that friend right now; the record verifies by its owner's signature wherever it lands, and a record a sibling passes to us goes no further.
     pub(super) fn pass_address_on(&self, rec: crate::network::fgtw::PeerRecord) {
-        let Some(kp) = self.core.device_keypair.as_ref() else { return };
-        if !self.core.contacts.iter().any(|c| c.handle_proof == rec.handle_proof && !c.is_sibling) {
+        let Some(kp) = self.device_keypair.as_ref() else { return };
+        if !self.contacts.iter().any(|c| c.handle_proof == rec.handle_proof && !c.is_sibling) {
             return;
         }
         let device: [u8; 32] = *rec.device_pubkey.as_bytes();
@@ -253,25 +251,31 @@ impl PhotonApp {
 
     /// Is anyone answering us without fgtw.org: a device beaconed on this network (cleared at a network change), or a device of ours or a friend's answers our pings? fgtw.org is asked only when this is false (the owner 2026-11-18: the bootstrap is the last rung).
     pub(super) fn mesh_heard(&self) -> bool {
-        !self.core.lan_answered.is_empty() || self.core.contacts.iter().any(|c| c.is_online && self.has_remote(c))
+        !self.lan_answered.is_empty() || self.contacts.iter().any(|c| c.is_online && self.has_remote(c))
     }
+}
+
+impl PhotonApp {
 
     /// Reachable, for the orb's ring and the gates that used to read `online` alone (owner 2026-11-29, "half the shit won't work if the bootstrap goes down"): fgtw.org answered OR any peer is heard, since a network of peers with the seed down is a network.
     pub(super) fn network_reachable(&self) -> bool {
-        self.online || self.mesh_heard()
+        self.online || self.core.mesh_heard()
     }
 
+}
+
+impl super::app_core::Core {
     /// The edge that opens the last rung: nobody is heard (mesh_heard) and every contact we hold an address for has had its presence verdict, so the silence is a finding and not a start that has not asked yet.
     pub(super) fn mesh_silent(&self) -> bool {
-        !self.mesh_heard() && self.core.contacts.iter().filter(|c| self.has_remote(c)).all(|c| c.presence_probed || c.race_addrs().is_none())
+        !self.mesh_heard() && self.contacts.iter().filter(|c| self.has_remote(c)).all(|c| c.presence_probed || c.race_addrs().is_none())
     }
 
     /// Our own record, signed now: where peers see us (the reflexive address), else our LAN address, which is one-sided but enough to open a path from the side holding it. None with nothing honest to say.
     pub(super) fn own_peer_record(&self) -> Option<crate::network::fgtw::PeerRecord> {
-        let (kp, hp) = (self.core.device_keypair.as_ref()?, self.our_handle_proof()?);
-        let local_ip = self.core.our_lan_ip.or_else(crate::network::udp::get_local_ip).map(std::net::IpAddr::V4);
-        let lan_sock = local_ip.zip(self.core.handle_query.as_ref().map(|hq| hq.port())).map(|(ip, port)| std::net::SocketAddr::new(ip, port));
-        let addr = self.core.our_reflexive.or(lan_sock)?;
+        let (kp, hp) = (self.device_keypair.as_ref()?, self.our_handle_proof()?);
+        let local_ip = self.our_lan_ip.or_else(crate::network::udp::get_local_ip).map(std::net::IpAddr::V4);
+        let lan_sock = local_ip.zip(self.handle_query.as_ref().map(|hq| hq.port())).map(|(ip, port)| std::net::SocketAddr::new(ip, port));
+        let addr = self.our_reflexive.or(lan_sock)?;
         if crate::network::traverse::gather::is_bogus_addr(&addr) {
             return None;
         }
@@ -281,7 +285,7 @@ impl PhotonApp {
             ip: addr,
             local_ip,
             // The port we listen on at local_ip, stated so a peer on our LAN aims at it rather than at the NAT's public mapping (2026-10-15).
-            local_port: self.core.handle_query.as_ref().map_or(0, |hq| hq.port()),
+            local_port: self.handle_query.as_ref().map_or(0, |hq| hq.port()),
             last_seen: crate::network::time_base::now_osc(), // the corrected clock — see PeerRecord::new
             signature: [0u8; 64],
             local_seen: crate::network::time_base::now_osc(),
@@ -292,7 +296,7 @@ impl PhotonApp {
 
     /// Our own record, signed now, as the phonebook answer a peer adopts addresses from: (the address it leads with, the frame). None with nothing honest to say.
     fn own_record_frame(&self) -> Option<(std::net::SocketAddr, Vec<u8>)> {
-        let kp = self.core.device_keypair.as_ref()?;
+        let kp = self.device_keypair.as_ref()?;
         let rec = self.own_peer_record()?;
         let addr = rec.ip;
         let provenance = *blake3::hash(&rec.device_pubkey.as_bytes()[..]).as_bytes();
@@ -311,7 +315,7 @@ impl PhotonApp {
     }
 
     pub(super) fn push_address_record_to(&mut self, targets: Vec<[u8; 32]>) {
-        let Some(kp) = self.core.device_keypair.as_ref() else {
+        let Some(kp) = self.device_keypair.as_ref() else {
             return;
         };
         if targets.is_empty() {
@@ -332,7 +336,7 @@ impl PhotonApp {
     }
 
     pub(super) fn resolve_stalled_addresses_from_seed(&mut self) {
-        if self.core.pb_resolve_rx.is_some() {
+        if self.pb_resolve_rx.is_some() {
             return; // one in flight — a slow seed must not stack requests
         }
         // Per stalled contact: every device we know for it, fold included — `relay_device_list` alone missed the folded-but-never-contacted case (a device in the membership fold that never pinged us has no endpoint row, so it was never resolved and never punched).
@@ -340,14 +344,14 @@ impl PhotonApp {
         // ROTATING walk, not a fixed-prefix walk: the budget bounds one pulse, but "the next pulse takes the rest" was a lie — every pulse restarted at contact zero, so a handful of permanently-offline contacts at the head ate the whole budget forever and everyone behind them was NEVER resolved (field, 2026-08-16: 'resolved 3 endpoint(s)' — the same 3 — every 15s all session, while the friend past the cutoff sat relay-tier with a perfect registry record nobody fetched). The cursor advances past what a pulse consumed, so every stalled contact gets its turn.
         let mut wanted: Vec<([u8; 32], Vec<[u8; 32]>)> = Vec::new();
         let mut budget = 16usize;
-        let n = self.core.contacts.len();
+        let n = self.contacts.len();
         if n == 0 {
             return;
         }
-        let start = self.core.pb_resolve_cursor % n;
+        let start = self.pb_resolve_cursor % n;
         let mut consumed = 0usize;
         for step in 0..n {
-            let c = &self.core.contacts[(start + step) % n];
+            let c = &self.contacts[(start + step) % n];
             // Stalled = no VALIDATED path right now. Every softer predicate lost to the field: "has an address" starved the friend whose slot held a flapping cross-subnet LAN address, and "direct-dead for N cycles" never armed because each flap's validation reset the counter before N (round-7, 2026-08-17). A validated path is the one state that genuinely needs nothing; everyone else gets fresh registry candidates — more candidates are strictly better (best_pair ranks them; a v6 host outranks a flaky foreign LAN), and the rotating cursor already bounds seed load.
             if c.validated_path.is_some() {
                 continue;
@@ -371,13 +375,13 @@ impl PhotonApp {
             }
             consumed = step + 1;
         }
-        self.core.pb_resolve_cursor = (start + consumed) % n;
+        self.pb_resolve_cursor = (start + consumed) % n;
         if wanted.is_empty() {
             return;
         }
 
         let (tx, rx) = std::sync::mpsc::channel();
-        self.core.pb_resolve_rx = Some(rx);
+        self.pb_resolve_rx = Some(rx);
         crate::network::http::runtime().spawn(async move {
             let mut found = Vec::new();
             for (hp, devs) in wanted {
@@ -450,6 +454,9 @@ impl PhotonApp {
             crate::log_err!(tx.send(found), "hand phonebook lookups to the UI");
         });
     }
+}
+
+impl PhotonApp {
 
     /// Apply resolved seed addresses to the per-device endpoints, and ping so the punch fires at once.
     pub(super) fn drain_pb_resolve(&mut self) -> bool {
@@ -486,16 +493,19 @@ impl PhotonApp {
                 learned
             );
             self.ping_contacts();
-            self.attach_address_edge("the seed registry resolved an address");
-            self.addr_book_push(None, "the seed registry resolved an address");
+            self.core.attach_address_edge("the seed registry resolved an address");
+            self.core.addr_book_push(None, "the seed registry resolved an address");
             return true;
         }
         false
     }
 
+}
+
+impl super::app_core::Core {
     /// Mark the phonebook dirty; the tick's debounce gate does the actual write at most once per `PEER_PERSIST_DEBOUNCE`. Both edges that used to call `persist_peer_store` directly (the own-address publish, the gossip-growth harvest) route thru here — the store is a cache, so coalescing a burst of merges into one delayed write loses nothing a re-exchange won't restore, and it stops the every-beacon write storm.
     pub(super) fn request_peer_persist(&mut self) {
-        self.core.peer_persist_dirty = true;
+        self.peer_persist_dirty = true;
     }
 
     /// Write the phonebook to the vault so it survives a restart — OFF the UI thread.
@@ -507,13 +517,13 @@ impl PhotonApp {
     /// Only self-signed rows persist (see `encode_snapshot`) — an unsigned FGTW row can never be gossiped or trusted by a peer, so carrying it across a restart would just grow the file.
     pub(super) fn persist_peer_store(&mut self) {
         let (Some(store), Some(storage), Some(session)) = (
-            self.core.peer_store.as_ref(),
-            self.core.storage.as_ref().cloned(),
-            self.core.session.as_ref(),
+            self.peer_store.as_ref(),
+            self.storage.as_ref().cloned(),
+            self.session.as_ref(),
         ) else {
             return;
         };
-        let Some(kp) = self.core.device_keypair.as_ref() else {
+        let Some(kp) = self.device_keypair.as_ref() else {
             return;
         };
         // Cheap: clone the row Vec (tens of KB memcpy), release the lock. The expensive verify/encode happens on the worker.
@@ -527,7 +537,7 @@ impl PhotonApp {
             std::sync::Arc<crate::storage::FlatStorage>,
             [u8; 32],
         );
-        let tx = self.core.peer_persist_tx.get_or_insert_with(|| {
+        let tx = self.peer_persist_tx.get_or_insert_with(|| {
             let (tx, rx) = std::sync::mpsc::channel::<PeerPersistItem>();
             std::thread::spawn(move || {
                 while let Ok(first) = rx.recv() {
@@ -559,9 +569,9 @@ impl PhotonApp {
     /// Load the persisted phonebook into the live store, merging rather than replacing — a record learned this session (fresher `last_seen`) must win over a stale one off disk, which is what `add_peer`'s per-device upsert already does.
     pub(super) fn load_peer_store(&mut self) {
         let (Some(store), Some(storage), Some(session)) = (
-            self.core.peer_store.as_ref(),
-            self.core.storage.as_ref(),
-            self.core.session.as_ref(),
+            self.peer_store.as_ref(),
+            self.storage.as_ref(),
+            self.session.as_ref(),
         ) else {
             return;
         };

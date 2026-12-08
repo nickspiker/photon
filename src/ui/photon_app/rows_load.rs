@@ -208,11 +208,14 @@ pub(super) fn rows_worker(storage: Arc<FlatStorage>, ids: Vec<ConversationId>, a
     }
 }
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// The ids the vault worker needs, read before it spawns (the session or PhotonKeys, and this device's key).
     pub(super) fn resume_pids(&self) -> ResumePids {
         ResumePids { handle_proof: self.our_handle_proof().unwrap_or_default(), own: self.own_party_id(), sibling: self.our_sibling_pid() }
     }
+}
+
+impl PhotonApp {
 
     /// Start the row load for `ids`, in that order, off the UI thread. With no thread to be had, they load inline, the old way, rather than never.
     pub(super) fn start_rows_load(&mut self, ids: Vec<ConversationId>) {
@@ -277,33 +280,36 @@ impl PhotonApp {
         crate::logf!("ROWS: {} conversation(s) joined the row load ({} pending in all)", ids.len(), pending.len());
         self.start_rows_load(pending);
         if let Some(id) = open {
-            self.want_rows_now(id);
+            self.core.want_rows_now(id);
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// True until the last conversation's rows land.
     pub(super) fn rows_loading(&self) -> bool {
-        self.core.rows_load.is_some()
+        self.rows_load.is_some()
     }
 
     /// The conversation a frame on `token` lands in, while its rows are still loading.
     pub(super) fn rows_pending_for_token(&self, token: &[u8; 32]) -> Option<ConversationId> {
-        self.core.rows_load.as_ref()?;
-        let fid = self.core.friendship_chains.iter().find(|(_, c)| c.conversation_token == *token).map(|(id, _)| *id)?;
-        self.core.conversations.iter().any(|v| v.id() == fid && v.rows_pending).then_some(fid)
+        self.rows_load.as_ref()?;
+        let fid = self.friendship_chains.iter().find(|(_, c)| c.conversation_token == *token).map(|(id, _)| *id)?;
+        self.conversations.iter().any(|v| v.id() == fid && v.rows_pending).then_some(fid)
     }
 
     /// The conversation a history page on `token` merges into, while its rows are still loading.
     pub(super) fn rows_pending_for_page(&self, token: &[u8; 32]) -> Option<ConversationId> {
-        self.core.rows_load.as_ref()?;
+        self.rows_load.as_ref()?;
         let id = self.conversation_for_token(token)?;
-        self.core.conversations.iter().any(|v| v.id() == id && v.rows_pending).then_some(id)
+        self.conversations.iter().any(|v| v.id() == id && v.rows_pending).then_some(id)
     }
 
     /// Someone needs this conversation's rows now (it opened, or something waits on it): it jumps the worker's queue, newest page first.
     pub(super) fn want_rows_now(&mut self, id: ConversationId) {
-        let Some(load) = self.core.rows_load.as_mut() else { return };
-        if load.asked.contains(&id) || !self.core.conversations.iter().any(|v| v.id() == id && v.rows_pending) {
+        let Some(load) = self.rows_load.as_mut() else { return };
+        if load.asked.contains(&id) || !self.conversations.iter().any(|v| v.id() == id && v.rows_pending) {
             return;
         }
         load.asked.push(id);
@@ -319,9 +325,9 @@ impl PhotonApp {
         ids.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         ids.dedup();
         crate::logf!("ROWS: {} frame(s) wait for the rows of {} conversation(s)", held.len(), ids.len());
-        match self.core.rows_load.as_mut() {
+        match self.rows_load.as_mut() {
             Some(load) => load.frames.extend(held),
-            None => self.core.chat_replay_queue.extend(held.into_iter().map(|(_, u)| u)),
+            None => self.chat_replay_queue.extend(held.into_iter().map(|(_, u)| u)),
         }
         for id in ids {
             self.want_rows_now(id);
@@ -330,14 +336,17 @@ impl PhotonApp {
 
     /// A history page whose conversation's rows are still loading: merged on that conversation's load edge (a merge against a partial row set reads every stored row as new, and rings for them).
     pub(super) fn hold_page_for_rows(&mut self, id: ConversationId, page: super::HistPageOpened) {
-        match self.core.rows_load.as_mut() {
+        match self.rows_load.as_mut() {
             Some(load) => load.pages.push((id, page)),
             None => {
-                crate::log_err!(self.core.hist_opened_tx.send(page), "requeue a history page");
+                crate::log_err!(self.hist_opened_tx.send(page), "requeue a history page");
             }
         }
         self.want_rows_now(id);
     }
+}
+
+impl PhotonApp {
 
     /// A persist of a conversation whose rows are still loading: written on its load edge, so the snapshot carries every stored row and no signalled row is refused.
     pub(super) fn hold_persist_for_rows(&mut self, id: ConversationId, signal_rows: Vec<i64>) {
@@ -348,18 +357,24 @@ impl PhotonApp {
             },
             None => return self.persist_conversation_signalled(id, signal_rows),
         }
-        self.want_rows_now(id);
+        self.core.want_rows_now(id);
     }
 
+}
+
+impl super::app_core::Core {
     /// A held-row flush of a conversation whose rows are still loading: owed until they land (the undelivered rows it re-queues are in them).
     pub(super) fn owe_resend_for_rows(&mut self, id: ConversationId) {
-        match self.core.rows_load.as_mut() {
+        match self.rows_load.as_mut() {
             Some(load) if !load.resends.contains(&id) => load.resends.push(id),
             Some(_) => {}
             None => return self.resend_held_rows(id),
         }
         self.want_rows_now(id);
     }
+}
+
+impl PhotonApp {
 
     /// The row worker's landings, once per tick: pages shown, conversations hydrated and released, and the edge the last one lands.
     pub(super) fn drain_rows_landed(&mut self) -> bool {
@@ -418,7 +433,7 @@ impl PhotonApp {
             }
             conv.rows_pending = false;
         }
-        self.census_line(id);
+        self.core.census_line(id);
         let (frames, pages, persists, resends) = match self.core.rows_load.as_mut() {
             Some(load) => {
                 load.left -= 1; // one Full per job, each job queued once
@@ -443,13 +458,13 @@ impl PhotonApp {
             self.persist_conversation_signalled(id, signal_rows);
         }
         if resends {
-            self.resend_held_rows(id);
+            self.core.resend_held_rows(id);
         }
         // The digest this conversation advertises is real now.
-        self.update_sync_records();
+        self.core.update_sync_records();
         // A chainless origin's undelivered forwards in this conversation, which the sibling-online sweep could not see while the rows loaded.
-        if let Some(ci) = self.pair_contact_of(id) {
-            self.reserve_fleet_forward_for(ci);
+        if let Some(ci) = self.core.pair_contact_of(id) {
+            self.core.reserve_fleet_forward_for(ci);
         }
         // A frame only for rows the screen shows: a conversation's whole history landing after Ready is mostly rows above the screen, or rows of a conversation it does not show (`ask_frame_for_rows`).
         if let Some(pos) = self.core.conversations.iter().position(|v| v.id() == id) {
@@ -463,10 +478,13 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// STORAGE CENSUS (field diagnosis, 2026-08-10): one line per contact naming the conversation table and how many rows loaded from it, printed as its rows land. The "messages don't recover" round showed devices advertising 92 rows while serving 3 — the row sets had split across contact keys, and nothing in the logs could say WHICH table held what. Delete once the split-conversation incident is closed.
     fn census_line(&self, id: ConversationId) {
-        let Some(rows) = self.core.conversations.iter().find(|v| v.id() == id).map(|v| v.messages.len()) else { return };
-        for c in self.core.contacts.iter().filter(|c| self.our_party_id(c).is_some_and(|us| c.conversation(&us).id() == id)) {
+        let Some(rows) = self.conversations.iter().find(|v| v.id() == id).map(|v| v.messages.len()) else { return };
+        for c in self.contacts.iter().filter(|c| self.our_party_id(c).is_some_and(|us| c.conversation(&us).id() == id)) {
             // The row's full identity beside its table: handle_hash names the party id the tokens/tables derive from, first-met names the pinned device, state names the ceremony posture (the 2026-08-12 evening round: fp+table alone can't tell a stale-keyed self row, a debris row and a sibling apart).
             // The §4.2 owner claim, named (Emma's ghost, 2026-09-08: a one-device fleet rendered "secured on <phantom>" — a foreign/zero owner pubkey nobody could identify remotely because no log ever printed it).
             let detail = format!(
@@ -481,6 +499,9 @@ impl PhotonApp {
             crate::logf!("STORAGE: census — {} table {} holds {} row(s) in RAM after load{}", crate::fp(&c.handle_proof), hex::encode(&id.as_bytes()[..4]), rows, detail);
         }
     }
+}
+
+impl PhotonApp {
 
     /// The last conversation's rows landed: the PERF line, then the sweeps that are about every row at once.
     fn rows_all_landed(&mut self) {
@@ -512,9 +533,9 @@ impl PhotonApp {
             self.persist_conversation_signalled(id, rows);
         }
         for id in load.resends {
-            self.resend_held_rows(id);
+            self.core.resend_held_rows(id);
         }
-        self.purge_empty_self_stubs();
+        self.core.purge_empty_self_stubs();
         self.keep_trim("the rows loaded");
         // A Release armed while the rows loaded: its holdings check, refused then, runs now.
         if self.settings_removeshred_armed && self.core.holdings_check.is_none() {
@@ -525,18 +546,21 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// SELF-STUB PURGE: a non-sibling row carrying OUR handle_proof under a handle_hash that is NOT our identity pid is a corrupt self-contact stub — the source of the "CLUTCH offers toward its OWN identity" storm (ticketed 2026-08-07; the census caught THREE self rows on one desktop, 2026-08-11, two of them empty stubs spraying 573KB offers at the fleet's own contacts).
     /// Empty-conversation stubs only, so it waits for every row: a row that somehow holds messages is somebody's data and stays for a deliberate repair, never a boot-time sweep. The vault writes run off the UI thread.
     fn purge_empty_self_stubs(&mut self) {
-        let (Some(our_proof), Some(our_pid), Some(storage)) = (self.our_handle_proof(), self.own_party_id(), self.core.storage.clone()) else {
+        let (Some(our_proof), Some(our_pid), Some(storage)) = (self.our_handle_proof(), self.own_party_id(), self.storage.clone()) else {
             return;
         };
-        let stub_hashes: Vec<[u8; 32]> = (0..self.core.contacts.len())
+        let stub_hashes: Vec<[u8; 32]> = (0..self.contacts.len())
             .filter(|&ci| {
-                let c = &self.core.contacts[ci];
+                let c = &self.contacts[ci];
                 !c.is_sibling && c.handle_proof == our_proof && c.handle_hash != our_pid && self.conv_of(ci).map_or(true, |v| v.messages.is_empty())
             })
-            .map(|ci| self.core.contacts[ci].handle_hash)
+            .map(|ci| self.contacts[ci].handle_hash)
             .collect();
         if stub_hashes.is_empty() {
             return;
@@ -544,10 +568,9 @@ impl PhotonApp {
         for hh in &stub_hashes {
             crate::logf!("STORAGE: census — PURGING empty self-contact stub (key {}…) — its ceremony queue dies with it", hex::encode(&hh[..4]));
         }
-        self.core.contacts.retain(|c| !stub_hashes.contains(&c.handle_hash));
+        self.contacts.retain(|c| !stub_hashes.contains(&c.handle_hash));
         // Rewrite the index too, or the next launch resurrects the stubs from the list (same rule as the ostracism path).
         let index: Vec<crate::storage::contacts::ContactIdentity> = self
-            .core
             .contacts
             .iter()
             .filter(|c| !c.is_sibling)

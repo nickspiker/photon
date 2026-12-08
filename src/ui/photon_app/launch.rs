@@ -171,7 +171,7 @@ impl PhotonApp {
                 }
                 // An armed lock-out fires HERE and only here — the handle just proved itself. A different identity attesting (thief typing their own name) discards the arm instead: their lock was never this fleet's to execute.
                 if let Some((pk, armer_hp, name)) = self.core.pending_lock.take() {
-                    if data.handle_proof == armer_hp && self.is_alias_only_device(&pk) {
+                    if data.handle_proof == armer_hp && self.core.is_alias_only_device(&pk) {
                         // A Photon on the alias alone (a ferros one) is no member: the chain records its lock with LockListed and the list drops it (alias.rs).
                         crate::logf!("FLEET: {} lock out confirmed by the handle", name);
                         self.lock_out_alias_device(pk);
@@ -202,8 +202,8 @@ impl PhotonApp {
                     }
                 }
                 // Durable reconcile: re-push every locally-locked device to the worker now we're freshly online, so a lock whose immediate push failed (offline at lock time, stale-chain race) still reaches the worker before the stolen device could be wiped+reattested. Idempotent puts, and usually a no-op empty loop (most fleets lock nothing).
-                self.reconcile_worker_locks();
-                self.reconcile_worker_unlocks();
+                self.core.reconcile_worker_locks();
+                self.core.reconcile_worker_unlocks();
                 // Bind the device to this identity (docs/lifecycle.md D2): the v1 marker digests the MEMORY-HARD proof, so the busy check can never verify a cheap guess (the 2026-08-23 oracle fix). Idempotent on resume — which is also the self-heal that upgrades any legacy pid marker in the field. Cleared only by a wipe.
                 crate::storage::device_binding::bind(&data.handle_proof);
                 // UNATTENDED MODE: if the operator has opted this box into auto-attest-on-reboot, refresh the reboot capsule now that we hold a live session, so the NEXT reboot resumes without a handle. No-op (and the capsule is cleared) when the toggle is off — see refresh_reboot_capsule.
@@ -212,7 +212,7 @@ impl PhotonApp {
                 self.spawn_declare_device(&data.handle_proof);
                 self.spawn_scheme_refresh(&data.handle_proof);
                 // Photon's alias (PHOTON.md steps 1-2): the person key settled, the binding signed, this device in the alias's list. After the attest, when the chain is held and the fleet key in the vault.
-                self.spawn_alias_settle("attest");
+                self.core.spawn_alias_settle("attest");
                 self.core.pending_broadcast_signal = 1;
                 // Re-anchor the sticky-freshness timer off this fresh post so the periodic ensure doesn't immediately double-fire (and so a re-attest after a logout re-schedules cleanly rather than riding a stale pre-logout deadline).
                 self.core.next_session_broadcast = Some(
@@ -254,7 +254,7 @@ impl PhotonApp {
                 if let Some(k) = self.core.pending_fleet_key.take() {
                     // A fresh fleet key is an epoch-worthy edge: the next checkpoint folds it (rotation = the PCS boundary).
                     self.core.ckpt_mint_due = true;
-                    self.fleet_key_store(&k);
+                    self.core.fleet_key_store(&k);
                     self.add_fleet_key_edge();
                     crate::log("FLEET: stored fleet key recovered during pairing");
                 }
@@ -273,7 +273,7 @@ impl PhotonApp {
                 for incoming in &data.contacts {
                     // OLD-SELF IMPORT — MIGRATION-EXPIRES: 2027-02-01 (Nick 2026-10-27: "that import of old will be english only and version out in 12 versions, no reason to keep old non atoms around in the code"); grep the tag to find every piece.
                     // The retired self row never comes back from the cloud: the conversation with only us in it is an atom.
-                    if !incoming.is_sibling && self.own_party_id() == Some(incoming.handle_hash) {
+                    if !incoming.is_sibling && self.core.own_party_id() == Some(incoming.handle_hash) {
                         continue;
                     }
                     let dominated = self
@@ -294,7 +294,7 @@ impl PhotonApp {
                         self.core.contacts.len()
                     );
                     // Register the merged contacts' pubkeys so the checker answers their pings, and kick CLUTCH keygen for any that arrived Pending without keypairs. The resume path (load_all_contacts) already does this for locally-stored contacts, but cloud/FGTW-merged contacts land here AFTER that ran — without this they sit Pending forever with no keypairs, no offer, no connection (exactly what broke after a []n nuke wiped the local vault and contacts came back only via cloud).
-                    self.reseed_contact_pubkeys();
+                    self.core.reseed_contact_pubkeys();
                     // Kick at most ONE keygen now; the rest are serialized by spawn_next_pending_keygen (called each tick) so we never run two McEliece keygens at once — two in parallel on launch starved the UI thread (the "first launch hangs" symptom). The Pending + keyless contacts are picked up one at a time as each keygen completes.
                     self.spawn_next_pending_keygen();
                 }
@@ -312,10 +312,10 @@ impl PhotonApp {
                         merged_chains,
                         self.core.friendship_chains.len()
                     );
-                    self.update_sync_records();
+                    self.core.update_sync_records();
                 }
                 // Same flag-day edge as the resume path: contacts whose pre-v8 chains the worker's loader rejected re-clutch here.
-                self.reclutch_chainless_contacts("attest load");
+                self.core.reclutch_chainless_contacts("attest load");
                 // Conversations the load worker read from disk: adopt any we don't hold. Never clobber — an in-session conversation (rows landed while the worker ran) is fresher than its disk copy.
                 let mut merged_convs = 0usize;
                 // A resume's load read no rows (handle_query.rs): a conversation it adds comes rows_pending, for the rows worker.
@@ -350,7 +350,7 @@ impl PhotonApp {
                 self.fold_molecule_members("attest load");
                 // OLD-SELF IMPORT — MIGRATION-EXPIRES: 2027-02-01 (Nick 2026-10-27: "that import of old will be english only and version out in 12 versions, no reason to keep old non atoms around in the code"); grep the tag to find every piece.
                 // The old self conversation the worker handed over (it holds a photon and is no atom yet): founded in place as one, after the atoms (found_self_atom).
-                if let Some(us) = self.own_party_id() {
+                if let Some(us) = self.core.own_party_id() {
                     let nid = crate::types::Conversation::new([us]).id();
                     if let Some(pos) = self.core.conversations.iter().position(|v| v.id() == nid && !v.is_molecule()) {
                         let legacy = self.core.conversations.remove(pos);
@@ -402,10 +402,10 @@ impl PhotonApp {
                                 }
                             }
                             self.core.contacts.extend(siblings);
-                            self.reseed_contact_pubkeys();
+                            self.core.reseed_contact_pubkeys();
                         }
                     }
-                    self.fleet_chain_load();
+                    self.core.fleet_chain_load();
                     self.spawn_contact_fleet_refresh(vec![data.handle_proof]);
                 }
                 // Notes-to-self is not created here either — see the resume path. Adding yourself is a deliberate act.
@@ -533,14 +533,14 @@ impl PhotonApp {
                 contact.ceremony_owner =
                     self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
                 // Self-contact: same identity, no key exchange needed.
-                let is_self = self.own_party_id()
+                let is_self = self.core.own_party_id()
                     == Some(contact.handle_hash);
                 if is_self {
                     contact.clutch_state = crate::types::ClutchState::Complete;
                 }
                 let their_handle_proof = contact.handle_proof;
                 // Adding someone we once booted is the deliberate re-add: lift the boot, or the ledger would tombstone them again on the next push.
-                self.forget_booted(&their_handle_proof);
+                self.core.forget_booted(&their_handle_proof);
                 // THE CONSENT GATE (2026-08-25): adding is a LOCAL act awaiting reciprocation — no keygen, no 548KB offer, no key material toward someone who hasn't added us back. A few-hundred-byte KNOCK announces the intent; the ceremony arms only on the mutuality edge (their knock or offer token-matching this row). Self stays immediate (consent with yourself is a given).
                 if !is_self {
                     contact.consent_mutual = false;
@@ -552,13 +552,13 @@ impl PhotonApp {
                 );
                 self.core.contacts.push(contact);
                 // Register the new contact (and its fleet, once refreshed) so the checker answers pings/knocks/offers from any of its devices — receiving from someone WE added is always legitimate.
-                self.reseed_contact_pubkeys();
+                self.core.reseed_contact_pubkeys();
                 self.spawn_contact_fleet_refresh(vec![their_handle_proof]);
                 if !is_self {
                     let ci = self.core.contacts.len() - 1;
-                    self.send_friend_knock(ci);
+                    self.core.send_friend_knock(ci);
                     // THEIR KNOCK CAME FIRST (Jeff's log 2026-10-01): they added us before we added them, so their knock arrived as a stranger's and only its token survived. This add is the mutuality edge in that order — our knock just went out so their side flips too, and consent here lets the keygen queue arm the ceremony.
-                    if let Some(us) = self.own_party_id() {
+                    if let Some(us) = self.core.own_party_id() {
                         let token = crate::crypto::clutch::derive_conversation_token(&[us, self.core.contacts[ci].handle_hash]);
                         if let Some(pos) = self.core.stranger_knocks.iter().position(|t| *t == token) {
                             self.core.stranger_knocks.remove(pos);

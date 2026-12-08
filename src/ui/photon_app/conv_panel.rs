@@ -31,7 +31,7 @@ impl PhotonApp {
             return None;
         }
         let c = self.core.contacts.get(self.active_contact()?)?;
-        if c.is_sibling || self.our_party_id(c).is_none_or(|us| c.remote_count(&us) == 0) {
+        if c.is_sibling || self.core.our_party_id(c).is_none_or(|us| c.remote_count(&us) == 0) {
             return None;
         }
         Some(c.handle_hash)
@@ -87,17 +87,17 @@ impl PhotonApp {
     /// THE PERSON, from the People list (docs/conversations.md D8, revised 2026-10-29: "people shows atoms and molecules"): their page — who they are, what they share, Message, Boot — instead of the conversation itself.
     /// The page draws inside the panel, which reads the active conversation, so the pair conversation is held active WITHOUT the open's side effects: no clearer claim, no unread cleared — looking at a person is not reading your conversation with them.
     pub(super) fn open_person_page(&mut self, ci: usize) {
-        let Some(id) = self.core.contacts.get(ci).and_then(|c| self.our_party_id(c).map(|us| c.conversation(&us).id())) else {
+        let Some(id) = self.core.contacts.get(ci).and_then(|c| self.core.our_party_id(c).map(|us| c.conversation(&us).id())) else {
             return;
         };
-        if !self.ensure_conversation(id) {
+        if !self.core.ensure_conversation(id) {
             return;
         }
         self.set_active_conversation(Some(id));
         // Looking at someone makes their presence matter now, as entering a conversation does.
         self.core.contacts[ci].ping_backoff = 0;
         self.core.contacts[ci].last_pinged = None;
-        self.ping_contact(ci);
+        self.core.ping_contact(ci);
         self.want_avatar_peers_first(ci);
         let party = self.core.contacts[ci].handle_hash;
         self.goto_conversation_page(ConversationPage::Person(party));
@@ -125,7 +125,7 @@ impl PhotonApp {
         self.disarm_conversation_panel();
         self.state = AppState::Conversation;
         if let Some(id) = self.active_conversation {
-            self.clear_unread_of(id);
+            self.core.clear_unread_of(id);
         }
         self.reset_contact_ping_backoff();
     }
@@ -184,7 +184,7 @@ impl PhotonApp {
             }
             SLOT_MUTE => {
                 if let Some(gid) = gid {
-                    self.toggle_molecule_mute(gid);
+                    self.core.toggle_molecule_mute(gid);
                 }
             }
             SLOT_RENAME => {
@@ -196,7 +196,7 @@ impl PhotonApp {
             }
             SLOT_AVATAR => {
                 // Android: the system picker, its pick routed to this group (set_avatar_from_file). Desktop: a picture is dropped, never picked — say so.
-                if let Some(gid) = gid.filter(|g| !self.molecule_is_left(g)) {
+                if let Some(gid) = gid.filter(|g| !self.core.molecule_is_left(g)) {
                     #[cfg(target_os = "android")]
                     {
                         self.change_focus(None);
@@ -245,7 +245,7 @@ impl PhotonApp {
                     self.contact_boot_armed = false;
                     if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == party && !c.is_sibling) {
                         let was_open = self.active_contact() == Some(ci) && gid.is_none();
-                        if self.boot_contact(ci) {
+                        if self.core.boot_contact(ci) {
                             if was_open {
                                 // The conversation was the friendship (until pair conversations outlive their bonds, docs/conversations.md Phase 3): it went with them.
                                 self.set_active_conversation(None);

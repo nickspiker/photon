@@ -94,7 +94,7 @@ impl PhotonApp {
     /// The space edges, once per tick: the first tick with a session looks once, and a landed reading is acted on. True when something changed.
     pub(super) fn drain_space(&mut self) -> bool {
         // The launch look waits for the rows (rows_load.rs): letting go of recordings needs every one of them in view.
-        if !self.core.space_launch_checked && self.core.session.is_some() && self.core.fleet_settings.is_some() && !self.rows_loading() {
+        if !self.core.space_launch_checked && self.core.session.is_some() && self.core.fleet_settings.is_some() && !self.core.rows_loading() {
             self.core.space_launch_checked = true;
             self.space_check("session up");
             self.keep_trim("session up");
@@ -106,13 +106,16 @@ impl PhotonApp {
         };
         let Some(reading) = landed else { return false };
         self.core.space_rx = None;
-        self.space_apply(reading);
+        self.core.space_apply(reading);
         if std::mem::take(&mut self.core.space_recheck) {
             self.space_check("again, an edge came in during the last look");
         }
         true
     }
 
+}
+
+impl super::app_core::Core {
     fn space_apply(&mut self, reading: Option<SpaceReading>) {
         let Some(r) = reading else {
             crate::log("SPACE: the disk could not be read — no change");
@@ -120,7 +123,7 @@ impl PhotonApp {
         };
         let need = shortfall(&r);
         let short = need > 0;
-        if short != self.core.space_short {
+        if short != self.space_short {
             crate::logf!(
                 "SPACE: {} free of {} on the vault's volume, {} dead inside the vault — {}",
                 r.disk_free,
@@ -129,11 +132,11 @@ impl PhotonApp {
                 if short { "below the floor: recordings stop coming in" } else { "above the floor: recordings come in again" }
             );
             if !short {
-                self.core.replicate_dirty = true;
+                self.replicate_dirty = true;
             }
         }
-        self.core.space_short = short;
-        if !short || self.core.space_sweep.is_some() {
+        self.space_short = short;
+        if !short || self.space_sweep.is_some() {
             return;
         }
         // Short, but the rows still load after Ready (rows_load.rs): which recordings are oldest is unknown until they land, and the last landing looks again.
@@ -141,13 +144,12 @@ impl PhotonApp {
             return;
         }
         let recs: Vec<(i64, [u8; 32], u64)> = self
-            .core
             .conversations
             .iter()
             .flat_map(|c| c.messages.iter())
             .filter(|m| !m.deleted && m.is_wave_recording() && m.star_osc <= 0)
             .filter_map(|m| m.file.as_ref().map(|f| (m.timestamp, f.addr(), f.size)))
-            .filter(|(_, h, _)| !self.core.space_evicted.contains(h) && crate::storage::blob_present_known(h) == Some(true))
+            .filter(|(_, h, _)| !self.space_evicted.contains(h) && crate::storage::blob_present_known(h) == Some(true))
             .collect();
         let candidates = pick(recs, need);
         if candidates.is_empty() {
@@ -155,14 +157,13 @@ impl PhotonApp {
             return;
         }
         let siblings: Vec<[u8; 32]> = self
-            .core
             .contacts
             .iter()
             .filter(|c| c.is_sibling && !c.locked_out && c.is_online)
             .filter_map(|c| c.device_key())
             .collect();
-        let key = self.core.fleet_key_ram.lock().ok().and_then(|g| *g);
-        let me = self.core.device_keypair.as_ref().map(|kp| (kp.public.to_bytes(), *kp.secret.as_bytes()));
+        let key = self.fleet_key_ram.lock().ok().and_then(|g| *g);
+        let me = self.device_keypair.as_ref().map(|kp| (kp.public.to_bytes(), *kp.secret.as_bytes()));
         let (Some(key), Some((pk, sk)), false) = (key, me, siblings.is_empty()) else {
             crate::logf!("SPACE: {} bytes short — no sibling online to confirm a second copy, so every recording stays", need);
             return;
@@ -175,11 +176,14 @@ impl PhotonApp {
             Ok(frame) => {
                 crate::logf!("SPACE: {} bytes short — asking {} sibling(s) which of the {} oldest recordings they hold", need, siblings.len(), candidates.len());
                 self.dispatch_frame_to_sibling(frame, None);
-                self.core.space_sweep = Some(SpaceSweep { nonce, candidates, asked: siblings, need, freed: 0 });
+                self.space_sweep = Some(SpaceSweep { nonce, candidates, asked: siblings, need, freed: 0 });
             }
             Err(e) => crate::logf!("SPACE: ask build failed: {}", e),
         }
     }
+}
+
+impl PhotonApp {
 
     /// A sibling's answer to the eviction ask: every candidate it holds may go here, oldest first, until the shortfall is covered. True when it was ours.
     pub(super) fn space_answer(&mut self, nonce: [u8; 32], sealed: &[u8], from: [u8; 32]) -> bool {
@@ -253,14 +257,16 @@ impl PhotonApp {
             fs.set_link(EVICTED, false, now);
         }
         if fs.set(EVICTED, vsf::VsfType::hR(list.concat()), now) {
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// The evicted list as stored (absent = none), read where settings apply.
     pub(super) fn load_space_evicted(&mut self) {
-        self.core.space_evicted = self
-            .core
+        self.space_evicted = self
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.device_local(EVICTED))

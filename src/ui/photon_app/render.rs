@@ -96,7 +96,7 @@ fn clip_to_damage(clip: fluor::paint::Clip, hinted: bool, rects: &[fluor::canvas
     fluor::paint::Clip::new(damage.x0, damage.y0, damage.x1, damage.y1)
 }
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// The contacts screen's drawn title: how many devices answer. Read by the render and by the tick, which sets it on the chrome BEFORE the frame's damage is decided, so a count that moves at rest repaints the title's band alone (a title set during the render landed after the damage and showed only when something else redrew there; ferros Pro 2026-11-17).
     pub(super) fn ready_title(&self) -> String {
         // A safe circle's orb (ferros) has no title beside it, exactly as the render's title says, so the tick and the render set the same string.
@@ -105,9 +105,8 @@ impl PhotonApp {
             return String::new();
         }
         // Nodes, not people (Nick 2026-11-29: "it need not say 7 peers, it need say 16 nodes, or however many devices answer"): every device the phonebook has heard from within its freshness window, our siblings included, this device not.
-        let own_device = self.core.device_keypair.as_ref().map(|kp| kp.public.to_bytes());
+        let own_device = self.device_keypair.as_ref().map(|kp| kp.public.to_bytes());
         let n = self
-            .core
             .handle_query
             .as_ref()
             .and_then(|hq| hq.get_transport())
@@ -115,6 +114,9 @@ impl PhotonApp {
             .unwrap_or(0);
         tr(Msg::NodesOnline(n)).into_owned()
     }
+}
+
+impl PhotonApp {
 
     /// The full frame paint — the body of [`FluorApp::render`], verbatim; the trait method in `driver.rs` delegates here so the paint code can live in its own file.
     pub(super) fn render_frame(&mut self, target: &mut [Px], ctx: &mut Context) {
@@ -235,23 +237,23 @@ impl PhotonApp {
             .map(|gi| self.core.molecule_rosters[gi].1.members.values().map(|m| (m.party, if m.name.is_empty() { tr(Msg::PendingMember).into_owned() } else { m.name.clone() })).collect())
             .unwrap_or_default();
         // THE DELIVERY RING (Nick 2026-10-25: "equal segments per identity, consistent for 1 or 1000"), snapshotted pre-chrome: the conversation's people in join order, and the stamps of our rows that have not left this device yet.
-        let ring_us: [u8; 32] = self.own_party_id().unwrap_or([0u8; 32]);
+        let ring_us: [u8; 32] = self.core.own_party_id().unwrap_or([0u8; 32]);
         let ring_parties: Vec<[u8; 32]> = match (active_gi, self.active_conversation) {
             (Some(gi), _) => self.core.molecule_rosters[gi].1.join_order(),
             (None, Some(id)) => {
-                let mut v = self.members_of(id);
+                let mut v = self.core.members_of(id);
                 v.sort_unstable();
                 v
             }
             _ => Vec::new(),
         };
         // A fleet of one has no sibling to hold a row: this device IS the fleet, so our wedge is our colour at once.
-        let ring_fleet_of_one = !self.has_usable_sibling();
+        let ring_fleet_of_one = !self.core.has_usable_sibling();
         let compose_ready = self.compose_ready();
         // Prompt-gate snapshot (same pre-chrome discipline): bridge command in flight → the send arrow dims and submit refuses.
         let bridge_held = active_ci.map_or(false, |ci| {
             self.core.contacts.get(ci).map_or(false, |c| c.is_sibling)
-                && self.bridge_inflight_target(ci).is_some()
+                && self.core.bridge_inflight_target(ci).is_some()
         });
         // The ranked reaction strip, same pre-chrome discipline (reads fleet settings thru &self). Cheap: a prefix scan of the settings map.
         let ranked_reactions = self.ranked_reactions();
@@ -272,7 +274,7 @@ impl PhotonApp {
                 .map(|h| h.title.clone())
                 .unwrap_or_else(|| tr(Msg::ConversationTitle).into_owned())
         } else if matches!(self.state, AppState::Ready) {
-            self.ready_title()
+            self.core.ready_title()
         } else if matches!(self.state, AppState::Settings(_)) {
             // The settings screen draws its own "Settings" heading in the header band — a chrome title would double up behind it (portrait showed "‹ Network" bleeding thru the heading).
             String::new()
@@ -365,7 +367,7 @@ impl PhotonApp {
             }
             // While naming a new atom the list is the member picker: us, then the people — no conversations, no invitations.
             let rf = if self.atom_naming { ReadyFilter::People } else { self.ready_filter };
-            let us_pid = self.own_party_id().unwrap_or([0u8; 32]);
+            let us_pid = self.core.own_party_id().unwrap_or([0u8; 32]);
             // The strip's height as last measured (wrapped pills push the first row down), one row until first drawn.
             let strip_h: isize = if self.ready_strip_h > 0.0 { self.ready_strip_h.ceil() as isize } else { row_h };
             let block_h: isize = strip_h
@@ -386,7 +388,7 @@ impl PhotonApp {
                     .molecule_rosters
                     .iter()
                     .enumerate()
-                    .filter(|(_, (g, r))| !self.atom_naming && !self.molecule_is_left(g) && super::ready_admits_group(rf, r.standing().len()) && (filter.is_empty() || r.display_title().to_lowercase().contains(&filter)))
+                    .filter(|(_, (g, r))| !self.atom_naming && !self.core.molecule_is_left(g) && super::ready_admits_group(rf, r.standing().len()) && (filter.is_empty() || r.display_title().to_lowercase().contains(&filter)))
                     .map(|(gi, _)| contact_row_height(row_h, lines_by_gi[gi].len()))
                     .sum::<isize>()
                 // Invitations show under All and alone under Invitations — never among the people.
@@ -481,16 +483,16 @@ impl PhotonApp {
         // The launch form's lift: the keyboard, plus the permanence warning under the button while it shows (input.rs `launch_lift_below`).
         let launch_lift = ime_lift + self.launch_lift_below(buf_w, buf_h, ctx.viewport.ru);
         // Same hoist for the Fleet page's locked set (treat-as-stolen rows): the row loop can't re-borrow self.
-        let fleet_locked_set = self.locked_devices();
+        let fleet_locked_set = self.core.locked_devices();
         // And which rows are Photons on the alias alone (Lock out, never Revoke), and whether this one is (its About page signs it out).
-        let alias_only_set: Vec<[u8; 32]> = self.alias_listed_devices().into_iter().chain(self.core.chain_listed_locked.iter().copied()).filter(|d| self.is_alias_only_device(d)).collect();
-        let alias_alone = self.alias_alone();
+        let alias_only_set: Vec<[u8; 32]> = self.core.alias_listed_devices().into_iter().chain(self.core.chain_listed_locked.iter().copied()).filter(|d| self.core.is_alias_only_device(d)).collect();
+        let alias_alone = self.core.alias_alone();
         let fleet_schemes = self.core.fleet_schemes.clone();
         // Hoisted for the wave overlay (the chrome borrow below outlives it): SHOW the ☎ pill for any real friend conversation (discoverable, dimmed when it can't connect); ENABLE it only when the friend is online with a usable chain. Also whether a wave is live (phase + peer name for the bar). All read before the chrome `as_mut` since the overlay draws early, under-blend-topmost, on every screen.
         // A MOLECULE waves too (docs/group-waves.md): the pill shows once the conversation stands, and lights when any other standing member is online.
         let molecule_wave = conv_hdr.as_ref().filter(|h| h.roster).map(|h| (h.woven, h.woven && h.online));
         // A wave already running in this group that we are not in: the pills JOIN it (late, or again after leaving) instead of starting one.
-        let group_joinable = active_gi.is_some_and(|gi| self.live_group_wave_joinable(gi));
+        let group_joinable = active_gi.is_some_and(|gi| self.core.live_group_wave_joinable(gi));
         let wave_pill_show = self
             .active_contact()
             .and_then(|ci| self.core.contacts.get(ci))
@@ -505,7 +507,7 @@ impl PhotonApp {
                 !c.is_sibling && c.is_online && (c.chain_woven || c.friendship_id.is_some()) && !c.validated_path.is_some_and(|(a, _)| a != crate::network::status::RELAY_ADDR)
             })
             // A group the same (2026-11-01): standing with members online, but none on a direct path, reads "no direct path" and stays dimmed.
-            || (molecule_wave.is_some_and(|(_, on)| on) && !active_gi.is_some_and(|gi| self.molecule_direct_path(gi)));
+            || (molecule_wave.is_some_and(|(_, on)| on) && !active_gi.is_some_and(|gi| self.core.molecule_direct_path(gi)));
         let wave_pill_enabled = self
             .active_contact()
             .and_then(|ci| self.core.contacts.get(ci))
@@ -545,7 +547,7 @@ impl PhotonApp {
                     } else {
                         0
                     };
-                    (phase, self.group_wave_title().unwrap_or_else(|| "?".into()), true, self.group_wave_face(), dur)
+                    (phase, self.core.group_wave_title().unwrap_or_else(|| "?".into()), true, self.core.group_wave_face(), dur)
                 })
             });
         // Ringing shows a SECOND action (Decline) beside the primary — hoisted so the paint and its hit claim read one phase.
@@ -563,10 +565,10 @@ impl PhotonApp {
         // Duration string hoisted BEFORE the chrome borrow (`fmt_duration` reads `&self`; the `&mut self.chrome` borrow below would otherwise block it). Used by the full-screen timer + the Ended summary.
         let wave_dur_str = wave_overlay
             .as_ref()
-            .map(|t| self.fmt_duration(t.4))
+            .map(|t| self.core.fmt_duration(t.4))
             .unwrap_or_default();
         // Receive-drought state for the Active status line (wave_drought_tick owns the flag).
-        let wave_reconnecting = self.core.active_wave.as_ref().is_some_and(|c| c.reconnecting) || self.group_reconnecting();
+        let wave_reconnecting = self.core.active_wave.as_ref().is_some_and(|c| c.reconnecting) || self.core.group_reconnecting();
         // Fleet wave-presence chip text, hoisted like the duration (machine_name reads &self): shown only in the chip's own conversation, only while THIS device has no wave UI of its own.
         let fleet_chip_text: Option<String> = self.core.fleet_wave_elsewhere.and_then(|(_, dev, chip_peer)| {
             if self.core.active_wave.is_some() || !matches!(self.state, AppState::Conversation) {
@@ -593,10 +595,10 @@ impl PhotonApp {
         let wave_phase_now = wave_overlay.as_ref().map(|o| o.0);
         let wave_live = matches!(wave_phase_now, Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing));
         let group_layout = self.core.group_wave.is_some();
-        let group_beaming = self.group_beaming();
+        let group_beaming = self.core.group_beaming();
         // The Beam page reads this inside the chrome borrow.
-        let beam_follows = self.beam_follows_fleet();
-        let roll = if wave_fullscreen && group_layout { self.group_roll() } else { Vec::new() };
+        let beam_follows = self.core.beam_follows_fleet();
+        let roll = if wave_fullscreen && group_layout { self.core.group_roll() } else { Vec::new() };
         // A PICTURE IS UP when someone else's is (Nick 2026-10-14: "we don't need the ripple effect or the avatars on beam. just the buttons"): the peer's on a pair, any other member's on a group.
         // Our own camera alone is only the inset (or our own tile), so the avatars stay until theirs arrives.
         let picture_up = wave_fullscreen
@@ -790,7 +792,7 @@ impl PhotonApp {
         // A zoom's change to the scroll is held out of the roll (`noise_pin`), so a pinch leaves the noise still under the fingers.
         // ONE CLEAN FIELD (owner 2026-11-21: "that galois should be clean for the whole screen"): one offset for the whole screen, the main pane's (`noise_scroll`), with no split at a pinned box or between Settings' rail and content.
         // A frame that draws only part of the screen lays the noise where the rest of the screen already shows it (`noise_drawn`), moved by the frame's memmove when it rides one; damage_rect makes a frame whole when the offset moved any other way, and should one still arrive here, the noise keeps the offset on screen and the next frame is drawn whole.
-        let noise_want = (self.noise_scroll(), self.noise_base());
+        let noise_want = (self.noise_scroll(), self.core.noise_base());
         // Every pixel drawn: the frame is one rect, the whole of it (a memmove frame names several rects, whose box may be the whole frame while the pane between them is only moved).
         let whole_frame = ctx.damage_rects() == [fluor::canvas::PixelRect::new(0, 0, buf_w, buf_h)];
         // The memmove this frame rides: the shift damage_rect armed, as the host says it applied it (`ctx.scroll`), never inferred from the damage's shape.
@@ -812,18 +814,18 @@ impl PhotonApp {
         // The Security page's model (fgtw::security), the name of each device its rows name, and the act under way with its device's name — hoisted here for the same reason as the scroll above: the pills draw inside the chrome borrow, and asking `self` a question there is a second borrow.
         let security_view = matches!(self.state, AppState::Settings(SettingsPage::Security)).then(|| {
             let (intro, rows) = self.security_model();
-            let names: Vec<String> = rows.iter().map(|r| self.security_device_name(r.act)).collect();
-            let status = self.security_page.status().map(|s| (s, self.security_device_name(s.act)));
+            let names: Vec<String> = rows.iter().map(|r| self.core.security_device_name(r.act)).collect();
+            let status = self.security_page.status().map(|s| (s, self.core.security_device_name(s.act)));
             (intro, rows, names, status)
         });
         // The standing bands are computed BEFORE the chrome borrow (they read plain state), then painted by a free fn on the two screens that show them.
         let standing_bands = self.standing_bands();
         let link_btn_visible = self.compose_link_available();
         // Our party id, asked before the chrome borrow for the same reason.
-        let own_pid = self.own_party_id();
-        let messenger_root = self.messenger_root();
+        let own_pid = self.core.own_party_id();
+        let messenger_root = self.core.messenger_root();
         // The Vault page's limits switch (keep.rs), asked before the chrome borrow likewise.
-        let keep_follows = self.keep_follows_fleet();
+        let keep_follows = self.core.keep_follows_fleet();
         let Some(chrome) = self.chrome.as_mut() else {
             return;
         };
@@ -8158,7 +8160,7 @@ impl PhotonApp {
         }
         // Update available: persistent, and ONLY while automatic checking is on — a user who turned the check off asked not to be told (Nick 2026-09-09).
         if let Some(ver) = self.core.update_available {
-            if self.auto_updates_enabled() && ver != crate::network::updates::our_version() {
+            if self.core.auto_updates_enabled() && ver != crate::network::updates::our_version() {
                 v.push((tr(Msg::UpdateAvailableToast(&dozenal_version_tuple(ver))).into_owned(), *theme::SEARCH_FOUND_COLOUR));
             }
         }
@@ -8238,9 +8240,9 @@ impl PhotonApp {
             molecule_hit_base: self.molecule_hit_base,
         };
         // The same party id the row loop colours by (`own_pid`, zero before a session).
-        let us = self.own_party_id().unwrap_or([0u8; 32]);
+        let us = self.core.own_party_id().unwrap_or([0u8; 32]);
         Some(match key {
-            RingKey::Contact(id) => RowView::of_contact(&rctx, self.ci_of(id)?, &us).ring,
+            RingKey::Contact(id) => RowView::of_contact(&rctx, self.core.ci_of(id)?, &us).ring,
             RingKey::Group(gid) => RowView::of_group(&rctx, self.core.molecule_rosters.iter().position(|(g, _)| g == gid)?, &us).ring,
         })
     }

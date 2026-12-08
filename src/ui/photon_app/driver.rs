@@ -595,7 +595,7 @@ impl FluorApp<Px> for PhotonApp {
             {
                 self.broadcast_focus_claim(true);
                 if let Some(id) = self.active_conversation {
-                    self.clear_unread_of(id);
+                    self.core.clear_unread_of(id);
                 }
             }
         } else {
@@ -615,7 +615,7 @@ impl FluorApp<Px> for PhotonApp {
             );
             // Quit is a flush edge for DATA first: block until the message/chains writers land their queues (the 2026-09-02 vanish — a queued self row died with the process), THEN flush the log batch (field 2026-08-21: freshly-recreated hang evidence evaporated on close because only panic/background/submit flushed).
             self.flush_draft();
-            self.drain_durable_writers();
+            self.core.drain_durable_writers();
             crate::flush_log_buffer();
             return false;
         }
@@ -628,7 +628,7 @@ impl FluorApp<Px> for PhotonApp {
         } else {
             // Same drain + flush edge as the deliberate-quit path above — non-resident close exits the process.
             self.flush_draft();
-            self.drain_durable_writers();
+            self.core.drain_durable_writers();
             crate::flush_log_buffer();
             false
         }
@@ -970,10 +970,10 @@ impl FluorApp<Px> for PhotonApp {
             if matches!(self.state, AppState::Settings(_)) {
                 self.change_focus(None);
                 // Back returns to the screen the orb opened settings FROM: Ready when attested, else the Launch/attest screen (pre-attest the orb opens About/Updates over Launch, so back must land there, not a Ready that doesn't exist yet).
-                self.state = if self.signed_in() {
+                self.state = if self.core.signed_in() {
                     AppState::Ready
                 } else {
-                    self.not_signed_in_screen()
+                    self.core.not_signed_in_screen()
                 };
                 ctx.window.request_redraw();
                 return EventResponse::Handled;
@@ -1053,11 +1053,11 @@ impl FluorApp<Px> for PhotonApp {
                                         !*is_self
                                             && !*retired
                                             && *rpk != pk
-                                            && !self.is_locked_device(rpk)
+                                            && !self.core.is_locked_device(rpk)
                                     })
                                     .count();
                                 // A Photon on the alias alone is locked out for good and never reinstates anything, so its confirm says Lock out and carries no last-unlocker warning.
-                                let words = if self.is_alias_only_device(&pk) { tr(Msg::ConfirmLockOut(&name)) } else { tr(Msg::ConfirmRevoke { name: &name, last_unlocker: other_live == 0 }) }.into_owned();
+                                let words = if self.core.is_alias_only_device(&pk) { tr(Msg::ConfirmLockOut(&name)) } else { tr(Msg::ConfirmRevoke { name: &name, last_unlocker: other_live == 0 }) }.into_owned();
                                 self.confirm_by_attest(pk, name, false, words);
                             } else {
                                 self.fleet_lock_armed = Some(pk);
@@ -1070,7 +1070,7 @@ impl FluorApp<Px> for PhotonApp {
                         if let Some((pk, _, _, true, name, _, _, _)) = devices.get(idx).cloned() { // WHY/PROOF: the device rows are rebuilt each frame; a hit from the frame the human saw can outlive a device leaving the list
                             if self.fleet_release_armed == Some(pk) {
                                 self.fleet_release_armed = None;
-                                let hp = self.our_handle_proof();
+                                let hp = self.core.our_handle_proof();
                                 if let (Some(hp), Some(kp)) = (hp, self.core.device_keypair.clone()) {
                                     match crate::network::fgtw::fleet::release_device(&kp, &hp, &pk)
                                     {
@@ -1127,7 +1127,7 @@ impl FluorApp<Px> for PhotonApp {
                         tohu::clear_session();
                         self.core.session = None;
                         self.core.private_s = crate::crypto::blind::PrivateS::None;
-                        self.state = self.not_signed_in_screen();
+                        self.state = self.core.not_signed_in_screen();
                         self.clear_handle_for_reproof();
                         crate::log("SECURITY: kill — session cleared, vault kept; ending the process");
                         crate::flush_log_buffer();
@@ -1317,7 +1317,7 @@ impl FluorApp<Px> for PhotonApp {
                         // The passless weblink → system browser, every platform thru the one opener (Android rides the Kotlin Intent bridge now).
                         open_url_in_browser("https://passless.org/");
                         crate::log("ABOUT: passless.org link tapped");
-                    } else if slot == 5 && self.alias_alone() {
+                    } else if slot == 5 && self.core.alias_alone() {
                         // Photon on the alias alone signs itself out (two taps): the list without it, then its state here discarded (alias.rs).
                         self.alias_sign_out_tap();
                     }
@@ -1330,7 +1330,7 @@ impl FluorApp<Px> for PhotonApp {
                         }
                     } else if slot >= 2 {
                         if let Some(gid) = self.core.molecule_rosters.get((slot - 2) as usize).map(|(g, _)| *g) {
-                            self.toggle_molecule_mute(gid);
+                            self.core.toggle_molecule_mute(gid);
                         }
                     }
                     ctx.window.request_redraw();
@@ -1490,7 +1490,7 @@ impl FluorApp<Px> for PhotonApp {
         if matches!(self.state, AppState::Conversation) && !self.wave_screen() && self.msg_hit_base != HIT_NONE {
             if hit_id == self.msg_copy_id && hit_id != HIT_NONE {
                 if let Some((sci, ts, out)) = self.strip_target() {
-                    let text_opt = self.conv_by_id(sci).and_then(|v| {
+                    let text_opt = self.core.conv_by_id(sci).and_then(|v| {
                         v.messages
                             .iter()
                             .find(|m| m.timestamp == ts && m.is_outgoing == out)
@@ -1529,7 +1529,7 @@ impl FluorApp<Px> for PhotonApp {
                         self.mark_dirty();
                     } else if let Some(glyph) = self.react_strip_glyphs.get(slot).cloned() {
                         let ours: Option<String> =
-                            self.conv_by_id(sci).and_then(|v| v.current_reaction(ts, true));
+                            self.core.conv_by_id(sci).and_then(|v| v.current_reaction(ts, true));
                         let toggled_off = ours.as_deref() == Some(glyph.as_str());
                         let body = if toggled_off {
                             String::new()
@@ -1567,7 +1567,7 @@ impl FluorApp<Px> for PhotonApp {
                         // LOFT (slot 12): shred the LOCAL blob only — no tombstone, no marker, no sibling push; the row stays and its pill flips to fetch. Incoming pigeons only (the sender's fleet holds the original).
                         12 => {
                             let names = self
-                                .conv_by_id(sci)
+                                .core.conv_by_id(sci)
                                 .and_then(|c| c.messages.iter().find(|m| m.timestamp == ts && m.is_outgoing == out && !m.is_outgoing && !m.deleted))
                                 .and_then(|m| m.file.as_ref().map(|f| f.stored_names()));
                             if let Some(names) = names {
@@ -1580,7 +1580,7 @@ impl FluorApp<Px> for PhotonApp {
                         // PLAY / STOP the wave's recording (slot 11): the only way a wave starts playing.
                         11 => {
                             // The RECORDING row specifically ("wave.audio") — three rows reference a wave (the recording, our wave.env, the PEER's wave.env off the friend chain), and the first-match finder used to grab an env row in the minute before the transcode landed, toasting "fetching from your devices" at a wave whose recording was right here (Nick, 2026-09-13).
-                            let rec_hash = self.conv_by_id(sci).and_then(|v| {
+                            let rec_hash = self.core.conv_by_id(sci).and_then(|v| {
                                 v.messages.iter().find(|m| !m.deleted && matches!(m.reference, Some((crate::types::RefKind::Wave, t)) if t == ts) && m.is_wave_recording()).and_then(|m| m.file_parts().map(|(h, _, _)| h))
                             });
                             if let Some(hash) = rec_hash {
@@ -1595,12 +1595,12 @@ impl FluorApp<Px> for PhotonApp {
                             self.mark_dirty();
                         }
                         9 => {
-                            if let Some(hash) = self.conv_by_id(sci).and_then(|c| c.messages.iter().find(|m| m.timestamp == ts && m.is_outgoing == out)).and_then(|m| m.file_parts()).map(|(h, _, _)| h) {
+                            if let Some(hash) = self.core.conv_by_id(sci).and_then(|c| c.messages.iter().find(|m| m.timestamp == ts && m.is_outgoing == out)).and_then(|m| m.file_parts()).map(|(h, _, _)| h) {
                                 match self.music_play.as_ref().filter(|m| m.hash == hash) {
                                     Some(m) => m.toggle(),
                                     None => {
                                         let dur = self.wave_env.get(&hash).and_then(|o| o.as_ref()).and_then(|envs| envs.first()).map(|e| e.bins as f32 * e.samples_per_bin as f32 / e.sample_rate.max(1) as f32).unwrap_or(0.0); // WHY/PROOF: the sample rate is the envelope blob's header — file data; the duration divides by it
-                                        let bytes = self.messenger_root().and_then(|seed| crate::storage::blob_load(&seed, &hash));
+                                        let bytes = self.core.messenger_root().and_then(|seed| crate::storage::blob_load(&seed, &hash));
                                         self.music_play = bytes.and_then(|b| super::music_play::MusicPlay::start(hash, b, dur));
                                     }
                                 }
@@ -1609,7 +1609,7 @@ impl FluorApp<Px> for PhotonApp {
                         }
                         // ★ toggle (slot 10): stamp the toggle with now — larger |osc| wins the merge, so the latest choice propagates fleet-wide.
                         10 => {
-                            if let Some(conv) = self.conv_by_id_mut(sci) {
+                            if let Some(conv) = self.core.conv_by_id_mut(sci) {
                                 if let Some(m) = conv.messages.iter_mut().find(|m| m.timestamp == ts && m.is_outgoing == out) {
                                     let now = vsf::eagle_time_oscillations();
                                     m.star_osc = if m.star_osc > 0 { -now } else { now };
@@ -1634,7 +1634,7 @@ impl FluorApp<Px> for PhotonApp {
                         }
                         // EDIT = supersede-by-reference: prefill the box with the target's CURRENT body (respecting prior edits), arm the target, and the send button becomes a check mark. The original row never mutates — its content is braid key material (strands resolve stored content by eagle_time), so the correction rides as its own referencing row.
                         1 => {
-                            let body: Option<String> = self.conv_by_id(sci).and_then(|v| {
+                            let body: Option<String> = self.core.conv_by_id(sci).and_then(|v| {
                                 v.latest_edit_for(ts).map(|(_, b)| b).or_else(|| {
                                     v.messages
                                         .iter()
@@ -1655,18 +1655,18 @@ impl FluorApp<Px> for PhotonApp {
                         }
                         // RESEND: manually re-fire an undelivered outgoing at its ORIGINAL timestamp (identity preserved — every member dedups + re-ACKs, so this is always safe), in any conversation; a device that cannot reach anyone re-pushes thru the fleet instead.
                         2 => {
-                            let row = self.conv_by_id(sci).and_then(|v| v.messages.iter().find(|m| m.timestamp == ts && m.is_outgoing == out && !m.delivered).cloned());
+                            let row = self.core.conv_by_id(sci).and_then(|v| v.messages.iter().find(|m| m.timestamp == ts && m.is_outgoing == out && !m.delivered).cloned());
                             if let Some(row) = row {
                                 // A conversation with nobody else in it: delivery IS the disk write (write-confirm-then-send, 2026-08-21), so resend retries the SIGNALLED persist — the verdict flips it bright or toasts the refusal again. Re-pushing a never-durable row to siblings is exactly the amplification the law forbids.
-                                let us = self.own_party_id();
-                                let alone = us.is_some_and(|us| self.conv_by_id(sci).is_some_and(|v| v.remote_count(&us) == 0));
+                                let us = self.core.own_party_id();
+                                let alone = us.is_some_and(|us| self.core.conv_by_id(sci).is_some_and(|v| v.remote_count(&us) == 0));
                                 if alone {
                                     self.persist_conversation_signalled(sci, vec![ts]);
                                     self.ready_toast = Some(tr(Msg::RewritingVault).into_owned());
                                 } else if self.retransmit_row(sci, ts) {
                                     self.ready_toast = Some(tr(Msg::ResentOnChain).into_owned());
                                 } else {
-                                    self.push_conversation_rows_to_siblings(sci, std::slice::from_ref(&row), None);
+                                    self.core.push_conversation_rows_to_siblings(sci, std::slice::from_ref(&row), None);
                                     self.ready_toast = Some(tr(Msg::RepushedFleet).into_owned());
                                 }
                                 self.ready_toast_screen = None;
@@ -1675,7 +1675,7 @@ impl FluorApp<Px> for PhotonApp {
                         // SAVE / FETCH (attachments): blob held → write to Downloads; missing → ask friend + siblings over PT.
                         4 => {
                             let att = self
-                                .conv_by_id(sci)
+                                .core.conv_by_id(sci)
                                 .and_then(|v| {
                                     v.messages
                                         .iter()
@@ -1683,7 +1683,7 @@ impl FluorApp<Px> for PhotonApp {
                                 })
                                 .and_then(|m| m.file_parts());
                             let is_rec = self
-                                .conv_by_id(sci)
+                                .core.conv_by_id(sci)
                                 .and_then(|v| v.messages.iter().find(|m| m.timestamp == ts && m.is_outgoing == out))
                                 .is_some_and(|m| m.is_wave_recording());
                             if let Some((hash, name, _)) = att {
@@ -1726,13 +1726,13 @@ impl FluorApp<Px> for PhotonApp {
                         // WAVE BACK (the wave card's option): place a wave to this conversation's contact; the strip closes.
                         6 => {
                             self.selected_msg = None;
-                            if let Some(ci) = self.pair_contact_of(sci) { self.request_wave(super::wave_ui::GrantIntent::Place { ci, beam: false }); }
+                            if let Some(ci) = self.core.pair_contact_of(sci) { self.request_wave(super::wave_ui::GrantIntent::Place { ci, beam: false }); }
                             self.mark_dirty();
                         }
                         // The wave card's recording options: SAVE (blob held → Downloads) or FETCH (missing → ask the fleet), and REPLICATE (a fleet-internal fetch hint so every sibling holds the blob now, not on demand).
                         7 | 8 => {
                             // Same "wave.audio"-only selection as the play slot: export/replicate act on the recording, never a wave.env row that happens to reference the same wave.
-                            let rec = self.conv_by_id(sci).and_then(|v| {
+                            let rec = self.core.conv_by_id(sci).and_then(|v| {
                                 v.messages
                                     .iter()
                                     .filter(|m| !m.deleted && matches!(m.reference, Some((crate::types::RefKind::Wave, t)) if t == ts))
@@ -1753,7 +1753,7 @@ impl FluorApp<Px> for PhotonApp {
                                     let mut hint = hint;
                                     hint.notified = true;
                                     hint.delivered = true;
-                                    if let Some(conv) = self.conv_by_id_mut(sci) {
+                                    if let Some(conv) = self.core.conv_by_id_mut(sci) {
                                         conv.insert_message_sorted(hint.clone());
                                     }
                                     self.persist_and_push_rows(sci, std::slice::from_ref(&hint));
@@ -1856,7 +1856,7 @@ impl FluorApp<Px> for PhotonApp {
                         // MUSIC PIGEON (Nick 2026-09-12): first tap opens the options (the strip below, stats above, the play twelfth on the band); the twelfth toggles play; while playing the rest of the band seeks; idle elsewhere closes the options.
                         if v.kind == crate::types::AttachKind::Audio {
                             let key = self.active_conversation.and_then(|id| {
-                                self.conv_by_id(id).and_then(|c| c.messages.iter().find(|m| m.file_parts().is_some_and(|(h, _, _)| h == v.hash)).map(|m| (id, m.timestamp, m.is_outgoing)))
+                                self.core.conv_by_id(id).and_then(|c| c.messages.iter().find(|m| m.file_parts().is_some_and(|(h, _, _)| h == v.hash)).map(|m| (id, m.timestamp, m.is_outgoing)))
                             });
                             if key.is_some() {
                                 if self.selected_msg != key {
@@ -1880,7 +1880,7 @@ impl FluorApp<Px> for PhotonApp {
                             }
                         }
                         if let Some(id) = self.active_conversation {
-                            let name = self.conv_by_id(id).and_then(|c| c.messages.iter().find_map(|m| m.file_parts().filter(|(h, _, _)| *h == v.hash).map(|(_, n, _)| n))).unwrap_or_default();
+                            let name = self.core.conv_by_id(id).and_then(|c| c.messages.iter().find_map(|m| m.file_parts().filter(|(h, _, _)| *h == v.hash).map(|(_, n, _)| n))).unwrap_or_default();
                             if v.kind.is_image() || v.kind == crate::types::AttachKind::Document {
                                 // The in-app viewer IS opsin's view now — no separate window, on any platform. A document opens on its page one (the viewer's fallback decoder renders a PDF), Save exports the file itself.
                                 self.open_viewer(id, v.hash);
@@ -1922,7 +1922,7 @@ impl FluorApp<Px> for PhotonApp {
                     }
                     let key = (id, ts, out);
                     // Toggle: same message deselects; another message moves the strip. The NEWEST row shows its strip unasked, so a tap on it while nothing is selected CLOSES it (remembered by key until a newer row arrives). Event-shown, interaction-cleared — no timers.
-                    let newest = self.conv_by_id(id).and_then(|v| {
+                    let newest = self.core.conv_by_id(id).and_then(|v| {
                         let raw: &[crate::types::ChatMessage] = &v.messages;
                         raw.iter().rev().find(|m| chat_row_visible(raw, m, self.conv_filter)).map(|m| (m.timestamp, m.is_outgoing))
                     });
@@ -2386,7 +2386,7 @@ impl FluorApp<Px> for PhotonApp {
                     let (px, py) = (ctx.cursor_x as f32, ctx.cursor_y as f32);
                     if let Some(v) = self.msg_attach_visuals.get((hit_id - self.msg_hit_base) as usize).copied().flatten().filter(|v| v.held && v.contains(px, py)) {
                         if let Some(id) = self.active_conversation {
-                            let name = self.conv_by_id(id).and_then(|c| c.messages.iter().find_map(|m| m.file_parts().filter(|(h, _, _)| *h == v.hash).map(|(_, n, _)| n))).unwrap_or_default();
+                            let name = self.core.conv_by_id(id).and_then(|c| c.messages.iter().find_map(|m| m.file_parts().filter(|(h, _, _)| *h == v.hash).map(|(_, n, _)| n))).unwrap_or_default();
                             self.file_drag_from = Some((v.hash, name, px, py));
                         }
                     }
@@ -2634,7 +2634,7 @@ impl FluorApp<Px> for PhotonApp {
                         return EventResponse::Close;
                     }
                     // The first press only: a held key's repeats would otherwise walk on thru the conversation's back and out of the app.
-                    if escape && !kev.repeat && matches!(self.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
+                    if escape && !kev.repeat && matches!(self.core.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
                         self.minimize_wave_to_contact();
                         ctx.window.request_redraw();
                     }
@@ -2788,10 +2788,10 @@ impl FluorApp<Px> for PhotonApp {
                         if matches!(self.state, AppState::Settings(_)) {
                             // Mirror the panel's Back affordance: Settings closes to the contacts screen (post-attest) or the launch screen.
                             self.change_focus(None);
-                            self.state = if self.signed_in() {
+                            self.state = if self.core.signed_in() {
                                 AppState::Ready
                             } else {
-                                self.not_signed_in_screen()
+                                self.core.not_signed_in_screen()
                             };
                             ctx.window.request_redraw();
                             return EventResponse::Handled;
@@ -3054,7 +3054,7 @@ impl FluorApp<Px> for PhotonApp {
                 }
                 // A GROUP's Manage page (group_avatar.rs): a picture dropped anywhere on it becomes the group's picture, unless we have left the group.
                 if let AppState::ConversationPanel(crate::ui::state::ConversationPage::Manage) = self.state {
-                    if let Some(gid) = self.active_molecule().map(|gi| self.core.molecule_rosters[gi].0).filter(|g| !self.molecule_is_left(g)) {
+                    if let Some(gid) = self.active_molecule().map(|gi| self.core.molecule_rosters[gi].0).filter(|g| !self.core.molecule_is_left(g)) {
                         // Sized before it is read (security audit UPW-015), like every drop.
                         match super::attachments::read_for_send(std::path::Path::new(path), super::attachments::MAX_ATTACH) {
                             Ok(bytes) => self.set_molecule_avatar(gid, bytes),
@@ -3108,7 +3108,7 @@ impl FluorApp<Px> for PhotonApp {
                 .as_ref()
                 .map_or(false, |c| c.phase == crate::wave::WavePhase::Ringing)
             // The wave field ripples with every audio frame while an Active wave owns the screen: the audio is the edge, the display rate is how often it is shown.
-            || (!self.wave_minimized && self.wave_field_watched() && matches!(self.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)));
+            || (!self.wave_minimized && self.core.wave_field_watched() && matches!(self.core.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)));
         // While the proof runs the attest band moves at PROVING_FRAME_EVERY (tick), not at every display frame.
         let proving_anim = matches!(self.state, AppState::Launch(LaunchState::Attesting)) && proving;
         let anim = animating
@@ -3118,7 +3118,7 @@ impl FluorApp<Px> for PhotonApp {
         // The protocol cadences, each from the SAME gate advance_protocol services (protocol.rs): a wake arm never fires for work the pump will not do, so none of them can sit in the past.
         // Presence refresh on a watched presence surface, and the LAN beacon everywhere else while online.
         let presence = self.presence_due_at(now);
-        let lan_beacon = self.lan_beacon_due_at(now);
+        let lan_beacon = self.core.lan_beacon_due_at(now);
         // The join-words flow (new device) results arrive on an mpsc channel from its worker thread, with nothing else guaranteed to drive a tick while the user's hands are off — so poll-drain at 2 Hz while it is live.
         // This is channel plumbing, not time-based UI: nothing is shown or cleared on a clock.
         // The Octopus page's one request rides the same poll: its answer has nothing else to wake the tick either.
@@ -3132,7 +3132,7 @@ impl FluorApp<Px> for PhotonApp {
         // Periodic own-chain re-fold (the fleet-membership doorbell) — only where advance_protocol runs it: a Settings page someone is watching.
         let fleet_refold = self.fleet_refold_due_at(now);
         // Live wave timer: an Active wave recomputes its duration each frame, so it needs frames flowing — but only at ~2 Hz (seconds granularity), not the pulse's full rate. A minimized Active wave still ticks so the strip's timer stays honest. Ringing already animates at full rate above.
-        let wave_timer = (self.wave_phase() == Some(crate::wave::WavePhase::Active))
+        let wave_timer = (self.core.wave_phase() == Some(crate::wave::WavePhase::Active))
             .then(|| Instant::now() + std::time::Duration::from_millis(500));
         // The conversation-enter presence probe's verdict deadline (Nick 2026-09-15: "going into a contact should trigger a ping and 1s timeout for offline/no response") — one wake at the deadline, nothing while it isn't armed.
         let probe = self.presence_probe.map(|(_, at)| at + std::time::Duration::from_secs(1));
@@ -3152,7 +3152,7 @@ impl FluorApp<Px> for PhotonApp {
         // Our public IPv4 as the candidate gather judges contacts' addresses by (traverse::our_public_v4): taken from the reflexive addresses we hold, each tick, so every place that learns or forgets them is followed.
         crate::network::traverse::set_our_public(&[self.core.our_reflexive, self.core.our_reflexive_other]);
         // The phonebook keeps our friends first at its cap: told whenever the friend set changes.
-        self.give_phonebook_friends();
+        self.core.give_phonebook_friends();
         // Dev instrument (scroll memmove hunt): the first checkpoint that sees `scene_dirty` newly raised this tick names the block before it.
         let mut dirty_blame: u32 = 0;
         macro_rules! dirty_checkpoint {
@@ -3189,14 +3189,14 @@ impl FluorApp<Px> for PhotonApp {
         // An edge of the state the list draws from, pushed once per change; ctx.window reaches the taskbar on Windows and X11, and the tray backends cover the rest.
         #[cfg(not(any(target_os = "android", target_os = "ferros")))]
         {
-            let unread = self.unread_rows().next().is_some();
+            let unread = self.core.unread_rows().next().is_some();
             if unread != self.unread_orb {
                 self.unread_orb = unread;
                 crate::platform::tray::set_unread(unread);
                 let icon = if unread { crate::platform::tray::orb_rgba(crate::platform::tray::WINDOW_ORB, true) } else { None };
                 ctx.window.set_icon(icon.as_ref().map(|(rgba, w, h)| (rgba.as_slice(), *w, *h)));
                 if unread {
-                    crate::logf!("UNREAD: the orb wears the magenta dot ({})", self.unread_rows().collect::<Vec<_>>().join(", "));
+                    crate::logf!("UNREAD: the orb wears the magenta dot ({})", self.core.unread_rows().collect::<Vec<_>>().join(", "));
                 } else {
                     crate::log("UNREAD: the orb drops the magenta dot");
                 }
@@ -3253,7 +3253,7 @@ impl FluorApp<Px> for PhotonApp {
         }
 
         // A NOTIFICATION TAP opens the conversation it named (latched by the Activity, or by a clicked desktop notification, and taken here where &mut self lives). Only once signed in; until then it stays latched for the first signed-in tick.
-        if self.signed_in() {
+        if self.core.signed_in() {
             #[cfg(target_os = "android")]
             let tapped = crate::platform::jni_android::take_open_conversation();
             #[cfg(not(target_os = "android"))]
@@ -3294,7 +3294,7 @@ impl FluorApp<Px> for PhotonApp {
             Some(((id, ts, out), true)) => {
                 self.pending_delete = None;
                 // The conversation may have gone while the "deleting…" frame painted — nothing left to tombstone then.
-                self.conv_by_id(id).is_some().then_some((id, ts, out))
+                self.core.conv_by_id(id).is_some().then_some((id, ts, out))
             }
             _ => None,
         };
@@ -3302,7 +3302,7 @@ impl FluorApp<Px> for PhotonApp {
             let mut tombstoned: Option<ChatMessage> = None;
             // Deleting a wave card deletes the wave: the recording row that references it goes too (its blob is shredded below like any attachment).
             let mut cascade: Vec<ChatMessage> = Vec::new();
-            if let Some(conv) = self.conv_by_id_mut(sci) {
+            if let Some(conv) = self.core.conv_by_id_mut(sci) {
                 let is_wave = conv.messages.iter().any(|m| m.timestamp == ts && m.is_outgoing == out && m.wave.is_some());
                 if let Some(m) = conv
                     .messages
@@ -3332,7 +3332,7 @@ impl FluorApp<Px> for PhotonApp {
                 }
             }
             if !cascade.is_empty() {
-                self.push_conversation_rows_to_siblings(sci, &cascade, None);
+                self.core.push_conversation_rows_to_siblings(sci, &cascade, None);
             }
             if tombstoned.is_some() {
                 // OFF-THREAD (ticket 2026-09-02): this was the last save_messages call still running synchronously on the UI thread — a delete froze the frame behind an encrypted table write (the delta gate shrank it, but the vault commit is still milliseconds the render loop doesn't have). The async writer's coalescing + quit drain cover it like any other persist.
@@ -3353,13 +3353,13 @@ impl FluorApp<Px> for PhotonApp {
             }
             if let Some(row) = tombstoned {
                 // Fleet-wide: the tombstoned row rides the ordinary sibling push (merge upgrades true-wins).
-                self.push_conversation_rows_to_siblings(sci, std::slice::from_ref(&row), None);
+                self.core.push_conversation_rows_to_siblings(sci, std::slice::from_ref(&row), None);
                 // Cross-party: the hidden delete marker on the chain (friend conversations with a local chain; a chainless device's fleet tombstone still reaches the chain owner, which is where a follow-up marker could ride — v1 logs the gap).
                 // Send the marker only where there is someone to send it TO. Zero remote participants (our own notes) means the row is already gone everywhere it exists; a sibling is our own fleet, which the push above already covered.
                 // AUTHORSHIP PROPAGATES, EXPERIENCE DOESN'T (Nick 2026-09-14): the marker rides ONLY for a row WE authored — deleting the friend's message or a wave is decluttering OUR fleet, never a reach into theirs (a wave is a shared event; each side's archive is their own memory of it).
-                let us = self.own_party_id();
-                let has_remote = us.is_some_and(|us| self.conv_by_id(sci).is_some_and(|v| v.remote_count(&us) > 0));
-                let is_sib = self.pair_contact_of(sci).is_some_and(|ci| self.core.contacts[ci].is_sibling);
+                let us = self.core.own_party_id();
+                let has_remote = us.is_some_and(|us| self.core.conv_by_id(sci).is_some_and(|v| v.remote_count(&us) > 0));
+                let is_sib = self.core.pair_contact_of(sci).is_some_and(|ci| self.core.contacts[ci].is_sibling);
                 if has_remote && !is_sib && !row.is_outgoing {
                     crate::log("msg-details: their row (or a shared record) — fleet tombstone only, the friend keeps their copy");
                 } else if has_remote && !is_sib && row.wave.is_none() {
@@ -3630,12 +3630,12 @@ impl FluorApp<Px> for PhotonApp {
         // THE WAVE FIELD repaints every tick while an Active wave owns the screen (field 2026-09-28, "like 1fps": the wakeups flowed at 32/s but only the once-a-second timer below marked the scene, so the ripples moved once a second). The audio is the edge; the tick rate is how often it is shown.
         // Frozen while nobody is looking (unfocused, hidden, or the display off — the proximity blank at the ear included): the once-a-second timer below still keeps the panel honest.
         // Ringing OUT too: our mic ripples from our avatar before they answer (Nick 2026-09-29).
-        if !self.wave_minimized && self.wave_field_watched() && self.core.active_wave.as_ref().map_or(false, |c| matches!(c.phase, crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
+        if !self.wave_minimized && self.core.wave_field_watched() && self.core.active_wave.as_ref().map_or(false, |c| matches!(c.phase, crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
             self.mark_dirty();
             { needs_redraw = true; self.note_redraw(); }
         }
         // Minimised with a beam flowing: a new picture (every fourth, so a run of them is one repaint) marks the scene for the bar's thumbnail; nothing wakes the tick on a picture, so the 2 Hz wave wake samples this, and the thumbnail moves at most twice a second under someone typing.
-        if self.wave_minimized && matches!(self.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
+        if self.wave_minimized && matches!(self.core.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
             let gen = crate::wave::beam_session::PICTURE_GEN.load(std::sync::atomic::Ordering::Relaxed);
             if gen - self.bar_picture_gen >= 1 << 2 {
                 self.bar_picture_gen = gen;
@@ -3644,7 +3644,7 @@ impl FluorApp<Px> for PhotonApp {
             }
         }
         // An ACTIVE wave, a pair's or a group's, repaints once a second (field 2026-09-12: the wakeups flowed at 2 Hz but nothing marked the scene, so the timer, the live stats and the path ring froze on their first frame).
-        if matches!(self.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
+        if matches!(self.core.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
             if self.last_wave_redraw.map_or(true, |t| now.duration_since(t) >= std::time::Duration::from_secs(1)) {
                 self.last_wave_redraw = Some(now);
                 self.mark_dirty();
@@ -3927,7 +3927,7 @@ impl FluorApp<Px> for PhotonApp {
             // The open draft first (2026-10-06): drafts persist on blur/leave/quit and a 60 s deadline, so without this up to a minute of typing died with the image.
             self.flush_draft();
             // exec() replaces the process image (and the Windows arm exits) — drain the durable writers first (same law as the quit edge: a queued row must not die with the image), then flush the soft-mode batch or the update trail (and everything since the last edge) dies here.
-            self.drain_durable_writers();
+            self.core.drain_durable_writers();
             crate::flush_log_buffer();
             #[cfg(unix)]
             {
@@ -4026,7 +4026,7 @@ impl FluorApp<Px> for PhotonApp {
         }
         // The contacts screen's title (people online) set here, before the frame's damage: a changed count dirties the chrome alone, and its band is the frame (render.rs ready_title).
         let title_redraw = if matches!(self.state, AppState::Ready) && !self.wave_screen() {
-            let t = self.ready_title();
+            let t = self.core.ready_title();
             self.chrome.as_mut().is_some_and(|c| c.set_title(t))
         } else {
             false
@@ -4051,7 +4051,7 @@ impl FluorApp<Px> for PhotonApp {
         self.damage_parts.clear();
         // THE ONE NOISE FIELD (owner 2026-11-21): the background under the whole screen sits at one offset (`noise_scroll`), and a frame that draws only part of the screen lays it at the offset the rest already shows (`noise_drawn`).
         // So a frame where it moved is drawn whole, unless a memmove carries the move: then the pane's rows bring their noise with them, and every row the move does not carry is drawn again below.
-        let noise_want = (self.noise_scroll(), self.noise_base());
+        let noise_want = (self.noise_scroll(), self.core.noise_base());
         if self.scroll_shift != 0 {
             let shift = self.scroll_shift;
             let chrome_dirty = self.chrome.as_ref().is_some_and(|c| c.damage_rect().is_some());
@@ -4459,7 +4459,7 @@ impl PhotonApp {
     /// Every live reading on screen right now, as the text it would draw, concatenated: the Base page's clock and since-opened counter, or a selected message's age. Pure function of now and state; tick() compares it with the last one and repaints on a change.
     fn live_readings(&self) -> String {
         // Nobody watching, nothing live (Nick's MacBook 2026-10-20: 13,227 Conversation frames overnight, one per second, for a message age no one saw). The focus or reveal edge repaints, and the reading lands fresh there.
-        if !self.wave_field_watched() {
+        if !self.core.wave_field_watched() {
             return String::new();
         }
         let now_osc = vsf::eagle_time_oscillations();
@@ -4711,7 +4711,7 @@ impl PhotonApp {
     /// The next instant at which a live reading on screen changes its last digit (see `wake_at`): the Base page's clock (six share digits in dozenal, whole seconds otherwise), its since-opened counter (two fraction digits of a doubling), or the selected message's age. None when nothing live is showing.
     fn live_digit_edge(&self) -> Option<Instant> {
         // No wake for a digit nobody is watching (see live_readings).
-        if !self.wave_field_watched() {
+        if !self.core.wave_field_watched() {
             return None;
         }
         let now_osc = vsf::eagle_time_oscillations();
@@ -4880,7 +4880,7 @@ impl PhotonApp {
         crate::network::spawn_clock_check(self.core.clock_check_tx.clone(), None);
 
         // One-shot fleet-inbox drain: pull any worker-observed alerts (bind attempts on our devices). Off-thread — a blocking HTTPS round trip — with the verdict drained on a later tick.
-        self.spawn_inbox_drain();
+        self.core.spawn_inbox_drain();
 
         // Spawn the presence + CLUTCH status checker on HandleQuery's shared socket. Done BEFORE `hq` is moved into the field so we can take its socket. Without this the UDP recv/pong worker never runs — the socket is bound but nothing reads it or replies, so the device is invisible to every peer (no presence, no CLUTCH). The desktop and Android constructors differ only in the wake sender: desktop passes the winit event proxy; Android's redraws come thru the JNI/Choreographer path so its constructor takes none.
         #[cfg(not(target_os = "android"))]
@@ -4915,7 +4915,7 @@ impl PhotonApp {
         }
 
         self.core.handle_query = Some(hq);
-        self.start_portmap();
+        self.core.start_portmap();
 
         // UNATTENDED MODE (off by default, Security → "Auto-attest on reboot"): the boot-locked tohu session dies on reboot BY DESIGN, so a normal reboot lands on the typed-attest screen. When the operator has explicitly opted a failsafe box into unattended mode, a device-bound reboot capsule (sealed under the hardware fingerprint, not the wairua) survives the reboot — adopt it into tohu's live session here so the identical resume path below runs with no handle typed. The capsule opens ONLY on the same hardware; a copy elsewhere fails. If tohu already has a live session (warm restart, same boot) this is a no-op.
         if tohu::session().is_none() {
@@ -4959,7 +4959,7 @@ impl PhotonApp {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (identity_seed, vault_seed) = (remembered.identity_seed, remembered.vault_seed);
                 // The worker reads the contacts and their conversations' summaries too, so the first Ready frame waits on no vault call here (rows_load.rs).
-                let pids = self.resume_pids();
+                let pids = self.core.resume_pids();
                 let spawned = std::thread::Builder::new()
                     .name("vault-open".into())
                     .spawn(move || {
@@ -5008,7 +5008,7 @@ impl PhotonApp {
     /// The resume's back half, once the vault handle lands (or inline when no worker thread could be spawned): every load that used to sit on the UI thread behind the open — contacts, messages, chains, keypairs, settings — then Ready, the announce and the first pings.
     pub(super) fn finish_resume_load(&mut self, remembered: Option<tohu::SessionIdentity>, opened: Result<super::rows_load::ResumeOpened, crate::storage::StorageError>, t_boot: std::time::Instant) {
         // The person this resume opens for: the session's on the desktop and Android, PhotonKeys' on ferros, where there is no session (PHOTON.md step 4).
-        let (Some(our_hp), Some(our_root)) = (self.our_handle_proof(), self.messenger_root()) else {
+        let (Some(our_hp), Some(our_root)) = (self.core.our_handle_proof(), self.core.messenger_root()) else {
             crate::log("RESUME: neither a session nor PhotonKeys; nothing to open for");
             return;
         };
@@ -5051,7 +5051,7 @@ impl PhotonApp {
                         let t_phase = std::time::Instant::now();
                         self.core.contacts = loaded_contacts;
                         // Every contact's mark, and ours, rendered once at 256 off this thread (the owner 2026-11-17: rendered at the mint, locally, never again).
-                        super::prewarm_marks(self.core.contacts.iter().map(|c| super::proof_gradient_seed(&c.handle_proof)).chain(self.our_handle_proof().map(|hp| super::proof_gradient_seed(&hp))).collect(), self.event_proxy.clone());
+                        super::prewarm_marks(self.core.contacts.iter().map(|c| super::proof_gradient_seed(&c.handle_proof)).chain(self.core.our_handle_proof().map(|hp| super::proof_gradient_seed(&hp))).collect(), self.event_proxy.clone());
                         self.apply_locked_set();
                         for c in self.core.contacts.iter_mut() {
                             if let Some((
@@ -5106,7 +5106,7 @@ impl PhotonApp {
                             }
                         }
                         // The bonds' hidden conversations: their control rows, for re-ACK durability (docs/conversations.md §7), load after Ready with the rest.
-                        if let Some(us) = self.own_party_id() {
+                        if let Some(us) = self.core.own_party_id() {
                             let bonds: Vec<(crate::types::friendship::BondId, [u8; 32])> = self.core.contacts.iter().filter_map(|c| c.bond_id(&us).map(|b| (b, c.handle_hash))).collect();
                             for (b, them) in bonds {
                                 if self.core.conversations.iter().any(|v| v.id().as_bytes() == &b.0) {
@@ -5127,7 +5127,7 @@ impl PhotonApp {
                         {
                             // OLD-SELF IMPORT — MIGRATION-EXPIRES: 2027-02-01 (Nick 2026-10-27: "that import of old will be english only and version out in 12 versions, no reason to keep old non atoms around in the code"); grep the tag to find every piece.
                             // THE SELF ROW RETIRES (docs/conversations.md Phase 2; Nick 2026-10-26: "You should drop out of your own people list. As Jeff said 'I should be able to unfriend myself'"): the conversation with only us in it is an atom like any other (found_self_atom), so the contact that used to stand for it goes — from the list, the vault and the index; its rows stay in their table.
-                            if let Some(us) = self.own_party_id() {
+                            if let Some(us) = self.core.own_party_id() {
                                 if self.core.contacts.iter().any(|c| !c.is_sibling && c.handle_hash == us) {
                                     crate::log("STORAGE: the self row retires — the conversation with only us in it is an atom, its rows stay in their table");
                                     crate::log_err!(crate::storage::contacts::delete_contact(&us, &s), "the self row's contact removal");
@@ -5140,7 +5140,7 @@ impl PhotonApp {
                             }
                             // The reference values the census hashes are read against — without these in the same log, "is that hash our pid or debris?" needs a second device round-trip.
                             if let (Some(our_pid), Some(sib_pid)) =
-                                (self.own_party_id(), self.our_sibling_pid())
+                                (self.core.own_party_id(), self.core.our_sibling_pid())
                             {
                                 crate::logf!(
                                     "STORAGE: census — OUR ids: identity pid {}, this device's sibling pid {}",
@@ -5174,7 +5174,7 @@ impl PhotonApp {
                         let loaded_chains =
                             crate::storage::friendship::load_all_friendships(&friendship_ids, &s);
                         // BONDS (docs/conversations.md §7): every friend's bond loads beside its conversation's chains, by the id both parties derive.
-                        let bond_pid = self.own_party_id();
+                        let bond_pid = self.core.own_party_id();
                         let loaded_bonds = bond_pid.map(|us| crate::storage::friendship::load_bonds(&self.core.contacts, &us, &s)).unwrap_or_default();
                         let loaded_chains: Vec<_> = loaded_chains.into_iter().chain(loaded_bonds).collect();
                         for (fid, chains) in loaded_chains {
@@ -5216,10 +5216,10 @@ impl PhotonApp {
                             }
                         }
                         // Anything the loader REJECTED (pre-v8 blobs, the lanes flag-day) leaves its contact keyed-but-chainless — reset those ceremonies now, while every chain that CAN load already has.
-                        self.reclutch_chainless_contacts("resume load");
-                        self.update_sync_records();
+                        self.core.reclutch_chainless_contacts("resume load");
+                        self.core.update_sync_records();
                         // Seed the checker's answerable-pubkey set with every loaded contact's FULL fleet so pongs/offers from any of their devices are honoured.
-                        self.reseed_contact_pubkeys();
+                        self.core.reseed_contact_pubkeys();
                         // Wake-up catch-up: re-fold each contact's fleet so a friend's device added while we were off is honoured now, not next launch. Our OWN hp is included explicitly — the drain routes it to sibling reconcile (fleet weave), so a freshly-joined device discovers its siblings on first resume even with an empty contact list.
                         let mut hps: Vec<[u8; 32]> = self
                             .core
@@ -5267,12 +5267,12 @@ impl PhotonApp {
                         self.core.storage = Some(s);
                         self.merge_people();
                         // The alias's device list as kept, so its devices are siblings before the network answers; then the settle (the list joined, and on the desktop and Android the person key and binding) runs off the UI thread.
-                        self.load_alias_list();
+                        self.core.load_alias_list();
                         self.refresh_alias_pairs();
                         if self.core.photon_keys.as_ref().is_some_and(|k| k.legacy_seed.is_none()) {
                             self.reconcile_fleet_siblings(&[]);
                         }
-                        self.spawn_alias_settle("resume");
+                        self.core.spawn_alias_settle("resume");
                         // Frame one owns the persisted ergonomics: fleet_settings live on disk, but nothing read them at boot — every ensure_fleet_settings caller was a user action or the network merge drain, so the zoom restore waited ~5s for the first fleet pull (and forever offline), painting every launch at default scale (Nick, 2026-08-12).
                         let t_phase = std::time::Instant::now();
                         self.ensure_fleet_settings();
@@ -5324,7 +5324,7 @@ impl PhotonApp {
                         // This device signed out of the person whose keys came in (alias.rs): the keys are let go and Photon waits, signed out.
                         crate::log("RESUME: this device signed out of this person; the keys handed in are let go");
                         self.core.photon_keys = None;
-                        self.state = self.not_signed_in_screen();
+                        self.state = self.core.not_signed_in_screen();
                         return;
                     }
                     Err(e) => {
@@ -5373,7 +5373,7 @@ impl PhotonApp {
     pub(super) fn stop_playback_if_row_left(&mut self, left: Option<(crate::types::ConversationId, i64, bool)>) {
         let Some((id, ts, out)) = left else { return };
         // The recording folds into the wave row by a Wave reference to the row's timestamp (the render's rec_over rule).
-        let Some(hash) = self.conv_by_id(id).and_then(|c| {
+        let Some(hash) = self.core.conv_by_id(id).and_then(|c| {
             let raw: &[crate::types::ChatMessage] = &c.messages;
             let is_wave_row = raw.iter().any(|m| m.timestamp == ts && m.is_outgoing == out && m.wave.is_some());
             if !is_wave_row {
@@ -5438,7 +5438,7 @@ impl PhotonApp {
         }
         crate::logf!("PEOPLE: {} of the person's people handed in, {} new contact row(s)", people.len(), added);
         self.core.people = people;
-        self.reseed_contact_pubkeys();
+        self.core.reseed_contact_pubkeys();
         self.dirty_from("the people handed in");
     }
 }

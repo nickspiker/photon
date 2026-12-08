@@ -89,11 +89,11 @@ impl PhotonApp {
                 return; // refused (a live wave owns the audio) — the toast says so
             }
         }
-        let us = self.own_party_id().unwrap_or_default();
+        let us = self.core.own_party_id().unwrap_or_default();
         let conv = self.active_conversation;
         // The recording's people, as its row names them; a recording kept before rows named them reads as us and, in a pair, the other person.
         let named: Vec<[u8; 32]> = conv
-            .and_then(|id| self.conv_by_id(id))
+            .and_then(|id| self.core.conv_by_id(id))
             .and_then(|v| v.messages.iter().find_map(|m| m.file.as_ref().filter(|f| f.addr() == hash).map(|f| f.parties.clone())))
             .unwrap_or_default();
         let gid = self.active_molecule().map(|gi| self.core.molecule_rosters[gi].0);
@@ -116,7 +116,7 @@ impl PhotonApp {
             } else {
                 let name = match self.core.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == party) {
                     Some(c) => c.display_name(),
-                    None => gid.map(|g| self.member_granted_name(&g, &party)).unwrap_or_default(),
+                    None => gid.map(|g| self.core.member_granted_name(&g, &party)).unwrap_or_default(),
                 };
                 (name, party_colour(&relationship_digest(&party, &us)))
             };
@@ -130,7 +130,7 @@ impl PhotonApp {
         let total = self.wave_playback.as_ref().map_or(0, |p| p.total);
         let base_osc = self.wave_playback.as_ref().map_or(0, |p| p.base_osc);
         // THE WAVE'S KEPT BEAM (saved only when the user turned it on): the BeamVideo row against the same wave row, decoding on its own worker once it is held here.
-        let video = conv.and_then(|id| self.conv_by_id(id)).and_then(|v| {
+        let video = conv.and_then(|id| self.core.conv_by_id(id)).and_then(|v| {
             let wave_ts = v.messages.iter().find(|m| m.file.as_ref().is_some_and(|f| f.addr() == hash)).and_then(|m| match m.reference {
                 Some((crate::types::RefKind::Wave, t)) => Some(t),
                 _ => None,
@@ -170,7 +170,7 @@ impl PhotonApp {
         if rp.face_diam == diameter && rp.faces.len() == rp.voices.len() {
             return;
         }
-        let us = self.own_party_id();
+        let us = self.core.own_party_id();
         let proof = self.core.session.as_ref().map(|s| s.handle_proof).unwrap_or_default();
         let faces: Vec<Vec<u8>> = rp
             .voices

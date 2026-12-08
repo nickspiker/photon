@@ -119,22 +119,25 @@ pub(super) fn select(mut rows: Vec<KeepRow>, limits: KeepLimits, now: i64, held:
     out
 }
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// Does this device follow the fleet's limits? Only by choice, as on the Beam page.
     pub(super) fn keep_follows_fleet(&self) -> bool {
-        self.core.fleet_settings.as_ref().is_some_and(|fs| fs.device_local(KEEP_KEYS[0]).is_some() && fs.linked(KEEP_KEYS[0]))
+        self.fleet_settings.as_ref().is_some_and(|fs| fs.device_local(KEEP_KEYS[0]).is_some() && fs.linked(KEEP_KEYS[0]))
     }
 
     fn keep_value(&self, key: &str) -> Option<vsf::VsfType> {
-        let fs = self.core.fleet_settings.as_ref()?;
+        let fs = self.fleet_settings.as_ref()?;
         if self.keep_follows_fleet() { fs.effective(key) } else { fs.device_local(key) }.cloned()
     }
+}
+
+impl PhotonApp {
 
     /// The limits from the settings into `keep_limits` and the sliders (a slider under the finger keeps its place); a change trims.
     pub(super) fn load_keep_settings(&mut self) {
         let mut limits = KeepLimits::default();
         for (i, key) in KEEP_KEYS.iter().enumerate() {
-            let v = self.keep_value(key).filter(|v| !matches!(v, vsf::VsfType::u0(_))).and_then(|v| v.as_u64());
+            let v = self.core.keep_value(key).filter(|v| !matches!(v, vsf::VsfType::u0(_))).and_then(|v| v.as_u64());
             if i % 2 == 0 {
                 limits.age[i / 2] = v;
             } else {
@@ -164,7 +167,7 @@ impl PhotonApp {
         if !self.ensure_fleet_settings() {
             return;
         }
-        let follows = self.keep_follows_fleet();
+        let follows = self.core.keep_follows_fleet();
         let key = KEEP_KEYS[i];
         let now = vsf::eagle_time_oscillations();
         let fs = self.core.fleet_settings.as_mut().unwrap();
@@ -173,7 +176,7 @@ impl PhotonApp {
         }
         if fs.set(key, value.clone(), now) {
             crate::logf!("SETTINGS: {} = {:?} ({})", key, value, if follows { "fleet" } else { "device-local" });
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
         self.load_keep_settings();
     }
@@ -195,22 +198,28 @@ impl PhotonApp {
         }
         if changed {
             crate::logf!("SETTINGS: keep.* {}", if follow { "follow the fleet" } else { "this device only" });
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
         self.load_keep_settings();
     }
 
+}
+
+impl super::app_core::Core {
     /// Would this device hold the row's bytes at all? False past its kind's age limit, and for bytes trimmed or evicted here, so automatic fetches skip them.
     pub(super) fn keep_wants(&self, m: &crate::types::ChatMessage) -> bool {
         let Some(f) = m.file.as_ref() else { return true };
-        if self.core.space_evicted.contains(&f.addr()) {
+        if self.space_evicted.contains(&f.addr()) {
             return false;
         }
         let Some(k) = KeepKind::of(m) else { return true };
         // WHY/PROOF: as in `select`, a row's time may be a peer's stamp (any i64).
         let age = vsf::eagle_time_oscillations().saturating_sub(m.timestamp);
-        m.star_osc > 0 || self.core.keep_limits.age[k.index()].is_none_or(|a| !past(age, a))
+        m.star_osc > 0 || self.keep_limits.age[k.index()].is_none_or(|a| !past(age, a))
     }
+}
+
+impl PhotonApp {
 
     /// The trim, on an edge (the session up, a limit changed, a recording or file landed or kept): the candidates go to a worker, which reads what is held here and lets go of what is past a limit.
     pub(super) fn keep_trim(&mut self, why: &str) {
@@ -218,7 +227,7 @@ impl PhotonApp {
             return;
         }
         // The trim weighs every held row of a kind together, oldest first; while the rows still load after Ready (rows_load.rs) it would let go of the oldest rows it can SEE, which are not the oldest held. The last conversation landing runs it.
-        if self.rows_loading() {
+        if self.core.rows_loading() {
             return;
         }
         if self.core.keep_rx.is_some() {

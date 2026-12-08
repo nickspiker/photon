@@ -38,7 +38,7 @@ impl PhotonApp {
             self.core.update_checked = false;
             self.core.update_release = ChannelCheck::Idle;
             self.core.update_dev = ChannelCheck::Idle;
-            self.check_update_channels();
+            self.core.check_update_channels();
         }
         // Opening the Fleet page refreshes the retired-device rows (chain history minus current members minus already-released brands).
         if *p == SettingsPage::Fleet {
@@ -61,7 +61,7 @@ impl PhotonApp {
         }
         // Opening the Wave page snapshots the profile list (the render reads a copy).
         if *p == SettingsPage::Wave {
-            self.wave_profiles = self.voice_profiles();
+            self.wave_profiles = self.core.voice_profiles();
         }
         // Navigating away abandons a rename in progress (Nick 2026-09-10): the box goes, nothing written.
         if self.fleet_rename.is_some() && self.state != AppState::Settings(*p) {
@@ -74,30 +74,36 @@ impl PhotonApp {
         }
         self.state = AppState::Settings(*p);
     }
+}
+
+impl super::app_core::Core {
     /// Kick an off-thread update check against `channel`'s manifest; `apply` = install on any version DIFFERENCE (the Get-latest buttons — explicit channel hop, downgrade allowed by user intent), else report-only (the Check button). One op at a time.
     /// Ensure the shared update channel exists; return a fresh Sender clone for a worker thread.
     pub(super) fn update_sender(&mut self) -> std::sync::mpsc::Sender<UpdateEvent> {
-        if self.core.update_tx.is_none() {
+        if self.update_tx.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
-            self.core.update_tx = Some(tx);
-            self.core.update_rx = Some(rx);
+            self.update_tx = Some(tx);
+            self.update_rx = Some(rx);
         }
-        self.core.update_tx.as_ref().unwrap().clone()
+        self.update_tx.as_ref().unwrap().clone()
     }
 
     /// On Updates-page open: fetch BOTH channel manifests (report-only) so each button can show its target version + colour. Idempotent per visit via `update_checked`.
     /// Effective `updates.auto` (fleet-synced, born linked): absent = ON — the compiled default per docs/updates.md.
     pub(super) fn auto_updates_enabled(&self) -> bool {
-        self.core.fleet_settings
+        self.fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("updates.auto"))
             .and_then(crate::storage::fleet_settings::as_bool)
             .unwrap_or(true)
     }
+}
+
+impl PhotonApp {
 
     /// The AUTOMATIC update path (docs/updates.md): a jittered ~6–8h RELEASE-channel poll, gated by the `updates.auto` fleet setting (default ON). Any build — release or dev — that finds a NEWER RELEASE installs it thru the stamp window (Android: thru the installer session, idle and unmetered only). The DEV channel is never polled automatically, so a newer dev build is never installed on its own (Nick 2026-10-14: "if a release comes out that's newer and they have auto-update checked, update it! If a newer dev comes out, don't auto.").
     pub(super) fn drive_auto_update(&mut self) {
-        if !self.network_reachable() || self.core.update_busy || !self.auto_updates_enabled() {
+        if !self.network_reachable() || self.core.update_busy || !self.core.auto_updates_enabled() {
             return;
         }
         // Android: the FCM `updates` topic notice sets a one-shot flag from the messaging service; drain it only past the act-ability gates above so an offline/busy moment doesn't swallow it.
@@ -125,7 +131,7 @@ impl PhotonApp {
         // 4h + jitter(4h) → a 6–8h cadence, de-synchronized across the fleet.
         self.core.next_update_check_osc =
             now + (4 * 3600 + crate::jitter(4 * 3600)) * crate::OSC_PER_SEC;
-        let tx = self.update_sender();
+        let tx = self.core.update_sender();
         std::thread::spawn(move || {
             use crate::network::updates::{fetch_manifest_bytes_blocking, our_row, parse_manifest_stamped, Channel};
             match fetch_manifest_bytes_blocking(Channel::Release).and_then(|bytes| parse_manifest_stamped(&bytes, Channel::Release).map(|(stamp, rows)| (bytes, stamp, rows))) {
@@ -216,13 +222,16 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     pub(super) fn check_update_channels(&mut self) {
         use crate::network::updates::Channel;
-        self.core.update_checked = true;
+        self.update_checked = true;
         for channel in [Channel::Release, Channel::Dev] {
             let slot = match channel {
-                Channel::Release => &mut self.core.update_release,
-                Channel::Dev => &mut self.core.update_dev,
+                Channel::Release => &mut self.update_release,
+                Channel::Dev => &mut self.update_dev,
             };
             *slot = ChannelCheck::Checking;
             let tx = self.update_sender();
@@ -247,6 +256,9 @@ impl PhotonApp {
             });
         }
     }
+}
+
+impl PhotonApp {
 
     /// Button click: install the KNOWN row for `channel` (download → verify → swap/stage). No-op if that channel isn't Ready with an installable row, or an apply is already in flight.
     /// NEVER IN A WAVE (Nick 2026-11-04, after v141 killed a wave between Emma and Brittany five seconds in: "that is the definition of rude"): an update replaces the running process, so it waits while any wave, group wave or key ceremony is live on this device.
@@ -317,7 +329,7 @@ impl PhotonApp {
             channel.label(),
             row.version_string()
         );
-        let tx = self.update_sender();
+        let tx = self.core.update_sender();
         let wake = self.event_proxy.clone();
         std::thread::spawn(move || {
             // Progress rides the same channel, throttled to whole-percent changes (~100 events for a 40 MiB binary) so the wake path isn't an event storm. The tick drain renders it as the download bar.
@@ -465,17 +477,19 @@ impl PhotonApp {
             self.on_auto_update_check(stamp, row);
         }
         for (hash, from, result) in releases_checked {
-            self.take_release_checked(hash, from, result);
+            self.core.take_release_checked(hash, from, result);
         }
         changed
     }
 
     // (The MINTING ensure_avatar_pin is deliberately gone. It existed to guarantee a pin at publish time, and its authoritative-pull gate was still one drain-ordering hazard wide: inside ensure_fleet_settings' lazy load it minted 4ms before the merge delivered the fleet's real pin, which then lost LWW to the mint — every wiped boot, forever. A pin is born in exactly one place now: the avatar-set rotation, where an image actually stands behind it.)
 
+}
+
+impl super::app_core::Core {
     /// The avatar pin as it stands, WITHOUT minting one — the serve path runs inside the drain's immutable borrows, and a peer's request is never a reason to create a pin (no pin means no avatar to serve anyway).
     pub(super) fn ensure_avatar_pin_readonly(&self) -> Option<[u8; 64]> {
         let v = self
-            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("profile.avatar_pin"))
@@ -486,12 +500,15 @@ impl PhotonApp {
             p
         })
     }
+}
+
+impl PhotonApp {
 
     /// Push our avatar pin into the status thread's pong slot, so friends receive the friend-gated avatar capability on their next ping cycle. Called on avatar set, on settings load, and when a sibling's merged edit lands.
     pub(super) fn publish_avatar_pin(&mut self) {
         // READONLY, deliberately: publishing must never mint. The minting variant ran inside ensure_fleet_settings' lazy load — 4ms BEFORE the fstate merge delivered the slot's real pin, which then lost LWW to the mint it had just enabled. Every wiped boot re-minted, the wall copy stayed one pin behind, and the avatar never recovered (caught by the FSTATE fingerprints, 2026-08-02). A pin now exists ONLY when an avatar set rotates one in — a pin with no image behind it was never worth announcing.
         self.publish_profile_records();
-        if let Some(pin) = self.ensure_avatar_pin_readonly() {
+        if let Some(pin) = self.core.ensure_avatar_pin_readonly() {
             crate::network::status::set_avatar_pin(&pin);
             // A new pin is a new avatar: every contact hears it now, not at its next ping (docs/phonebook-web.md "Changes travel to the people who care").
             if self.core.published_pin.replace(pin).is_some_and(|old| old != pin) {
@@ -502,13 +519,13 @@ impl PhotonApp {
 
     /// Rotate the avatar bearer pin WITHOUT a new image — the removal-heal follow-up (braid.md §14.2). The pin is a bearer credential (AES key ‖ wall lookup) held at rest by friends and the whole fleet, and it otherwise rotates only on an avatar CHANGE — so a departed device would keep fetching + decrypting the avatar forever. Mirrors `set_avatar_from_file`'s rotate-on-set half: mint + set + publish + stamp-bump on the UI thread (the stamp makes siblings refetch, since the old wall slot is about to die), then re-upload the vault-cached avatar under the new pin and delete the old slot off-thread. Skips — pin left standing — when there's no pin at rest (nothing to revoke) or no vault copy to re-upload (deleting the wall blob without a replacement would blank the avatar fleet-wide; the next avatar set/sync closes it). Same accepted ordering as set: the new pin is announced before the upload lands, so an upload failure leaves a dangling pin that heals on the next set.
     pub(super) fn rotate_avatar_pin(&mut self) {
-        let Some(identity_seed) = self.messenger_root() else {
+        let Some(identity_seed) = self.core.messenger_root() else {
             return;
         };
         let (Some(storage), Some(kp), Some(hp)) = (
             self.core.storage.clone(),
             self.core.device_keypair.clone(),
-            self.our_handle_proof(),
+            self.core.our_handle_proof(),
         ) else {
             return;
         };
@@ -604,19 +621,22 @@ impl PhotonApp {
         }
         crate::network::status::set_profile_records(records);
         // SELF owed: one of our own fields is newer here than what the identity space last said (an edit on this device, a sibling's merged edit, a fresh load), so a settle carries it there. A field SELF never held is owed only when it says something; an empty one would ask a settle that changes nothing.
-        if !self.alias_alone() {
-            if self_owed_by(&self.own_profile_stamped(), &self.core.self_settled) {
+        if !self.core.alias_alone() {
+            if self_owed_by(&self.core.own_profile_stamped(), &self.core.self_settled) {
                 self.core.self_owed = true;
-                self.spawn_alias_settle("our profile changed");
+                self.core.spawn_alias_settle("our profile changed");
             }
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Our own name and avatar pin as the fleet settings hold them, each with the stamp it was set at: what a settle offers the identity space's SELF (network/fgtw/alias.rs settle).
     pub(super) fn own_profile_stamped(&self) -> Vec<(fgtw::profile::Field, Vec<u8>, i64)> {
         use crate::storage::fleet_settings::{as_bytes, as_text};
         use fgtw::profile::Field;
-        let Some(fs) = self.core.fleet_settings.as_ref() else {
+        let Some(fs) = self.fleet_settings.as_ref() else {
             return Vec::new();
         };
         let mut own = Vec::new();
@@ -629,6 +649,9 @@ impl PhotonApp {
         }
         own
     }
+}
+
+impl PhotonApp {
 
     /// Take SELF's values where they are newer than our own settings, written at SELF's stamp so a record signed from either carries the same revision; then what a sibling's merged profile edit does follows (devices.rs: the You page reloads, the name and pin publish, the picture syncs).
     pub(super) fn adopt_self(&mut self, own: Vec<(fgtw::profile::Field, Vec<u8>, i64)>) {
@@ -670,7 +693,7 @@ impl PhotonApp {
         if !name_moved && !pin_moved {
             return;
         }
-        self.persist_and_push_settings();
+        self.core.persist_and_push_settings();
         self.you_fields_loaded = false;
         self.publish_profile_name();
         self.publish_avatar_pin();
@@ -693,7 +716,7 @@ impl PhotonApp {
     /// None while there is no identity or value yet.
     fn ensure_own_record(&mut self, field: fgtw::profile::Field, value_key: &str, value: Vec<u8>) -> Option<fgtw::profile::ProfileRecord> {
         use fgtw::profile::ProfileRecord;
-        let hp = self.our_handle_proof()?;
+        let hp = self.core.our_handle_proof()?;
         let identity_seed = self.core.session.as_ref().map(|s| s.identity_seed)?;
         let key = Self::own_record_key(field);
         let fs = self.core.fleet_settings.as_ref()?;
@@ -706,7 +729,7 @@ impl PhotonApp {
         let rec = ProfileRecord::sign_as_identity(&identity_seed, &hp, field, value, set_at);
         crate::logf!("PROFILE: own {} record signed at revision {}", field.label(), set_at);
         if self.core.fleet_settings.as_mut()?.set(key, rec.to_value(), set_at) {
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
         Some(rec)
     }
@@ -800,8 +823,8 @@ impl PhotonApp {
         if let Some(cb) = self.settings_hardlogs_check.as_mut() {
             cb.set_checked(crate::hard_logs_active());
         }
-        self.load_release_when_copied();
-        self.load_space_evicted();
+        self.core.load_release_when_copied();
+        self.core.load_space_evicted();
         // Hold every wave here: device-local, absent = ON (replication is the default; a watch opts out).
         self.wave_hold = self
             .core
@@ -814,9 +837,9 @@ impl PhotonApp {
             cb.set_checked(self.wave_hold);
         }
         self.load_ideas_ticker();
-        self.load_bridge_shell();
+        self.core.load_bridge_shell();
         // The remembered mic / speaker / camera picks (device-local): the next wave and beam open them.
-        self.apply_device_picks();
+        self.core.apply_device_picks();
         // Settings → Beam (per device unless it follows the fleet) into the senders.
         self.load_beam_settings();
         // The Vault page's limits (keep.rs; per device unless it follows the fleet): a change trims.
@@ -937,7 +960,7 @@ impl PhotonApp {
         }
         if changed {
             crate::logf!("SETTINGS: display.window = ({},{}) {}x{} (device-local)", x, y, w, h);
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
     }
 
@@ -953,7 +976,7 @@ impl PhotonApp {
         }
         if fs.set("display.zoom", vsf::VsfType::f5(ru), now) {
             crate::logf!("SETTINGS: display.zoom = {} (device-local)", ru);
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
     }
 
@@ -969,7 +992,7 @@ impl PhotonApp {
         }
         if fs.set("display.lang", vsf::VsfType::x(l.code().to_string()), now) {
             crate::logf!("SETTINGS: display.lang = {} (fleet-linked)", l.code());
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
     }
 
@@ -988,14 +1011,14 @@ impl PhotonApp {
         let fs = self.core.fleet_settings.as_mut().unwrap();
         if fs.set(&key, vsf::VsfType::x(name.clone()), now) {
             crate::logf!("SETTINGS: {} = \"{}\" (machine name, fleet-linked)", key, name);
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
     }
 
     /// A device keeps its name through a key move (Nick 2026-11-08: "the names got fucked"): the chain holds each key's plate, the hardware's public name, so a current member with no name of its own takes the name its plate wore under an earlier key.
     /// Writes only a missing name, fleet-linked like a rename, so a name the owner gives the new key is never overwritten; a key whose plate the chain never heard keeps its default until renamed.
     pub(super) fn carry_machine_names_by_plate(&mut self) {
-        let Some(hp) = self.our_handle_proof() else {
+        let Some(hp) = self.core.our_handle_proof() else {
             return;
         };
         let Some(chain) = crate::network::fgtw::fleet::held_chain(&hp) else {
@@ -1043,7 +1066,7 @@ impl PhotonApp {
             }
         }
         if carried {
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
     }
 
@@ -1054,7 +1077,7 @@ impl PhotonApp {
         let filter = self.vault_filter;
         let mut rows: Vec<(String, u64, u64)> = Vec::new();
         for (ci, contact) in self.core.contacts.iter().enumerate() {
-            let Some(conv) = self.conv_of(ci) else { continue };
+            let Some(conv) = self.core.conv_of(ci) else { continue };
             let mut bytes = 0u64;
             let mut count = 0u64;
             for m in &conv.messages {
@@ -1130,8 +1153,11 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     pub(super) fn cal_snapshot(&self) -> Option<crate::wave::engine::CalSnapshot> {
-        let fs = self.core.fleet_settings.as_ref()?;
+        let fs = self.fleet_settings.as_ref()?;
         // The VOICE profile belongs to the mic and is all the engine reads (2026-10-29, Nick's Mac and Josh's laptop opened every wave at the 8× default — the voiced level was looked up behind the speaker route's echo profile and never reached the engine whenever the route was unnamed or had no echo profile yet).
         let mic = crate::platform::audio::mic_id();
         let voiced = fs
@@ -1146,6 +1172,9 @@ impl PhotonApp {
         }
         Some(crate::wave::engine::CalSnapshot { voiced, floor })
     }
+}
+
+impl PhotonApp {
 
     /// Blend one LEARNED profile into the stored one (the v-chirp probe and the in-wave learner both post thru this). Echo g rides learn::blend_g (asymmetric: duck-more fast, duck-less slow + solid-only); voice gain/floor ride a symmetric EMA with the same sample weighting. `<base>.n` carries the accumulated sample count.
     pub(super) fn store_learned_result(&mut self, lr: &crate::wave::calibrate::LearnedResult) {
@@ -1248,12 +1277,15 @@ impl PhotonApp {
             }
             fs.set(&k, v, now);
         }
-        self.persist_and_push_settings();
+        self.core.persist_and_push_settings();
     }
 
+}
+
+impl super::app_core::Core {
     /// The Wave page's profile list: every mic this device has measured — (mic id, voiced, fine floor, waves of evidence). Read from this device's own entries (profiles are device-local); a voiced of 0 is the floor-only sentinel (or a forgotten profile) and lists with voice 0.
     pub(super) fn voice_profiles(&self) -> Vec<(String, f32, f32, u32)> {
-        let Some(fs) = self.core.fleet_settings.as_ref() else { return Vec::new() };
+        let Some(fs) = self.fleet_settings.as_ref() else { return Vec::new() };
         let Some(dev) = fs.devices.iter().find(|d| d.device_pubkey == fs.our_device) else { return Vec::new() };
         let mut mics: Vec<String> = dev
             .entries
@@ -1274,6 +1306,9 @@ impl PhotonApp {
             .filter(|(_, v, f, _)| *v > 0.0 || *f > 0.0)
             .collect()
     }
+}
+
+impl PhotonApp {
 
     /// FORGET a mic's profile (the Wave page): voiced and floor to zero, the count to zero — the next wave measures from nothing (the engine's seed treats a zero voiced as absent, the blend restarts its count). Device-local writes.
     pub(super) fn forget_voice_profile(&mut self, mic: &str) {
@@ -1296,9 +1331,9 @@ impl PhotonApp {
         }
         crate::logf!("CAL: profile forgotten — mic \"{}\" (the next wave measures from nothing)", mic);
         if changed {
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
-        self.wave_profiles = self.voice_profiles();
+        self.wave_profiles = self.core.voice_profiles();
     }
 
     /// The earpiece trim (the Wave page): step by one stop, clamp, apply live, persist device-local (`audio.rx.trim`).
@@ -1314,7 +1349,7 @@ impl PhotonApp {
             }
             if fs.set("audio.rx.trim", vsf::VsfType::i(stops as isize), now) {
                 crate::logf!("AUDIO: earpiece trim = {} stop(s) (device-local)", stops);
-                self.persist_and_push_settings();
+                self.core.persist_and_push_settings();
             }
         }
     }
@@ -1344,7 +1379,7 @@ impl PhotonApp {
             changed |= put(fs, format!("audio.vol.{k}"), vsf::VsfType::i(idx as isize));
         }
         if changed {
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
     }
 
@@ -1367,7 +1402,7 @@ impl PhotonApp {
                 self.wave_measured = Some(m);
                 self.wave_measure_rx = None;
                 self.drain_audio_cal();
-                self.wave_profiles = self.voice_profiles();
+                self.wave_profiles = self.core.voice_profiles();
                 self.mark_dirty();
                 true
             }
@@ -1395,7 +1430,7 @@ impl PhotonApp {
         if !fs.set(key, value, vsf::eagle_time_oscillations()) {
             return false;
         }
-        self.persist_and_push_settings();
+        self.core.persist_and_push_settings();
         true
     }
 
@@ -1503,16 +1538,22 @@ impl PhotonApp {
     /// Settings → Beam's keys (docs/beams.md "Settings"): per device by default, and one toggle links every one of them to the fleet (Nick 2026-10-26: "the device can maintain its own settings OR sync with the fleet").
     const BEAM_KEYS: [&'static str; 7] = ["beam.hdr", "beam.size_cap", "beam.fps_cap", "beam.quality", "beam.bitrate_cap", "beam.keep_detail", "beam.save_video"];
 
+}
+
+impl super::app_core::Core {
     /// Does this device follow the fleet for its beam settings? Only by choice: a device that never chose reads its own values (or the defaults), never another device's.
     pub(super) fn beam_follows_fleet(&self) -> bool {
-        self.core.fleet_settings.as_ref().is_some_and(|fs| fs.device_local("beam.hdr").is_some() && fs.linked("beam.hdr"))
+        self.fleet_settings.as_ref().is_some_and(|fs| fs.device_local("beam.hdr").is_some() && fs.linked("beam.hdr"))
     }
 
     /// One beam key as this device should act on it: the fleet's value when following, else this device's own.
     fn beam_value(&self, key: &str) -> Option<vsf::VsfType> {
-        let fs = self.core.fleet_settings.as_ref()?;
+        let fs = self.fleet_settings.as_ref()?;
         if self.beam_follows_fleet() { fs.effective(key) } else { fs.device_local(key) }.cloned()
     }
+}
+
+impl PhotonApp {
 
     /// Settings → Beam into the senders (wave::beam_settings): every key read, anything outside the page's choices ignored, absent = the default. A cap is a number, or `u0(false)` for Auto (the link decides).
     pub(super) fn load_beam_settings(&mut self) {
@@ -1521,15 +1562,15 @@ impl PhotonApp {
         let d = BeamSettings::DEFAULT;
         let cap = |v: Option<vsf::VsfType>, offered: &[u32]| v.as_ref().filter(|v| !matches!(v, vsf::VsfType::u0(_))).and_then(as_u32).filter(|n| offered.contains(n));
         let s = BeamSettings {
-            hdr: self.beam_value("beam.hdr").as_ref().and_then(as_bool).unwrap_or(d.hdr),
-            size_cap: cap(self.beam_value("beam.size_cap"), &SIZE_CAPS),
+            hdr: self.core.beam_value("beam.hdr").as_ref().and_then(as_bool).unwrap_or(d.hdr),
+            size_cap: cap(self.core.beam_value("beam.size_cap"), &SIZE_CAPS),
             tuning: crate::wave::beam_ladder::Tuning {
-                fps_cap: cap(self.beam_value("beam.fps_cap"), &FPS_CAPS).unwrap_or(d.tuning.fps_cap),
-                bpp_milli: cap(self.beam_value("beam.quality"), &QUALITIES).unwrap_or(d.tuning.bpp_milli),
-                bitrate_cap: cap(self.beam_value("beam.bitrate_cap"), &BITRATE_CAPS),
-                keep_detail: self.beam_value("beam.keep_detail").as_ref().and_then(as_bool).unwrap_or(d.tuning.keep_detail),
+                fps_cap: cap(self.core.beam_value("beam.fps_cap"), &FPS_CAPS).unwrap_or(d.tuning.fps_cap),
+                bpp_milli: cap(self.core.beam_value("beam.quality"), &QUALITIES).unwrap_or(d.tuning.bpp_milli),
+                bitrate_cap: cap(self.core.beam_value("beam.bitrate_cap"), &BITRATE_CAPS),
+                keep_detail: self.core.beam_value("beam.keep_detail").as_ref().and_then(as_bool).unwrap_or(d.tuning.keep_detail),
             },
-            save_video: self.beam_value("beam.save_video").as_ref().and_then(as_bool).unwrap_or(d.save_video),
+            save_video: self.core.beam_value("beam.save_video").as_ref().and_then(as_bool).unwrap_or(d.save_video),
         };
         if let Some(cb) = self.settings_beam_save_check.as_mut() {
             cb.set_checked(s.save_video);
@@ -1564,7 +1605,7 @@ impl PhotonApp {
         }
         if fs.set(&key, vsf::VsfType::u(q as usize, false), now) {
             crate::logf!("SETTINGS: {} = {} quarter turn(s) (device-local)", key, q);
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
         self.load_beam_settings();
     }
@@ -1574,7 +1615,7 @@ impl PhotonApp {
         if !self.ensure_fleet_settings() {
             return;
         }
-        let follows = self.beam_follows_fleet();
+        let follows = self.core.beam_follows_fleet();
         let now = vsf::eagle_time_oscillations();
         let fs = self.core.fleet_settings.as_mut().unwrap();
         if !follows && fs.linked(key) {
@@ -1582,7 +1623,7 @@ impl PhotonApp {
         }
         if fs.set(key, value.clone(), now) {
             crate::logf!("SETTINGS: {} = {:?} ({})", key, value, if follows { "fleet" } else { "device-local" });
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
         self.load_beam_settings();
     }
@@ -1604,7 +1645,7 @@ impl PhotonApp {
         }
         if changed {
             crate::logf!("SETTINGS: beam.* {}", if follow { "follow the fleet" } else { "this device only" });
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
         self.load_beam_settings();
     }
@@ -1897,24 +1938,27 @@ impl PhotonApp {
             }
         }
         if changed {
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
             // Friends learn the new name on their next ping cycle (the pong carries it).
             self.publish_profile_name();
             self.publish_avatar_pin();
             // The wall blob carries the preferred name beside the pixels (same pin) — republish it so (a) a friend fetching by pin gets the CURRENT name and (b) a future reinstall of our own fleet recovers it from the wall (the Theresa hole). Skipped when no avatar exists yet (nothing on the wall to carry it; the pong path still serves the name live).
-            self.republish_wall_blob_with_name();
+            self.core.republish_wall_blob_with_name();
             self.ready_toast = Some(tr(Msg::ProfileSaved).into_owned());
         } else {
             self.ready_toast = Some(tr(Msg::NoChanges).into_owned());
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Re-upload the pin-keyed wall blob so its name slot matches the current `profile.name`. Off-thread; a missing local avatar or pin is a quiet skip (the blob can't exist without them).
     fn republish_wall_blob_with_name(&self) {
         let (Some(identity_seed), Some(storage), Some(kp), Some(hp)) = (
             self.messenger_root(),
-            self.core.storage.clone(),
-            self.core.device_keypair.clone(),
+            self.storage.clone(),
+            self.device_keypair.clone(),
             self.our_handle_proof(),
         ) else {
             return;
@@ -1923,7 +1967,6 @@ impl PhotonApp {
             return;
         };
         let our_name = self
-            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("profile.name"))
@@ -1944,6 +1987,9 @@ impl PhotonApp {
             }
         });
     }
+}
+
+impl PhotonApp {
 
     /// "Add" → register the label typed in the add box as a custom field (label bytes VERBATIM; the id is an internal ascii slug, or a label-hash when the label has no ascii), append its box, and persist it as a `profile._custom.<id>` entry so it reloads next launch. No-op on an empty label or a duplicate id.
     pub(super) fn add_custom_field(&mut self) {
@@ -1997,8 +2043,11 @@ impl PhotonApp {
         self.ready_toast = Some(tr(Msg::FieldAdded(&label)).into_owned());
     }
 
+}
+
+impl super::app_core::Core {
     pub(super) fn persist_and_push_settings(&mut self) {
-        if let (Some(fs), Some(storage)) = (self.core.fleet_settings.as_ref(), self.core.storage.as_ref()) {
+        if let (Some(fs), Some(storage)) = (self.fleet_settings.as_ref(), self.storage.as_ref()) {
             if let Err(e) = crate::storage::fleet_settings::save_fleet_settings(fs, storage) {
                 crate::logf!("SETTINGS: persist failed: {}", e);
             }
@@ -2011,7 +2060,7 @@ impl PhotonApp {
         use crate::network::fgtw::fleet;
         // The change goes straight to our devices; the slot write below is the backup (Nick 2026-11-07, fleet state lives on the fleet).
         self.fleet_state_push(None);
-        let Some(fs) = self.core.fleet_settings.as_ref() else {
+        let Some(fs) = self.fleet_settings.as_ref() else {
             return;
         };
         // The live ROSTER rides too — the mirror of the roster push carrying live settings: two pull-merge-push writers race, and a loser that carries every layer it holds can revert nothing it knows (the boot pin-mint vs reconcile race, field 2026-08-02).
@@ -2022,7 +2071,7 @@ impl PhotonApp {
         };
         let (Some(hp), Some(kp), Some(fleet_key)) = (
             self.our_handle_proof(),
-            self.core.device_keypair.clone(),
+            self.device_keypair.clone(),
             self.fleet_key_cached(),
         ) else {
             // TORCH the bail: this silent return ate every profile push made before the fleet key/hp settled — the worker slot sat at ONE global setting while the You page looked saved, and a nuked device restored to an empty profile (2026-07-26). The per-session re-push in tick retries once the keys exist.
@@ -2038,24 +2087,27 @@ impl PhotonApp {
             }
         });
     }
+}
+
+impl PhotonApp {
 
     /// Publish this device's contact roster to the fleet slot (off-thread, best-effort). No-op if we have no contacts to share or lack the key/membership. COALESCED: one push in flight at a time — a request landing mid-flight queues exactly one follow-up that re-snapshots the roster on the completion edge, so back-to-back launch edges (re-push, weave claims, keepalive stamps, pong adoptions, reconciles) become one or two round trips instead of a concurrent racer per edge.
     pub(super) fn spawn_roster_push(&mut self) {
         use crate::network::fgtw::fleet;
         // The change goes straight to our devices; the slot write below is the backup.
-        self.fleet_state_push(None);
+        self.core.fleet_state_push(None);
         if self.core.roster_push_rx.is_some() {
             self.core.roster_push_queued = true;
             return;
         }
-        let entries = self.current_roster();
+        let entries = self.core.current_roster();
         if entries.is_empty() {
             return;
         }
         let (Some(hp), Some(kp), Some(fleet_key)) = (
-            self.our_handle_proof(),
+            self.core.our_handle_proof(),
             self.core.device_keypair.clone(),
-            self.fleet_key_cached(),
+            self.core.fleet_key_cached(),
         ) else {
             return;
         };

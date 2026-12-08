@@ -106,7 +106,7 @@ pub(super) fn viewer_pixels_of<'a>(v: &Viewer, cache: &'a ImgCache, msgs: &[crat
 impl PhotonApp {
     /// Open the viewer on an image row: the preview shows at once, the original's decode starts (or its fetch, when it is not held here).
     pub(super) fn open_viewer(&mut self, conv: crate::types::ConversationId, hash: [u8; 32]) {
-        let Some((meta, name)) = self.conv_by_id(conv).and_then(|v| {
+        let Some((meta, name)) = self.core.conv_by_id(conv).and_then(|v| {
             v.messages.iter().find_map(|m| {
                 let (h, n, _) = m.file_parts()?;
                 (h == hash).then_some((m.attach?, n))
@@ -124,7 +124,7 @@ impl PhotonApp {
 
     /// Decode the ORIGINAL for the open viewer, off-thread: opsin's ingest for everything it decodes (DNG/RAW/TIFF/JXL/JPEG/WebP/VSF — thru a temp file in the runtime dir, its readers want a path), the image crate's linear sRGB decode handed to opsin as linear VSF RGB for the rest (PNG, GIF, BMP), so it is ONE viewer whatever the bytes. The display copy folds to [`crate::ui::attach_preview::LINEAR_VIEW_MAX_EDGE`] (twelve bytes a pixel); a phone drops the decode itself once its facts are captured. A picture not held here is fetched once; the tick re-runs this when it lands.
     pub(super) fn request_view_decode(&mut self) {
-        let Some(seed) = self.messenger_root() else {
+        let Some(seed) = self.core.messenger_root() else {
             return;
         };
         let Some(v) = self.viewer.as_mut() else {
@@ -253,7 +253,7 @@ impl PhotonApp {
         };
         let (conv, cur) = (v.conv, v.hash);
         let images: Vec<[u8; 32]> = self
-            .conv_by_id(conv)
+            .core.conv_by_id(conv)
             .map(|c| {
                 c.messages
                     .iter()
@@ -275,7 +275,7 @@ impl PhotonApp {
 
     /// Open the reader on a text/code row (the blob must be held).
     pub(super) fn open_reader(&mut self, hash: [u8; 32], name: String) {
-        let Some(seed) = self.messenger_root() else {
+        let Some(seed) = self.core.messenger_root() else {
             return;
         };
         let Some(bytes) = crate::storage::blob_load(&seed, &hash) else {
@@ -345,7 +345,7 @@ impl PhotonApp {
         if wants.is_empty() {
             return;
         }
-        let Some(seed) = self.messenger_root() else {
+        let Some(seed) = self.core.messenger_root() else {
             return;
         };
         if self.head_tx.is_none() {
@@ -422,7 +422,7 @@ impl PhotonApp {
     /// Preview wants the last render collected: a held preview blob → decode job; a missing one → one fetch per session (the friend + every sibling answer).
     pub(super) fn drain_img_wants(&mut self) {
         let wants = std::mem::take(&mut self.img_wants);
-        let Some(seed) = self.messenger_root() else {
+        let Some(seed) = self.core.messenger_root() else {
             return;
         };
         for (peer, hash, held, from_original) in wants {

@@ -96,17 +96,23 @@ impl PhotonApp {
         format!("{}{}", DRAFT_KEY_PREFIX, hex::encode(conv.as_bytes()))
     }
 
+}
+
+impl super::app_core::Core {
     /// Conversations that exist only between two of our own devices (sibling chats): their ids mean nothing elsewhere, so their drafts stay on this device.
     fn device_pair_conversations(&self) -> crate::linear_map::SortedSet<[u8; 32]> {
-        self.core.contacts.iter().filter(|c| c.is_sibling).filter_map(|c| c.friendship_id.map(|f| *f.as_bytes())).collect()
+        self.contacts.iter().filter(|c| c.is_sibling).filter_map(|c| c.friendship_id.map(|f| *f.as_bytes())).collect()
     }
+}
+
+impl PhotonApp {
 
     /// THE FLEET'S DRAFTS (Nick 2026-10-15: "upon draft save I think that should sync fleetwide… timestamp it so if it's newer than text already in the box, REPLACE!"): every save edge also puts each draft into the fleet state as `draft.<conversation>` — sealed with the fleet key, stamped with the draft's own last-edit time, so the newest edit wins on every device — and a draft that went away (a send, a clear) becomes a tombstone. Only what moved is written; the slot is pushed off the UI thread.
     fn sync_drafts_to_fleet(&mut self) {
         if !self.drafts_loaded || !self.ensure_fleet_settings() {
             return;
         }
-        let local_only = self.device_pair_conversations();
+        let local_only = self.core.device_pair_conversations();
         let now = vsf::eagle_time_oscillations();
         let drafts = self.drafts.clone();
         let fs = self.core.fleet_settings.as_mut().unwrap();
@@ -150,7 +156,7 @@ impl PhotonApp {
                 }
             });
         }
-        self.spawn_settings_push();
+        self.core.spawn_settings_push();
     }
 
     /// Drafts that arrived in the fleet state (a sibling's save edge): each one NEWER than this device's copy replaces it — and when its conversation is open, replaces what is in the compose bar too (Nick: "if it's newer than text already in the box, REPLACE!"). A newer tombstone removes the draft (it was sent elsewhere). The bar's own last edit is the stored stamp, captured on every edit edge, so typing here after the remote edit keeps what was typed here.
@@ -159,7 +165,7 @@ impl PhotonApp {
             return; // the load's arrival merges
         }
         let Some(fs) = self.core.fleet_settings.as_ref() else { return };
-        let local_only = self.device_pair_conversations();
+        let local_only = self.core.device_pair_conversations();
         let mut incoming: Vec<(crate::types::ConversationId, i64, Option<crate::storage::drafts::Draft>)> = Vec::new();
         for e in fs.global.iter().filter(|e| e.key.starts_with(DRAFT_KEY_PREFIX)) {
             let Some(conv) = hex::decode(&e.key[DRAFT_KEY_PREFIX.len()..]).ok().and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok()).map(crate::types::ConversationId::from_bytes) else {
@@ -232,7 +238,7 @@ impl PhotonApp {
         self.active_conversation = next;
         // A conversation opened before its rows landed jumps the row worker's queue, newest page first (rows_load.rs).
         if let Some(id) = next {
-            self.want_rows_now(id);
+            self.core.want_rows_now(id);
         }
         // Putting the draft back needs the text renderer, which the tick holds.
         self.draft_restore_pending = next.is_some();

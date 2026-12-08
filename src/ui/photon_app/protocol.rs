@@ -28,21 +28,27 @@ impl PhotonApp {
         Some(self.core.last_presence_ping.map_or(now, |last| last + PRESENCE_VISIBLE_REFRESH))
     }
 
+}
+
+impl super::app_core::Core {
     /// When the LAN beacon goes out: now, while it is owed (once per session, once after each network change) and the device can send it; None otherwise.
     pub(super) fn lan_beacon_due_at(&self, now: Instant) -> Option<Instant> {
         // No `online` gate: that flag means fgtw.org answered, and a LAN beacon is exactly what must work without it.
-        let armed = self.core.last_lan_beacon.is_none()
+        let armed = self.last_lan_beacon.is_none()
             && self.our_handle_proof().is_some()
-            && self.core.handle_query.is_some()
-            && self.core.status_checker.is_some();
+            && self.handle_query.is_some()
+            && self.status_checker.is_some();
         armed.then_some(now)
     }
+}
+
+impl PhotonApp {
 
     /// When the own-chain re-fold next runs, or None while it will not (off the Settings pages, nobody watching, no handle yet).
     pub(super) fn fleet_refold_due_at(&self, now: Instant) -> Option<Instant> {
         let armed = matches!(self.state, AppState::Settings(_))
             && crate::platform::app_watching()
-            && self.our_handle_proof().is_some();
+            && self.core.our_handle_proof().is_some();
         armed.then(|| self.core.last_fleet_refold.map_or(now, |last| last + FLEET_REFOLD_INTERVAL))
     }
 
@@ -51,10 +57,10 @@ impl PhotonApp {
         let resumed = self.poll_resume_vault();
         // The stored rows land a conversation at a time AFTER Ready (rows_load.rs); until they do, receive/ACK frames, persists and the held-row flush all park. Only the draw tick drained them, so a headless pump never delivered or acknowledged anything on a resumed session.
         let landed = self.drain_rows_landed();
-        self.advance_headless_serial();
+        self.core.advance_headless_serial();
         // The same edges and channels the draw tick runs (`core_edges`, `drain_core_channels`): a screenless Photon is still a whole Photon.
         crate::network::traverse::set_our_public(&[self.core.our_reflexive, self.core.our_reflexive_other]);
-        self.give_phonebook_friends();
+        self.core.give_phonebook_friends();
         self.core_edges(now);
         let drained = self.drain_core_channels();
         let advanced = self.advance_protocol(now) || resumed || landed || drained;
@@ -65,10 +71,16 @@ impl PhotonApp {
         advanced
     }
 
+}
+
+impl super::app_core::Core {
     /// A headless beat is a tick for the deferred-send fence: with no frame to wait for, a queued send must still drain (Brittany 2026-10-25: a backgrounded phone held a group wrap and a roster post for seven minutes, until the screen came back, because only the draw tick advanced the serial).
     pub fn advance_headless_serial(&mut self) {
-        self.core.tick_serial += 1; // u64 per beat — centuries at any rate
+        self.tick_serial += 1; // u64 per beat — centuries at any rate
     }
+}
+
+impl PhotonApp {
 
     /// The surface-free half of `tick`: presence pinging, draining every network/background channel, and advancing the CLUTCH ceremony + message chains. Returns `true` if anything changed (the caller turns that into a redraw request). Split out of `tick` so the Android foreground service can drive it headlessly while backgrounded — the paused Activity's Choreographer has stopped calling `tick`, but `PhotonApp` is alive and its inbound CLUTCH/chat still needs to advance so ceremonies complete and messages get ACKed without the screen being on. See docs/background-tick.md. MUST touch no `Context`/surface state — everything here is pure `self`.
     pub fn advance_protocol(&mut self, now: Instant) -> bool {
@@ -90,7 +102,7 @@ impl PhotonApp {
         }
 
         // A wipe or release ends the process once its contacts backup sweep is done; draw and headless ticks alike carry that edge.
-        self.wipe_exit_tick();
+        self.core.wipe_exit_tick();
 
         // TICK PROFILE regions (2026-09-10): the untimed stretches of this function, named for the 30 s report.
         let __r = Instant::now();
@@ -115,10 +127,10 @@ impl PhotonApp {
             }
             // ALWAYS-ON LAN BEACON (regression fix 2026-09-02): the demand-driven gate above stopped a BACKGROUNDED device from announcing at all — so a fleet sibling on any non-presence screen went un-findable on the LAN, its address staled, and a self-message to it sprayed dead endpoints thru PT's retransmit ladder (~10s). The LAN multicast is ONE cheap subnet packet (not the unicast ping fan-out, not the WAN punch/relay machinery — those stay demand-driven and off in the background); keeping it on a modest cadence is what makes same-room delivery instant. Fires regardless of foreground while online.
             // EDGES, NOT A CADENCE (Nick 2026-11-07): the beacon goes once per session and once after each network change (both clear `last_lan_beacon`); every device that hears it answers once, straight back (the LanPeerDiscovered arm). It used to repeat every 20-30 s on every screen — 1,458 multicasts in six idle hours.
-            if self.lan_beacon_due_at(now).is_some_and(|at| now >= at) {
+            if self.core.lan_beacon_due_at(now).is_some_and(|at| now >= at) {
                 // The person's handle proof, the session's or (ferros) PhotonKeys': a ferros Photon beacons too, so its siblings on the LAN learn where it is (PHOTON.md M3).
                 if let (Some(hp), Some(hq), Some(checker)) = (
-                    self.our_handle_proof(),
+                    self.core.our_handle_proof(),
                     self.core.handle_query.as_ref(),
                     self.core.status_checker.as_ref(),
                 ) {
@@ -133,7 +145,7 @@ impl PhotonApp {
         // Periodic OWN-chain re-fold — the reliable doorbell for fleet membership changes (docs/pairing-v2.md). The hub `fleet` event is the instant path but best-effort; this catches a device add/remove that arrived while our WebSocket was down. Reconciling siblings re-seeds the answerable-pubkey set, so a newly-added device starts getting pong answers (stops showing offline) and appears in the Fleet list without a relaunch. 45s: brisk enough that a just-added device goes live within a sweep, slow enough to be a negligible one-fetch background poll.
         // Demand-driven (2026-09-02): the refold poll runs only while a Settings page is open (the Fleet list is what it feeds); the hub `fleet` event remains the instant background path, and app-start does one refold via last_fleet_refold starting None.
         if self.fleet_refold_due_at(now).is_some_and(|at| now >= at) {
-            if let Some(our_hp) = self.our_handle_proof() {
+            if let Some(our_hp) = self.core.our_handle_proof() {
                 self.core.last_fleet_refold = Some(now);
                 self.refold_own_chain(our_hp);
                 // Roster-pull backstop (B4): an exhausted pull used to wait on "the next fleet event", which never comes with the WebSocket down — no roster until relaunch. This edge re-arms a small budget at the refold cadence; success clears the flag, failure re-exhausts and the next sweep tries again.
@@ -153,7 +165,7 @@ impl PhotonApp {
             self.state,
             AppState::Ready | AppState::Conversation | AppState::ConversationPanel(_) | AppState::Settings(_) | AppState::AddDevice
         ) {
-            self.ckpt_tick();
+            self.core.ckpt_tick();
         }
 
         // Stalled-address re-fetch — the deadlock breaker for flaky-fgtw address discovery.
@@ -167,7 +179,7 @@ impl PhotonApp {
         ) {
             // THE PULSE RUNS FOR THE RELAY-ONLY TOO (field 2026-09-17, Jon's Mac ↔ Nick's phone — "are we just missing a punch?"): this registry resolve + punch is the ONLY path that turns a published address into a validated one, and it was gated on a PENDING contact with no address at all — so a Complete friend reachable only over the relay was never resolved and never punched from this side. Nick's phone punched Jon only because some other Pending contact happened to keep his pulse alive; Jon's Mac had none and fired zero punches all day. An online contact with no validated path is stalled by the same definition the resolver uses, so it keeps the pulse alive under the same backoff.
             let blocked = self.core.contacts.iter().any(|c| {
-                self.has_remote(c)
+                self.core.has_remote(c)
                     && ((c.ip.is_none() && c.clutch_state == crate::types::ClutchState::Pending)
                         || (c.is_online && c.validated_path.is_none() && c.clutch_state == crate::types::ClutchState::Complete))
             });
@@ -214,13 +226,13 @@ impl PhotonApp {
                         self.core.stalled_refetch_streak = 0;
                         self.core.stalled_gossip_asked = false;
                         self.ping_contacts();
-                        self.attach_address_edge("a phonebook record was adopted");
+                        self.core.attach_address_edge("a phonebook record was adopted");
                     }
                 }
                 // Persist on the growth edge, observed here where the store is already in hand. Marks dirty; the tick's debounce gate does the off-thread write, coalescing a burst of gossip merges into one.
                 if recs.len() != self.core.peer_store_persisted_len {
                     self.core.peer_store_persisted_len = recs.len();
-                    self.request_peer_persist();
+                    self.core.request_peer_persist();
                 }
             });
             // Every 15s while blocked (backing off): a round of phonebook gossip to the peers, and fgtw.org only after a round that taught nothing. This used to also fire `query_resume`, which replays the ENTIRE attest (contacts load, cloud sync, roster pull, fleet key sync — 749 full replays in one logged session, and the roster-pull storm rode it via needs_initial_roster_pull). The resume's only job here was the announce echo that learned addresses, and the per-record registry resolve below does that properly now.
@@ -232,7 +244,7 @@ impl PhotonApp {
                 // fgtw.org is asked on the NEXT pulse only if this round taught nothing: the harvest above resets the streak and clears `stalled_gossip_asked` the moment a gossiped record lands, so a round that answered never reaches the seed.
                 // With no address held for anyone (a cold first start), there is no peer to ask, and the seed is the one party reachable without knowing anyone.
                 let mut targets: Vec<std::net::SocketAddr> = Vec::new();
-                for c in self.core.contacts.iter().filter(|c| self.has_remote(c)) {
+                for c in self.core.contacts.iter().filter(|c| self.core.has_remote(c)) {
                     let Some((addr, alt)) = c.race_addrs() else { continue };
                     for a in std::iter::once(addr).chain(alt) {
                         if !targets.contains(&a) {
@@ -251,9 +263,9 @@ impl PhotonApp {
                 } else {
                     self.core.stalled_gossip_asked = false;
                     // THE BOOTSTRAP IS THE LAST RUNG (the owner 2026-11-18: "If I don't see anyone on the LAN with a broadcast and my WAN is not hitting anything, then we should probably use the bootstrap, otherwise? FGTW baby!!!"): while a LAN beacon was heard on this network or any device of ours or a friend's answers, the mesh is asked (siblings' address books, then the friends' and peers' phonebooks above) and fgtw.org is not; nor before every contact we can ping has had its verdict (mesh_silent).
-                    if self.mesh_heard() {
+                    if self.core.mesh_heard() {
                         crate::log("FGTW: a contact has no proven path, but peers answer here (a LAN beacon or a device online) — their phonebooks are asked again next pulse; fgtw.org stays the last rung");
-                    } else if !self.mesh_silent() {
+                    } else if !self.core.mesh_silent() {
                         crate::log("FGTW: a contact has no proven path and nobody has answered yet, but not every contact has had its verdict — fgtw.org waits for that");
                     } else {
                         if targets.is_empty() {
@@ -261,7 +273,7 @@ impl PhotonApp {
                         } else {
                             crate::log("FGTW: no LAN beacon was heard and no peer answers — asking fgtw.org");
                         }
-                        self.resolve_stalled_addresses_from_seed();
+                        self.core.resolve_stalled_addresses_from_seed();
                     }
                 }
             }
@@ -293,7 +305,7 @@ impl PhotonApp {
                 .core
                 .contacts
                 .iter()
-                .map(|c| self.row_ring_tier(c))
+                .map(|c| self.core.row_ring_tier(c))
                 .collect();
             if tiers != self.painted_ring_tiers {
                 self.painted_ring_tiers = tiers;
@@ -343,7 +355,7 @@ impl PhotonApp {
                 self.core.self_avatar_recover_pending = None;
             } else {
                 self.want_own_avatar_from_siblings();
-                if self.mesh_silent() && self.spawn_self_avatar_recover(seed) {
+                if self.core.mesh_silent() && self.spawn_self_avatar_recover(seed) {
                     self.core.self_avatar_recover_pending = None;
                 }
             }
@@ -354,8 +366,8 @@ impl PhotonApp {
             let secrets = std::mem::take(&mut self.core.scoped_regrant_pending);
             if let (Some(kp), Some(hp), Some(our_pid), Some(storage)) = (
                 self.core.device_keypair.clone(),
-                self.our_handle_proof(),
-                self.own_party_id(),
+                self.core.our_handle_proof(),
+                self.core.own_party_id(),
                 self.core.storage.as_ref().map(Arc::clone),
             ) {
                 std::thread::spawn(move || {
@@ -545,7 +557,7 @@ impl PhotonApp {
                 }
                 if fs.set("waves.hold", vsf::VsfType::u0(checked), now) {
                     crate::logf!("SETTINGS: waves.hold = {} (device-local)", checked);
-                    self.persist_and_push_settings();
+                    self.core.persist_and_push_settings();
                 }
             }
             { needs_redraw = true; self.note_redraw(); }
@@ -571,7 +583,7 @@ impl PhotonApp {
                 }
                 if fs.set("waves.voice_dsp", vsf::VsfType::u0(checked), now) {
                     crate::logf!("SETTINGS: waves.voice_dsp = {} (device-local)", checked);
-                    self.persist_and_push_settings();
+                    self.core.persist_and_push_settings();
                 }
             }
             { needs_redraw = true; self.note_redraw(); }
@@ -600,7 +612,7 @@ impl PhotonApp {
                 }
                 if fs.set("waves.in_call", vsf::VsfType::u0(checked), now) {
                     crate::logf!("SETTINGS: waves.in_call = {} (device-local)", checked);
-                    self.persist_and_push_settings();
+                    self.core.persist_and_push_settings();
                 }
             }
             { needs_redraw = true; self.note_redraw(); }
@@ -628,7 +640,7 @@ impl PhotonApp {
                         "SETTINGS: logs.hard {} (device-local, 24h self-expiry)",
                         if checked { "armed" } else { "disarmed" }
                     );
-                    self.persist_and_push_settings();
+                    self.core.persist_and_push_settings();
                 }
             }
             { needs_redraw = true; self.note_redraw(); }
@@ -814,7 +826,7 @@ impl PhotonApp {
                 JoinUpdate::FarDirect(devices) => {
                     for (dev, addr, alt) in devices {
                         if let Some(frame) = self.join_far_frame.clone() {
-                            self.send_frame_direct(frame, dev, addr, alt);
+                            self.core.send_frame_direct(frame, dev, addr, alt);
                         }
                     }
                 }
@@ -897,12 +909,12 @@ impl PhotonApp {
         }
 
         // THE SEED IS THE LAST RUNG for what our own devices hold (owner 2026-11-29): a live sibling pushes its fleet state to a device that comes online (fstate_push) and hands our avatar over on its ask, so fgtw.org's copies are read only when no sibling can: none in the fleet, or none heard once every contact has had its verdict (mesh_silent).
-        let no_sibling_can = !self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out) || self.mesh_silent();
+        let no_sibling_can = !self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out) || self.core.mesh_silent();
         // Deferred initial roster pull: once the (async-synced) fleet key lands and no sibling can push the state. One-shot per attest/resume.
-        if self.core.needs_initial_roster_pull && self.core.roster_pull_rx.is_none() && self.fleet_key_cached().is_some() && no_sibling_can {
+        if self.core.needs_initial_roster_pull && self.core.roster_pull_rx.is_none() && self.core.fleet_key_cached().is_some() && no_sibling_can {
             self.core.needs_initial_roster_pull = false;
             crate::log("FLEET: initial roster pull from fgtw.org (no sibling here to push the state)");
-            self.spawn_roster_pull();
+            self.core.spawn_roster_pull();
         }
         // Our own avatar's seed sync (newest wins between the slot and ours, and ours published): the same gate.
         if self.core.needs_avatar_sync && no_sibling_can {
@@ -913,7 +925,7 @@ impl PhotonApp {
         if let Some(at_move) = self.core.reflexive_reseed_wanted {
             if self.core.our_reflexive.is_some() && self.core.our_reflexive != at_move {
                 self.core.reflexive_reseed_wanted = None;
-            } else if self.mesh_silent() {
+            } else if self.core.mesh_silent() {
                 self.core.reflexive_reseed_wanted = None;
                 crate::log("TRAVERSE: nobody here echoed our address after the move — asking fgtw.org");
                 self.reseed_reflexive_from_fgtw();
@@ -928,7 +940,7 @@ impl PhotonApp {
         }
         if self.core.fleet_rotated_rx.try_iter().count() > 0 {
             // A fan-out this device minted or grew goes to every sibling over the mesh now, fgtw.org's mirror or not.
-            self.fanout_push_to_siblings();
+            self.core.fanout_push_to_siblings();
             self.rotate_avatar_pin();
             // A won rotation is the PCS boundary — fold the fresh fleet key into the epoch spine NOW, not up to a full row-cadence later.
             self.core.ckpt_mint_due = true;
@@ -942,7 +954,7 @@ impl PhotonApp {
             .map(|rx| rx.try_iter().collect())
             .unwrap_or_default();
         if !fleet_evts.is_empty() {
-            let our_hp = self.our_handle_proof();
+            let our_hp = self.core.our_handle_proof();
             let mut refresh_contacts: Vec<[u8; 32]> = Vec::new();
             for (kind, evt_hp) in &fleet_evts {
                 if *kind == "request" {
@@ -956,7 +968,7 @@ impl PhotonApp {
                     // Our alias's device list changed at fgtw.org (a Photon of ours joined, PHOTON.md M3): the settle fetches it, checks it against our chain and keeps it, so a new Photon is a sibling within a second, not at the next launch.
                     if our_hp == Some(*evt_hp) {
                         crate::log("ALIAS: the hub says our device list changed");
-                        self.spawn_alias_settle("the device list changed");
+                        self.core.spawn_alias_settle("the device list changed");
                     }
                     continue;
                 }
@@ -978,7 +990,7 @@ impl PhotonApp {
                     match *kind {
                         // The "fstate" notice is no longer a read: a sibling's change reaches us as its own fstate_push, and the slot that notice reports on is only the backup now (Nick 2026-11-07).
                         "friendship" if self.core.roster_pull_rx.is_none() => {
-                            self.spawn_roster_pull()
+                            self.core.spawn_roster_pull()
                         }
                         "fleet" => {
                             self.spawn_fleet_key_sync();
@@ -1028,7 +1040,7 @@ impl PhotonApp {
             .map(|rx| rx.try_iter().collect())
             .unwrap_or_default();
         if !member_updates.is_empty() {
-            let our_hp = self.our_handle_proof();
+            let our_hp = self.core.our_handle_proof();
             let our_device = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
             let siblings = sibling_presence_snapshot(&self.core.contacts);
             let mut changed = false;
@@ -1048,15 +1060,15 @@ impl PhotonApp {
                 }
                 // A new head for this identity goes out over the mesh now (chain_news), before anything else reads it.
                 if adopt {
-                    self.chain_news(hp);
+                    self.core.chain_news(hp);
                 }
                 if Some(hp) == our_hp {
                     // The fold-freshness tripwire's SENDER half: publish our own chain-tip eagle time to the RX worker, which stamps it into every sealed pong tail (ftip). Every chain-changing path funnels thru this drain, so one line covers attest, device add/remove, roster merge, and the 45s refold. fetch_max inside — a stale R2 self-read can't regress the claim.
                     crate::network::status::set_own_fleet_tip(tip_ts);
                     // The held copy of our chain is current: keep it in the vault for the next launch (docs/peers-are-fgtw.md).
-                    self.fleet_chain_store();
+                    self.core.fleet_chain_store();
                     self.reconcile_fleet_siblings(&members);
-                    self.recompute_fleet_retired();
+                    self.core.recompute_fleet_retired();
                     // Our records in our groups that a departed device of ours signed go out again under a current one (a friend refuses the old signer).
                     self.resign_departed_own_records();
                     // The chain moved: re-read what it says about schemes (a Declare, a Lock, a join) for the Fleet page.
@@ -1075,7 +1087,7 @@ impl PhotonApp {
                             self.refresh_alias_pairs();
                         }
                         self.core.registry_converged_fold = members.clone();
-                        self.spawn_registry_converge(hp, members.clone());
+                        self.core.spawn_registry_converge(hp, members.clone());
                     }
                     // The fold is stored: the computed ceremony owner follows it (era.rs).
                     self.recompute_ceremony_owners("fold adopt");
@@ -1091,14 +1103,14 @@ impl PhotonApp {
                 else {
                     // GROUP PEER (docs/molecules.md §2 / step 5): no contact row, but a standing member of a group we hold carries this proof — fold it into the group-scoped trust source. Same monotonic tip gate as a contact; a vanished chain drops the peer's devices (verify-or-withhold).
                     // Standing members of a held group, and the members of records still parked on this very fold or of an offer waiting for its Join (docs/conversations.md Phase 0).
-                    let party = self.molecule_party_for_proof(&hp);
+                    let party = self.core.molecule_party_for_proof(&hp);
                     if let Some(party) = party {
                         if !existed {
                             if let Some(p) = self.core.molecule_peers.iter_mut().find(|p| p.party == party) {
                                 if !p.devices.is_empty() {
                                     crate::logf!("MOLECULE: peer {}'s chain is GONE — withholding its devices", crate::fp(&hp));
                                     p.devices.clear();
-                                    self.reseed_molecule_pubkeys();
+                                    self.core.reseed_molecule_pubkeys();
                                 }
                             }
                             continue;
@@ -1111,7 +1123,7 @@ impl PhotonApp {
                                 p.fold_ts = tip_ts;
                                 if changed_fold {
                                     crate::logf!("MOLECULE: peer {} folded — {} device(s)", crate::fp(&hp), members.len());
-                                    self.reseed_molecule_pubkeys();
+                                    self.core.reseed_molecule_pubkeys();
                                     // Group wave signals from those devices that waited for this fold are taken now (group_wave.rs).
                                     self.replay_parked_group_signals();
                                 }
@@ -1119,7 +1131,7 @@ impl PhotonApp {
                             None => {
                                 crate::logf!("MOLECULE: peer {} folded for the first time — {} device(s)", crate::fp(&hp), members.len());
                                 self.core.molecule_peers.push(crate::types::molecule::MoleculePeer { party, handle_proof: hp, devices: members.clone(), fold_ts: tip_ts });
-                                self.reseed_molecule_pubkeys();
+                                self.core.reseed_molecule_pubkeys();
                                 self.replay_parked_group_signals();
                             }
                         }
@@ -1206,7 +1218,7 @@ impl PhotonApp {
             if changed {
                 // A fold moved: a device still answered for by a sibling device after this is news again, so its refresh edge re-arms.
                 self.core.cross_answer_refreshed.clear();
-                self.reseed_contact_pubkeys(); // rebuild answerable set BEFORE persist: an in-flight pong this tick already sees the revoked device gone
+                self.core.reseed_contact_pubkeys(); // rebuild answerable set BEFORE persist: an in-flight pong this tick already sees the revoked device gone
                 { needs_redraw = true; self.note_redraw(); }
             }
             // Persist the adopted folded set + arm flag + tip ts so a restart resumes fold-respecting trust immediately (no bootstrap regression, no trust-nobody window).
@@ -1420,15 +1432,15 @@ impl PhotonApp {
     /// Every one is its own edge or a one-shot flag, so running them from both ticks costs a few compares.
     pub(super) fn core_edges(&mut self, now: Instant) {
         // Fleet chain replication push: any friendship chain that mutated since its last push ships to the siblings. Constant-time no-op when nothing changed.
-        self.drive_chain_replication();
+        self.core.drive_chain_replication();
 
         // SETTINGS ARE LOCAL-FIRST. A launch pushes NOTHING: settings live in this device's vault, and the fleet slot is consulted only when the vault has no value for a key. They travel outward exactly when the user adjusts one (`save_*_setting` → `persist_and_push_settings`) — never on a timer, never "just to be safe".
         // The old unconditional re-push here treated every launch as an edit. That is what made a launch able to damage the fleet: the push is pull-merge-push, so a pull that failed for ANY reason (network blip, AEAD failure across a key rotation, a roster tag the reader didn't know) rebased the whole slot on empty and the push overwrote everyone's settings with this device's view. Observed on the PRST2→PRST3 bump — "state pulled — 8 roster entries, 0 global settings, 0 device maps". A device that never edits anything must never be able to do that.
         // The ROSTER still re-pushes: it is a CRDT of contacts this device genuinely holds, its merge is union-by-handle_proof with per-entry LWW, and a fleet formed before roster-sync existed needs a seed. Settings have no such need — a value nobody changed is not news.
         if !self.core.settings_repushed
             && self.core.session.is_some()
-            && self.fleet_key_cached().is_some()
-            && self.our_handle_proof().is_some()
+            && self.core.fleet_key_cached().is_some()
+            && self.core.our_handle_proof().is_some()
             && self.core.device_keypair.is_some()
         {
             self.core.settings_repushed = true;
@@ -1445,7 +1457,7 @@ impl PhotonApp {
             && self.core.peer_store.is_some()
         {
             self.core.peer_store_loaded = true;
-            self.load_peer_store();
+            self.core.load_peer_store();
         }
 
         // Keep our own signed record current. Cheap no-op once published for the current address; re-fires when the address moves or when attestation finally supplies the handle_proof an earlier reflexive echo had to wait for. Timed because this edge USED to trigger the multi-second phonebook freeze (via the every-beacon persist) — if any residue survives the off-thread move, it surfaces as a PERF line here rather than a silent gap.
@@ -1453,11 +1465,11 @@ impl PhotonApp {
             let t_phase = std::time::Instant::now();
             if self.core.our_reflexive.is_some() && self.core.our_reflexive != self.core.self_record_published_for
             {
-                self.publish_self_peer_record();
+                self.core.publish_self_peer_record();
                 // …and tell the few peers who are wrong RIGHT NOW, over the relay, instead of waiting for them to ask.
-                self.push_address_change();
+                self.core.push_address_change();
                 // Our own row changed, so the persisted copy is stale. Mark it dirty — the debounce gate below writes it off-thread, coalescing with any gossip-growth edge. The phonebook is a cache, so a gossiped row we lose to a crash arrives again on the next exchange.
-                self.request_peer_persist();
+                self.core.request_peer_persist();
             }
 
             // Debounced phonebook flush: at most one off-thread write per interval, coalescing the own-address and gossip-growth edges. The write itself (verify + encode + vault IO) runs on the peer-persist worker — this only gates how often it's kicked, sparing flash wear and CPU on a store that grows a row at a time.
@@ -1471,7 +1483,7 @@ impl PhotonApp {
                 if due {
                     self.core.peer_persist_dirty = false;
                     self.core.last_peer_persist = Some(now);
-                    self.persist_peer_store();
+                    self.core.persist_peer_store();
                 }
             }
             let ms = t_phase.elapsed().as_millis();
@@ -1485,12 +1497,12 @@ impl PhotonApp {
 
         // The fleet-history sweep: re-arm history recovery for every conversation so devices converge even when an edge-triggered kick (a roster merge, a sibling online) was missed.
         // EDGES, NOT A CADENCE (Nick 2026-11-07, "no timer unless proof"): the sweep runs once per session and again after the network changes under us (a moved reflexive on the desktop, ConnectivityManager on Android, each clearing `last_fleet_sweep`); every other kick is its own edge (a sibling online, a roster merge, a gap). The ~5-minute repeat cost 1,142 history requests in six idle hours.
-        if self.signed_in() {
+        if self.core.signed_in() {
             let due = self.core.last_fleet_sweep.is_none();
             if due {
                 self.core.last_fleet_sweep = Some(now);
-                self.kick_fleet_history_sweep("periodic backstop");
-                self.reserve_fleet_forwards();
+                self.core.kick_fleet_history_sweep("periodic backstop");
+                self.core.reserve_fleet_forwards();
             }
         }
     }
@@ -1505,7 +1517,7 @@ impl PhotonApp {
         #[cfg(target_os = "ferros")]
         self.alias_net_tick();
         if std::mem::take(&mut self.core.alias_peer_answered) {
-            self.alias_retry_edge("a peer answered");
+            self.core.alias_retry_edge("a peer answered");
         }
         if self.drain_alias() {
             self.mark_dirty();
@@ -1518,12 +1530,12 @@ impl PhotonApp {
         }
         // The fleet key moved (a mint, a sync, a recovery): settle again while the key it replaced is kept, so the person key is sealed under the new one (network/fgtw/alias.rs). Taken only when a settle can start.
         if self.core.alias_rx.is_none() && crate::network::fgtw::alias::FLEET_KEY_MOVED.swap(false, std::sync::atomic::Ordering::AcqRel) {
-            self.spawn_alias_settle("the fleet key moved");
+            self.core.spawn_alias_settle("the fleet key moved");
         }
         self.drain_space();
         self.drain_keep();
         // Every friend holds a bond beside its conversation (docs/conversations.md §7): split the missing ones on the edge the registry moved.
-        self.ensure_bonds();
+        self.core.ensure_bonds();
         if self.drain_wave_keep() {
             shown = true;
         }

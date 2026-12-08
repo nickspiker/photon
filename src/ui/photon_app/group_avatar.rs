@@ -34,7 +34,7 @@ const FACE_DIAMETERS: usize = 4;
 impl PhotonApp {
     /// Set group `gid`'s picture from a picked or dropped image file. NOTHING runs on the UI thread: a low-priority worker decodes, encodes the house image, and stores the blob; the record is minted and posted when it reports back (`drain_group_faces`), so no member is told of a picture that is not stored yet.
     pub(super) fn set_molecule_avatar(&mut self, gid: MoleculeId, image_bytes: Vec<u8>) {
-        let Some(seed) = self.messenger_root() else {
+        let Some(seed) = self.core.messenger_root() else {
             crate::log("GROUP AVATAR: ignored — not attested yet");
             return;
         };
@@ -84,7 +84,7 @@ impl PhotonApp {
 
     /// Mint, merge, persist and post one avatar record (the rename pattern): the record alone rides the Records post, never the roster around it.
     fn post_molecule_avatar(&mut self, gid: MoleculeId, image: Option<[u8; 32]>) -> bool {
-        let (Some(our_pid), Some(seed)) = (self.own_party_id(), self.device_seed()) else {
+        let (Some(our_pid), Some(seed)) = (self.core.own_party_id(), self.core.device_seed()) else {
             return false;
         };
         let Some(pos) = self.core.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
@@ -98,7 +98,7 @@ impl PhotonApp {
         }
         self.persist_molecule(&gid);
         let blob = crate::storage::molecule::roster_to_vsf_bytes(&gid, &posted).ok();
-        self.queue_molecule_post(super::molecules::MoleculePost { gid, signal: crate::types::molecule::MoleculeSignal::Records, blob, wrap: None, kem: None, text: None, queued: self.core.tick_serial, control: false });
+        self.core.queue_molecule_post(super::molecules::MoleculePost { gid, signal: crate::types::molecule::MoleculeSignal::Records, blob, wrap: None, kem: None, text: None, queued: self.core.tick_serial, control: false });
         match image {
             Some(h) => crate::logf!("GROUP AVATAR: {} now wears picture {}…", hex::encode(&gid.0[..4]), hex::encode(&h[..4])),
             None => crate::logf!("GROUP AVATAR: {}'s picture taken away", hex::encode(&gid.0[..4])),
@@ -139,7 +139,7 @@ impl PhotonApp {
         if !std::mem::take(&mut self.group_faces_dirty) {
             return;
         }
-        let Some(seed) = self.messenger_root() else { return };
+        let Some(seed) = self.core.messenger_root() else { return };
         let named: Vec<[u8; 32]> = self.core.molecule_rosters.iter().filter_map(|(_, r)| r.avatar_image()).collect();
         self.group_faces.retain(|f| named.contains(&f.image));
         for image in named {

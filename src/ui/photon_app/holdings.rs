@@ -157,10 +157,13 @@ fn sibling_name(contacts: &[crate::types::Contact], device: &[u8; 32]) -> String
         .unwrap_or_else(|| crate::fp(device))
 }
 
-impl PhotonApp {
+impl super::app_core::Core {
     fn fleet_key_ram_only(&self) -> Option<[u8; 32]> {
-        self.core.fleet_key_ram.lock().ok().and_then(|g| *g)
+        self.fleet_key_ram.lock().ok().and_then(|g| *g)
     }
+}
+
+impl PhotonApp {
 
     /// Recount the Release warning (rows_only_here) when an edge marked it stale: the arm, a landed row load, a sibling's testimony changing. Only while Release is armed or a copy-then-release waits; the counts are RAM, the digests cached on each conversation.
     fn release_unsynced_refresh(&mut self) {
@@ -200,7 +203,7 @@ impl PhotonApp {
         // The row warning recounts on the same edge: the arm, or the rows landing for an armed Release.
         self.core.release_unsynced_dirty = true;
         // The list is every attachment the rows point at: while they still load after Ready (rows_load.rs) it would be short, and the last landing starts it again for an armed Release.
-        if self.rows_loading() {
+        if self.core.rows_loading() {
             crate::log("HOLDINGS: the rows are still loading; the check runs when they land");
             return;
         }
@@ -256,7 +259,7 @@ impl PhotonApp {
         self.release_unsynced_refresh();
         changed |= self.core.release_unsynced != before;
         // Both halves list every attachment the rows point at, so both wait for the rows loading after Ready (rows_load.rs): a list short of rows would release blobs nobody copied, or answer a pull short.
-        if self.rows_loading() {
+        if self.core.rows_loading() {
             return changed;
         }
         if self.core.release_when_copied
@@ -264,7 +267,7 @@ impl PhotonApp {
             && !self.depart_asking()
             && self.core.session.is_some()
             && self.core.device_keypair.is_some()
-            && self.fleet_key_ram_only().is_some()
+            && self.core.fleet_key_ram_only().is_some()
         {
             crate::log("HOLDINGS: copy-then-release pending from before — checking again");
             self.holdings_check_start();
@@ -280,7 +283,7 @@ impl PhotonApp {
             if s.pull {
                 self.holdings_start_pull_job(s);
             } else {
-                self.holdings_send_missing(s.nonce, s.to, s.addr, &s.missing);
+                self.core.holdings_send_missing(s.nonce, s.to, s.addr, &s.missing);
             }
         }
         // A sibling that never answered and has since spoken to us gets the ask once more — it may have been offline, or the ask lost.
@@ -295,7 +298,7 @@ impl PhotonApp {
         };
         for (d, frame) in reask {
             crate::logf!("HOLDINGS: {} is back and never answered — asking once more", crate::fp(&d));
-            self.dispatch_frame_to_sibling(frame, Some(d));
+            self.core.dispatch_frame_to_sibling(frame, Some(d));
             if let Some(c) = self.core.holdings_check.as_mut() {
                 c.reasked.insert(d);
             }
@@ -304,7 +307,7 @@ impl PhotonApp {
     }
 
     fn holdings_send_ask(&mut self, held: SortedSet<[u8; 32]>) {
-        let key = self.fleet_key_ram_only();
+        let key = self.core.fleet_key_ram_only();
         let me = self.core.device_keypair.as_ref().map(|kp| (kp.public.to_bytes(), *kp.secret.as_bytes()));
         let siblings: Vec<[u8; 32]> = self
             .core
@@ -336,7 +339,7 @@ impl PhotonApp {
                 check.asked = siblings;
                 check.ask_frame = Some(frame.clone());
                 check.asked_at = Some(std::time::Instant::now());
-                self.dispatch_frame_to_sibling(frame, None);
+                self.core.dispatch_frame_to_sibling(frame, None);
             }
             Err(e) => {
                 crate::logf!("HOLDINGS: ask build failed: {}", e);
@@ -351,11 +354,11 @@ impl PhotonApp {
         if pull {
             if let Some(job) = self.core.holdings_pulls.iter().find(|j| j.leaver == from && j.nonce == nonce) {
                 let missing: Vec<[u8; 32]> = job.missing.iter().copied().collect();
-                self.holdings_send_missing(nonce, from, addr, &missing);
+                self.core.holdings_send_missing(nonce, from, addr, &missing);
                 return;
             }
         }
-        let Some(key) = self.fleet_key_ram_only() else {
+        let Some(key) = self.core.fleet_key_ram_only() else {
             crate::log("HOLDINGS: a sibling asked but no fleet key in RAM — unanswered");
             return;
         };
@@ -374,8 +377,11 @@ impl PhotonApp {
         }), "the holdings-serve thread spawn");
     }
 
+}
+
+impl super::app_core::Core {
     fn holdings_send_missing(&self, nonce: [u8; 32], to: [u8; 32], addr: std::net::SocketAddr, missing: &[[u8; 32]]) {
-        let (Some(key), Some(kp), Some(checker)) = (self.fleet_key_ram_only(), self.core.device_keypair.as_ref(), self.core.status_checker.as_ref()) else {
+        let (Some(key), Some(kp), Some(checker)) = (self.fleet_key_ram_only(), self.device_keypair.as_ref(), self.status_checker.as_ref()) else {
             return;
         };
         let frame = kete::encrypt_bytes(&missing.concat(), &holdings_key(&key)).and_then(|sealed| {
@@ -396,13 +402,16 @@ impl PhotonApp {
             Err(e) => crate::logf!("HOLDINGS: answer build failed: {}", e),
         }
     }
+}
+
+impl PhotonApp {
 
     /// SIBLING: a pull's probe landed — fetch every missing hash a row here points at, from the leaver first ([`Self::attach_fetch`] ranks `attach_fetch_prefer` ahead of everyone), and answer at once with where we stand.
     fn holdings_start_pull_job(&mut self, s: HoldingsServe) {
         // Every (blob, contact) in order, sorted once with the first contact kept per blob (inserting one by one into the sorted map was quadratic).
         let mut pairs: Vec<([u8; 32], usize)> = Vec::new();
         for ci in 0..self.core.contacts.len() {
-            let Some(conv) = self.conv_of(ci) else { continue };
+            let Some(conv) = self.core.conv_of(ci) else { continue };
             for m in conv.messages.iter().filter(|m| !m.deleted) {
                 if let Some(f) = m.file.as_ref() {
                     pairs.push((f.addr(), ci));
@@ -430,17 +439,20 @@ impl PhotonApp {
             job.total,
             s.missing.len() - job.total
         );
-        self.holdings_send_missing(s.nonce, s.to, s.addr, &s.missing);
+        self.core.holdings_send_missing(s.nonce, s.to, s.addr, &s.missing);
         if !job.pending.is_empty() {
             self.core.holdings_pulls.push(job);
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// SIBLING: a fetched blob is stored (`landed`) or its fetch was let go — settle it in every pull job, re-answer the leaver now and then (about thirty-two answers per pull, plus the last), and retire finished jobs.
     pub(super) fn holdings_pull_settled(&mut self, hash: &[u8; 32], landed: bool) {
-        self.core.attach_fetch_prefer.remove(hash);
+        self.attach_fetch_prefer.remove(hash);
         let mut answers: Vec<([u8; 32], [u8; 32], std::net::SocketAddr, Vec<[u8; 32]>)> = Vec::new();
-        for job in self.core.holdings_pulls.iter_mut() {
+        for job in self.holdings_pulls.iter_mut() {
             if !job.pending.remove(hash) {
                 continue;
             }
@@ -453,15 +465,18 @@ impl PhotonApp {
                 answers.push((job.nonce, job.leaver, job.addr, job.missing.iter().copied().collect()));
             }
         }
-        self.core.holdings_pulls.retain(|j| !j.pending.is_empty());
+        self.holdings_pulls.retain(|j| !j.pending.is_empty());
         for (nonce, to, addr, missing) in answers {
             self.holdings_send_missing(nonce, to, addr, &missing);
         }
     }
+}
+
+impl PhotonApp {
 
     /// LEAVER, on a `holdings_missing`: file it under the sibling that sent it, if it answers OUR current ask; then a pending copy-then-release moves on (pull, or release). True when it landed.
     pub(super) fn holdings_answer(&mut self, nonce: [u8; 32], sealed: Vec<u8>, from: [u8; 32]) -> bool {
-        let key = self.fleet_key_ram_only();
+        let key = self.core.fleet_key_ram_only();
         let Some(check) = self.core.holdings_check.as_mut() else { return false };
         if check.nonce != nonce || !check.asked.contains(&from) {
             return false;
@@ -475,17 +490,20 @@ impl PhotonApp {
         merge_answer(&mut check.answers, from, pulled, missing);
         if self.core.release_when_copied {
             if !self.holdings_release_if_safe() && self.core.holdings_check.as_ref().is_some_and(|c| c.pull.is_none()) {
-                self.holdings_pull_start();
+                self.core.holdings_pull_start();
             }
         }
         true
     }
 
+}
+
+impl super::app_core::Core {
     /// LEAVER: ask the most complete sibling to fetch the at-risk set from us now. False when there is nothing to pull or nobody to pull it.
     fn holdings_pull_start(&mut self) -> bool {
         let key = self.fleet_key_ram_only();
-        let me = self.core.device_keypair.as_ref().map(|kp| (kp.public.to_bytes(), *kp.secret.as_bytes()));
-        let Some(check) = self.core.holdings_check.as_mut() else { return false };
+        let me = self.device_keypair.as_ref().map(|kp| (kp.public.to_bytes(), *kp.secret.as_bytes()));
+        let Some(check) = self.holdings_check.as_mut() else { return false };
         let (Some(held), Some(target)) = (check.held.as_ref(), pull_target(&check.answers)) else { return false };
         let lacks = &check.answers[&target];
         let set: SortedSet<[u8; 32]> = at_risk(&check.items, held, &check.answers)
@@ -514,6 +532,9 @@ impl PhotonApp {
             }
         }
     }
+}
+
+impl PhotonApp {
 
     /// LEAVER: with copy-then-release pending and nothing at risk any more, clear the flag and send the departure request. True when it released.
     fn holdings_release_if_safe(&mut self) -> bool {
@@ -549,7 +570,7 @@ impl PhotonApp {
     /// The removal is confirmed with the handle and held: copy what exists only here to the most complete sibling, then release by itself.
     pub(super) fn holdings_copy_then_release_begin(&mut self) {
         self.set_release_when_copied(true);
-        if !self.holdings_pull_start() {
+        if !self.core.holdings_pull_start() {
             self.holdings_release_if_safe();
         }
     }
@@ -566,14 +587,16 @@ impl PhotonApp {
             fs.set_link(RELEASE_WHEN_COPIED, false, now);
         }
         if fs.set(RELEASE_WHEN_COPIED, vsf::VsfType::u0(on), now) {
-            self.persist_and_push_settings();
+            self.core.persist_and_push_settings();
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// The flag as stored (absent = off), read where settings apply.
     pub(super) fn load_release_when_copied(&mut self) {
-        self.core.release_when_copied = self
-            .core
+        self.release_when_copied = self
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.device_local(RELEASE_WHEN_COPIED))

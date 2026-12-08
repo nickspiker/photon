@@ -147,7 +147,7 @@ impl PhotonApp {
         use crate::crypto::clutch::derive_conversation_token;
 
         let mut changed = false;
-        if !self.signed_in() {
+        if !self.core.signed_in() {
             return changed;
         }
 
@@ -170,7 +170,7 @@ impl PhotonApp {
             // This drain read the identity slot for every row (field 2026-09-17/18, every sibling round on all three of Nick's devices): for a sibling that slot does not exist, so `already_sent_kem` below read false even tho the encap arm had already stored our secrets under the sibling pid and sent the response.
             // A SECOND encap then fired "after decap", its result overwrote the first secrets in the real slot, and the eggs were computed from secrets the peer never saw — the peer had decapsulated the first response and dropped the second as a duplicate.
             // Deterministic PROOF MISMATCH on every sibling round: "Awaiting proof" until the resend budget ran out, a zombie discard at the next launch, a fresh round, the same collision — and two unilateral index-0 eras per pair that chain-sync could never reconcile.
-            let Some(our_handle_hash) = self.our_party_id(&self.core.contacts[idx]) else {
+            let Some(our_handle_hash) = self.core.our_party_id(&self.core.contacts[idx]) else {
                 crate::log("CLUTCH: decap result with no party id — dropped");
                 continue;
             };
@@ -408,7 +408,7 @@ impl PhotonApp {
         )> = Vec::new();
 
         // Our party id for CLUTCH: the identity pubkey (public; contacts pin it — never the seed).
-        let our_handle_hash = match self.own_party_id()
+        let our_handle_hash = match self.core.own_party_id()
         {
             Some(h) => h,
             None => return changed,
@@ -429,7 +429,7 @@ impl PhotonApp {
             .as_bytes();
 
         let mut claimed_ownership = false;
-        let alias_alone = self.alias_alone();
+        let alias_alone = self.core.alias_alone();
         while let Ok(result) = self.core.clutch_keygen_rx.try_recv() {
             self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
             let result_id_hex = hex::encode(&result.contact_id.as_bytes()[..4]);
@@ -801,7 +801,7 @@ impl PhotonApp {
 
         // A claim is a ROSTER EDGE: without an immediate push the claim sits local, every sibling's TTL gate keeps reading "owner silent", and competing rounds run until some unrelated sync fires — which can be never in a long-lived session. Push now so discard-on-park reaches the fleet while the round is young.
         if claimed_ownership {
-            self.spawn_settings_push();
+            self.core.spawn_settings_push();
         }
         changed
     }
@@ -812,7 +812,7 @@ impl PhotonApp {
 
         let mut changed = false;
         let mut ceremony_completions: Vec<usize> = Vec::new();
-        let our_handle_hash = match self.own_party_id()
+        let our_handle_hash = match self.core.own_party_id()
         {
             Some(h) => h,
             None => return changed,
@@ -960,7 +960,7 @@ impl PhotonApp {
         use crate::types::ClutchState;
 
         let mut changed = false;
-        if !self.signed_in() {
+        if !self.core.signed_in() {
             return changed;
         }
         let device_pubkey = *self
@@ -1088,7 +1088,7 @@ impl PhotonApp {
             }
 
             // Update sync records for new friendship
-            self.update_sync_records();
+            self.core.update_sync_records();
 
             // Find the contact and update state
             if let Some(contact) = self.core.contacts.iter_mut().find(|c| c.id == result.contact_id) {
@@ -1227,7 +1227,7 @@ impl PhotonApp {
             }
 
             // Durable chains write + the gated proof send, now that the contact borrow is released.
-            self.persist_chains_then(chains_for_writer, proof_action.into_iter().collect());
+            self.core.persist_chains_then(chains_for_writer, proof_action.into_iter().collect());
 
             // If the early-proof branch just took this contact to Complete, fire the hidden chain-weave probe (once). Done after the mutable-borrow block above releases.
             if let Some(idx) = self.core.contacts.iter().position(|c| c.id == result.contact_id) {
@@ -1253,7 +1253,7 @@ impl PhotonApp {
             .core
             .contacts
             .get(contact_idx)
-            .and_then(|c| self.our_party_id(c))
+            .and_then(|c| self.core.our_party_id(c))
         {
             Some(pid) => pid,
             None => {
@@ -1264,8 +1264,8 @@ impl PhotonApp {
 
         // An alias sibling (a Photon of ours outside the fleet, PHOTON.md M3: a ferros one) shares the alias's sibling secret instead of the identity seed; both ends hold it, and the ferros end holds no identity seed. Asked before the contact is borrowed mutably; WHY the .get: the same index the get_mut below reads, which returns on None.
         let alias_root = self.core.contacts.get(contact_idx).filter(|c| c.is_sibling).and_then(|c| c.device_key()).and_then(|d| {
-            let fleet = self.fleet_members_held();
-            self.alias_sibling_root(&d, &fleet)
+            let fleet = self.core.fleet_members_held();
+            self.core.alias_sibling_root(&d, &fleet)
         });
         // Extract data from contact to avoid borrow issues
         let contact = match self.core.contacts.get_mut(contact_idx) {

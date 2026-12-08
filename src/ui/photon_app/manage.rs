@@ -12,14 +12,14 @@ use crate::storage::booted::Booted;
 /// Rows per sibling push while clearing: one push is one history page, and a long conversation must not become one page of thousands of rows.
 const CLEAR_PUSH_BATCH: usize = 64;
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// Write the booted ledger off the UI thread (the render thread never touches the vault).
     pub(super) fn persist_booted(&self) {
-        let Some(storage) = self.core.storage.as_ref().cloned() else {
+        let Some(storage) = self.storage.as_ref().cloned() else {
             return;
         };
-        let snapshot = self.core.booted.clone();
-        queue_job(&self.core.seal_job_tx, move || {
+        let snapshot = self.booted.clone();
+        queue_job(&self.seal_job_tx, move || {
             if let Err(e) = crate::storage::booted::save_booted(&snapshot, &storage) {
                 crate::logf!("BOOT: booted ledger write failed ({} entr(ies) stay in RAM, the next boot or merge retries): {}", snapshot.len(), e);
             }
@@ -28,16 +28,16 @@ impl PhotonApp {
 
     /// Record a boot (ours or a sibling's tombstone) so it sticks on this device and rides every roster push from here on.
     pub(super) fn note_booted(&mut self, handle_proof: [u8; 32], party_id: [u8; 32], at: i64) {
-        if crate::storage::booted::note_boot(&mut self.core.booted, Booted { handle_proof, party_id, at }) {
+        if crate::storage::booted::note_boot(&mut self.booted, Booted { handle_proof, party_id, at }) {
             self.persist_booted();
         }
     }
 
     /// A deliberate re-add clears the boot: the contact is wanted again.
     pub(super) fn forget_booted(&mut self, handle_proof: &[u8; 32]) {
-        let before = self.core.booted.len();
-        self.core.booted.retain(|b| b.handle_proof != *handle_proof);
-        if self.core.booted.len() != before {
+        let before = self.booted.len();
+        self.booted.retain(|b| b.handle_proof != *handle_proof);
+        if self.booted.len() != before {
             crate::logf!("BOOT: {} re-added — the boot is lifted", crate::fp(handle_proof));
             self.persist_booted();
         }
@@ -45,13 +45,16 @@ impl PhotonApp {
 
     /// Does a recorded boot refuse a live roster entry stamped `updated`? Only a strictly newer entry (a deliberate re-add) gets thru.
     pub(super) fn booted_refuses(&self, handle_proof: &[u8; 32], updated: i64) -> bool {
-        crate::storage::booted::boot_outranks(&self.core.booted, handle_proof, updated)
+        crate::storage::booted::boot_outranks(&self.booted, handle_proof, updated)
     }
 
     /// Is this party id one we booted? Chain adoption and the cloud merge ask before minting anything for it.
     pub(super) fn is_booted_party(&self, party_id: &[u8; 32]) -> bool {
-        self.core.booted.iter().any(|b| b.party_id == *party_id)
+        self.booted.iter().any(|b| b.party_id == *party_id)
     }
+}
+
+impl PhotonApp {
 
     /// Clear the ACTIVE conversation across our fleet, whatever its size: every row (or only the waves and their recordings), marked deleted and pushed to every sibling; recordings and attachments deleted from the vault. The other members' copies are theirs.
     pub(super) fn clear_active_history(&mut self, waves_only: bool) {
@@ -65,7 +68,7 @@ impl PhotonApp {
         // Its rows still loading after Ready (rows_load.rs): a clear now would mark only the rows already here, and the rest would come back as they land. Opened, it is first in the row worker's queue.
         if self.core.conversations.iter().any(|v| v.id() == conv_id && v.rows_pending) {
             crate::log("MANAGE: this conversation's rows are still loading; clear it once they land");
-            return self.want_rows_now(conv_id);
+            return self.core.want_rows_now(conv_id);
         }
         let mut cleared: Vec<ChatMessage> = Vec::new();
         let mut discard_blobs: Vec<[u8; 32]> = Vec::new();
@@ -107,7 +110,7 @@ impl PhotonApp {
         }
         self.persist_conversation_async(conv_id);
         for batch in cleared.chunks(CLEAR_PUSH_BATCH) {
-            self.push_conversation_rows_to_siblings(conv_id, batch, None);
+            self.core.push_conversation_rows_to_siblings(conv_id, batch, None);
         }
         // Each blob is a distinct vault object: delete it outright, off the UI thread (a kept recording is chunked, one vault commit per chunk). Idempotent, and every sibling applying the tombstones deletes its own copies.
         if !discard_blobs.is_empty() {

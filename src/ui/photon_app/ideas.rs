@@ -129,7 +129,7 @@ impl PhotonApp {
                 fs.set_link(MINE_KEY, false, now);
             }
             if fs.set(MINE_KEY, vsf::VsfType::v(b'g', bytes), now) {
-                self.persist_and_push_settings();
+                self.core.persist_and_push_settings();
             }
         }
     }
@@ -234,7 +234,7 @@ impl PhotonApp {
             }
             if fs.set(TICKER_KEY, vsf::VsfType::u0(on), now) {
                 crate::logf!("SETTINGS: {} = {} (device-local)", TICKER_KEY, on);
-                self.persist_and_push_settings();
+                self.core.persist_and_push_settings();
             }
         }
         if on {
