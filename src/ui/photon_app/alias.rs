@@ -261,11 +261,11 @@ impl PhotonApp {
                     if let Some((binding, list)) = joined.list {
                         self.keep_alias_list(binding, list, joined.signouts);
                     }
-                    self.ready_toast = Some(tr(Msg::LockedOutToast).into_owned());
+                    self.core.say(tr(Msg::LockedOutToast).into_owned());
                 }
                 Err(e) => {
                     crate::logf!("ALIAS: the chain did not record the lock of {} ({}); it stays refused here and is recorded again at the next settle", crate::fp(&pk), e);
-                    self.ready_toast = Some(tr(Msg::LockOutFailed).into_owned());
+                    self.core.say(tr(Msg::LockOutFailed).into_owned());
                 }
             }
         }
@@ -286,7 +286,7 @@ impl PhotonApp {
                 }
                 Err(e) => {
                     crate::logf!("ALIAS: the sign out did not complete ({}); nothing was discarded", e);
-                    self.ready_toast = Some(tr(Msg::SignOutPublishFailed).into_owned());
+                    self.core.say(tr(Msg::SignOutPublishFailed).into_owned());
                 }
             }
         }

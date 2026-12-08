@@ -116,7 +116,7 @@ impl PhotonApp {
 
     /// Boot the open conversation's contact and leave it — the conversation it was is gone with the friendship (until the pair conversation outlives its bond, docs/conversations.md Phase 3).
     pub(super) fn boot_active_contact(&mut self) {
-        if let Some(ci) = self.active_contact() {
+        if let Some(ci) = self.core.active_contact() {
             if self.core.boot_contact(ci) {
                 self.set_active_conversation(None);
                 self.state = AppState::Ready;
@@ -156,14 +156,20 @@ impl PhotonApp {
         true
     }
 
+}
+
+impl super::app_core::Core {
     pub(super) fn reset_contact_ping_backoff(&mut self) {
-        let people = self.active_conversation.map(|id| self.core.people_of(id)).unwrap_or_default();
+        let people = self.active_conversation.map(|id| self.people_of(id)).unwrap_or_default();
         for ci in people {
-            let c = &mut self.core.contacts[ci];
+            let c = &mut self.contacts[ci];
             c.ping_backoff = 0;
             c.last_pinged = None; // due immediately, so the ring is fresh by the time it renders
         }
     }
+}
+
+impl PhotonApp {
 
     /// Ping all contacts that have IP addresses (call periodically)
     /// Ping everyone NOW, backoff reset: a wave is starting with no reachable address, and the pong that teaches our own public address must not wait for the presence cadence (field 2026-09-11 20:47: 18 s from answer to media, hung up as it connected).
@@ -182,7 +188,7 @@ impl PhotonApp {
 
     /// Ping exactly the OPEN conversation's people, any size (the demand-driven presence model, Nick 2026-09-02: in a chat you care about THAT person; everyone else's state arrives on inbound edges). No LAN beacon ride-along — beacons belong to the full sweep.
     pub(super) fn ping_active_contact(&mut self) {
-        let people = self.active_conversation.map(|id| self.core.people_of(id)).unwrap_or_default();
+        let people = self.core.active_conversation.map(|id| self.core.people_of(id)).unwrap_or_default();
         for ci in people {
             self.ping_contacts_filtered(Some(ci));
         }
@@ -279,7 +285,7 @@ impl PhotonApp {
         // Our fleet's locked set, read once: a locked device is never asked for presence, never named on a relay leg.
         let locked = self.core.locked_devices();
         // The people of the open conversation: theirs are the paths a NAT keepalive is for (contact_ping_due's keep_warm).
-        let open_people: Vec<usize> = self.active_conversation.map(|id| self.core.people_of(id)).unwrap_or_default();
+        let open_people: Vec<usize> = self.core.active_conversation.map(|id| self.core.people_of(id)).unwrap_or_default();
         for (i, contact) in self.core.contacts.iter().enumerate() {
             // A LOCKED-OUT sibling is never pinged: its verdicts are refused at the door, so presence_probed never latched and the unprobed-sibling fast path re-fired every sweep (Nick's ghost 1be949c1: 437 relay pings in one night, 2026-10-20).
             if contact.locked_out || contact.device_key().is_some_and(|k| locked.contains(&k)) {

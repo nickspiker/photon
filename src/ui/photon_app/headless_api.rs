@@ -156,10 +156,11 @@ impl PhotonApp {
         if matches!(self.state, AppState::Launch(_)) {
             return refuse("not logged in yet");
         }
-        self.ready_toast = None;
+        self.clear_toast();
         self.search_status = None;
         self.submit_add_friend_text(handle);
         // A refusal (already a contact, your own handle) is a toast set at once; otherwise the search is in flight and its answer shows in `status`.
+        self.drain_core_events();
         match self.ready_toast.take() {
             Some(t) => refuse(&t),
             None => reply_doc(true, "searching — see photon-cli status for the answer, then photon-cli contacts", Vec::new()),

@@ -377,8 +377,7 @@ impl PhotonApp {
             .iter()
             .position(|c| c.is_sibling && c.device_key() == Some(device));
         let Some(ci) = idx else {
-            self.ready_toast = Some(tr(Msg::DeviceNotSibling).into_owned());
-            self.ready_toast_screen = None;
+            self.core.say(tr(Msg::DeviceNotSibling).into_owned());
             crate::log("BRIDGE: no sibling contact for that device — cannot open");
             return;
         };

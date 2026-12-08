@@ -387,11 +387,11 @@ impl PhotonApp {
         match n {
             Note::AddNoFleetKey => {
                 crate::log("ADD-DEVICE: this device holds no fleet key, so it cannot add a device (nothing written)");
-                self.ready_toast = Some(tr(fgtw::text::Msg::NoFleetKey).into_owned());
+                self.core.say(tr(fgtw::text::Msg::NoFleetKey).into_owned());
             }
             Note::AsksToJoin { device } => {
                 crate::logf!("JOIN: device {} ({}) asks to join on this network", crate::fp(&device), self.core.add_device_name(&device));
-                self.ready_toast = Some(tr(fgtw::text::Msg::DeviceAsksToJoin).into_owned());
+                self.core.say(tr(fgtw::text::Msg::DeviceAsksToJoin).into_owned());
             }
             Note::Picked { device } => crate::logf!("ADD-DEVICE: picked {}; told, nothing bound until Yes", crate::fp(&device)),
             Note::PickUnreachable { device } => crate::logf!("ADD-DEVICE: the picked device {} could not be reached", crate::fp(&device)),
@@ -399,12 +399,12 @@ impl PhotonApp {
                 let busy = self.add_view.as_ref().and_then(|v| v.adding.clone());
                 crate::logf!("ADD-DEVICE: another add is under way ({})", busy.as_ref().map(|(k, _)| crate::fp(k)).unwrap_or_default());
                 if let Some((_, name)) = busy {
-                    self.ready_toast = Some(tr(fgtw::text::Msg::AddingDevice(&name)).into_owned());
+                    self.core.say(tr(fgtw::text::Msg::AddingDevice(&name)).into_owned());
                 }
             }
             Note::AddLockedOut { device } => {
                 crate::logf!("ADD-DEVICE: refused {}: its plate is one this fleet locked out", crate::fp(&device));
-                self.ready_toast = Some(tr(Msg::AddDeviceError("this is a device you locked out; unlock it on the Fleet page first")).into_owned());
+                self.core.say(tr(Msg::AddDeviceError("this is a device you locked out; unlock it on the Fleet page first")).into_owned());
             }
             Note::AddOwnedElsewhere { device } => crate::logf!("ADD-DEVICE: refused {}: it belongs to another fleet", crate::fp(&device)),
             Note::Adding { device } => {
@@ -416,12 +416,12 @@ impl PhotonApp {
                     self.refresh_fleet_retired();
                     self.state = AppState::Settings(SettingsPage::Fleet);
                 }
-                self.ready_toast = Some(tr(fgtw::text::Msg::AddingDevice(&name)).into_owned());
+                self.core.say(tr(fgtw::text::Msg::AddingDevice(&name)).into_owned());
             }
             Note::Added { device } => {
                 crate::logf!("ADD-DEVICE: {} is in and holds the fleet key", crate::fp(&device));
                 self.refresh_fleet_retired();
-                self.ready_toast = Some(tr(fgtw::text::Msg::DeviceAdded).into_owned());
+                self.core.say(tr(fgtw::text::Msg::DeviceAdded).into_owned());
                 // Recover the current key and re-seal the roster under it in one ordered pass, so the new device's roster pull decrypts.
                 self.core.spawn_roster_republish();
                 // And re-fold our own chain now, so the new device gets its sibling row (the fleet weave) without waiting for the next fleet event.
@@ -431,7 +431,7 @@ impl PhotonApp {
             }
             Note::AddFailed { device, reason } => {
                 crate::logf!("ADD-DEVICE: adding {} stopped: {}", crate::fp(&device), reason);
-                self.ready_toast = Some(tr(Msg::AddDeviceError(&reason)).into_owned());
+                self.core.say(tr(Msg::AddDeviceError(&reason)).into_owned());
             }
             Note::ListFailed { reason } => crate::logf!("ADD-DEVICE: fgtw.org's binding requests could not be read ({}); the rows shown stay", reason),
             _ => crate::log("ADD-DEVICE: the add machine sent a departure note; ignored"),
@@ -823,34 +823,34 @@ impl PhotonApp {
         match n {
             Note::LastDevice => {
                 crate::log("SECURITY: last member (or our chain not folded yet): the departure request is refused (an identity must live somewhere)");
-                self.ready_toast = Some(tr(fgtw::text::Msg::LastDevice).into_owned());
+                self.core.say(tr(fgtw::text::Msg::LastDevice).into_owned());
             }
             Note::DepartAsking => {
                 crate::log("SECURITY: departure requested: the fleet's devices are asked; this device wipes on completion");
                 self.depart_was_denied = false;
-                self.ready_toast = Some(tr(fgtw::text::Msg::DepartWaitingLine).into_owned());
+                self.core.say(tr(fgtw::text::Msg::DepartWaitingLine).into_owned());
             }
             Note::DepartNotSent(e) => {
                 crate::logf!("SECURITY: the departure request did not build: {}", e);
-                self.ready_toast = Some(tr(Msg::SignOutBuildFailed).into_owned());
+                self.core.say(tr(Msg::SignOutBuildFailed).into_owned());
             }
             Note::DepartDenied { by } => {
                 crate::logf!("SECURITY: our departure request was denied by {}; this device stays", crate::fp(&by));
                 self.depart_was_denied = true;
-                self.ready_toast = Some(tr(fgtw::text::Msg::DepartDenied).into_owned());
+                self.core.say(tr(fgtw::text::Msg::DepartDenied).into_owned());
             }
             Note::DepartDone => crate::log("SECURITY: our departure is complete"),
             Note::DepartAsked { leaver } => {
                 let name = self.core.departing_name(&leaver);
                 crate::logf!("SECURITY: {} requests removal from the fleet: Approve or Deny on the Fleet page", name);
                 if let Some((_, _, salt)) = self.depart_asked() {
-                    self.notify_departure_request(&name, &salt);
+                    self.core.notify_departure_request(&name, &salt);
                 }
             }
             Note::DepartDeniedHere { leaver } => {
                 let name = self.core.departing_name(&leaver);
                 crate::logf!("FLEET: denied {}'s departure request; the fleet is told", name);
-                self.ready_toast = Some(tr(fgtw::text::Msg::DepartDeniedHere(&name)).into_owned());
+                self.core.say(tr(fgtw::text::Msg::DepartDeniedHere(&name)).into_owned());
             }
             Note::DepartDeniedElsewhere { leaver, by } => crate::logf!("FLEET: {}'s departure request was denied on {}; cleared here", self.core.departing_name(&leaver), crate::fp(&by)),
             Note::DepartSettled { leaver } => crate::logf!("FLEET: {}'s departure was settled on another device; cleared here", self.core.departing_name(&leaver)),
@@ -858,7 +858,7 @@ impl PhotonApp {
             Note::DepartApproved { leaver, outcome } => {
                 let name = self.core.departing_name(&leaver);
                 crate::logf!("FLEET: countersigned {}'s departure; the consented Remove is published", name);
-                self.ready_toast = Some(
+                self.core.say(
                     match outcome {
                         Approved::Released(Ok(())) => tr(fgtw::text::Msg::DepartComplete(&name)),
                         Approved::Released(Err(e)) => {
@@ -873,7 +873,7 @@ impl PhotonApp {
             }
             Note::DepartApproveFailed { leaver, reason } => {
                 crate::logf!("FLEET: the approval of {}'s departure did not publish ({}); the request stays", self.core.departing_name(&leaver), reason);
-                self.ready_toast = Some(tr(Msg::SignOutPublishFailed).into_owned());
+                self.core.say(tr(Msg::SignOutPublishFailed).into_owned());
             }
             // Add notes (fgtw::flow::add): the Depart machine never sends them.
             _ => crate::log("FLEET: the departure machine sent an add note; ignored"),
@@ -964,6 +964,9 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// A departure request from a sibling arrived, checked and not denied: tell the person. The OS notification (where the platform has one) opens the Fleet page with the request's Approve and Deny ready; the toast covers an attended window.
     pub(super) fn notify_departure_request(&mut self, name: &str, salt: &[u8; 32]) {
         let body = tr(fgtw::text::Msg::DepartureApproval(name)).into_owned();
@@ -972,14 +975,17 @@ impl PhotonApp {
         crate::platform::jni_android::notify_fleet_request(salt, &title, &body);
         #[cfg(not(target_os = "android"))]
         crate::platform::desktop_notify::notify_fleet_request(salt, &title, &body);
-        self.ready_toast = Some(body);
+        self.say(body);
     }
+}
+
+impl PhotonApp {
 
     /// The Security page's Release, first press (owner, 2026-11-22: press remove once, type the handle, press Unbind): the Depart machine is told Remove, and the handle box opens under the pill. Nothing is sent; the last device is refused here already.
     pub(super) fn release_arm(&mut self) {
         if !self.depart_machine_make() {
             crate::log("SECURITY: no session or device key to request a departure with");
-            self.ready_toast = Some(tr(Msg::NoIdentityToRemove).into_owned());
+            self.core.say(tr(Msg::NoIdentityToRemove).into_owned());
             return;
         }
         self.depart_step(fgtw::flow::Event::User(fgtw::flow::UserOp::Remove));
@@ -1081,7 +1087,7 @@ impl PhotonApp {
     pub(super) fn request_fleet_departure(&mut self, intent: u8) {
         if !self.depart_machine_make() {
             crate::log("SECURITY: no session or device key to request a departure with");
-            self.ready_toast = Some(tr(Msg::NoIdentityToRemove).into_owned());
+            self.core.say(tr(Msg::NoIdentityToRemove).into_owned());
             return;
         }
         // A copy-then-release left from before the typed handle was asked for holds no confirmed removal: it is dropped, and Release asks for the handle again.
@@ -2559,8 +2565,8 @@ impl PhotonApp {
                     let gone_id = self
                         .core.our_party_id(&gone)
                         .map(|us| gone.conversation(&us).id());
-                    if gone_id.is_some() && self.active_conversation == gone_id {
-                        self.broadcast_focus_claim(false);
+                    if gone_id.is_some() && self.core.active_conversation == gone_id {
+                        self.core.broadcast_focus_claim(false);
                         self.set_active_conversation(None);
                         self.contact_boot_armed = false;
                         if matches!(
@@ -3311,7 +3317,7 @@ impl PhotonApp {
         self.apply_locked_set();
         self.core.spawn_worker_unlock_push(pk);
         self.core.spawn_fleet_key_grow();
-        self.ready_toast = Some(tr(Msg::DeviceReinstatedToast(name)).into_owned());
+        self.core.say(tr(Msg::DeviceReinstatedToast(name)).into_owned());
     }
 
 }
@@ -3576,7 +3582,7 @@ impl PhotonApp {
         // Cheap emptiness probe only — the actual file read moves into the worker thread below: a long-lived log is hundreds of MB (a field device's never-yet-submitted buffer), and fs::read of that on the UI thread is its own hang.
         let total = crate::log_size_bytes();
         if total == 0 {
-            self.ready_toast = Some(tr(Msg::NoLogToSend).into_owned());
+            self.core.say(tr(Msg::NoLogToSend).into_owned());
             return;
         }
         if self.log_submit_tx.is_none() {
@@ -3597,8 +3603,7 @@ impl PhotonApp {
             self.log_submit_tx.clone(),
         ) {
             // Immediate press feedback — the read + upload run seconds on a big log, and silence here read as "the button did nothing". Replaced by "Log sent √" / "Send failed" when the worker thread reports.
-            self.ready_toast =
-                Some(tr(Msg::SendingLog(&crate::unit_size(total as u64, crate::SizeUnit::KiB))).into_owned());
+            self.core.say(tr(Msg::SendingLog(&crate::unit_size(total as u64, crate::SizeUnit::KiB))).into_owned());
             std::thread::spawn(move || {
                 let Some(bytes) = crate::snapshot_log_bytes() else {
                     crate::log_err!(tx.send(Err("log unreadable".to_string())), "the log submit result to the UI thread");
@@ -3614,7 +3619,7 @@ impl PhotonApp {
             });
             self.log_submit_inflight = true;
         } else {
-            self.ready_toast = Some(tr(Msg::CantSendNotSignedIn).into_owned());
+            self.core.say(tr(Msg::CantSendNotSignedIn).into_owned());
         }
     }
 

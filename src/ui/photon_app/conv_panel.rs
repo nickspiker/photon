@@ -18,7 +18,7 @@ pub(super) const SLOT_BONDS: HitId = 9;
 /// The slot span reserved in init: the pills, then 40 Bonds rows.
 pub(super) const CONV_PANEL_SLOTS: HitId = SLOT_BONDS + 40;
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// The one other person the open conversation is with — None for a group, our own notes, or a sibling's row. Such a conversation's panel IS that person's page (Nick 2026-11-01: "the person management page is distinct from the one in a conversation, can we combine those?").
     /// The rows `page` leaves out ahead of its own (`page_skip`), for the open conversation.
     pub(super) fn conversation_page_skip(&self, page: crate::ui::state::ConversationPage) -> usize {
@@ -30,8 +30,8 @@ impl PhotonApp {
         if self.active_molecule().is_some() {
             return None;
         }
-        let c = self.core.contacts.get(self.active_contact()?)?;
-        if c.is_sibling || self.core.our_party_id(c).is_none_or(|us| c.remote_count(&us) == 0) {
+        let c = self.contacts.get(self.active_contact()?)?;
+        if c.is_sibling || self.our_party_id(c).is_none_or(|us| c.remote_count(&us) == 0) {
             return None;
         }
         Some(c.handle_hash)
@@ -44,23 +44,26 @@ impl PhotonApp {
             None => ConversationPage::RAIL.to_vec(),
         }
     }
+}
+
+impl PhotonApp {
 
     /// The orb inside a conversation opens its panel: a two-person conversation on the person's own page, any other on Bonds.
     pub(super) fn open_conversation_panel(&mut self, text: &mut fluor::text::TextRenderer) -> bool {
-        if self.active_conversation.is_none() {
+        if self.core.active_conversation.is_none() {
             return false;
         }
         self.change_focus(None);
         self.disarm_conversation_panel();
         self.settings_content_scroll = 0.0;
-        if let Some(gi) = self.active_molecule() {
+        if let Some(gi) = self.core.active_molecule() {
             let title = self.core.molecule_rosters[gi].1.title();
             if let Some(tb) = self.molecule_title_textbox.as_mut() {
                 tb.set_text(&title, text);
             }
         }
         self.person_return = PersonReturn::Conversation;
-        self.state = AppState::ConversationPanel(self.conversation_rail()[0]);
+        self.state = AppState::ConversationPanel(self.core.conversation_rail()[0]);
         true
     }
 
@@ -124,10 +127,10 @@ impl PhotonApp {
         self.change_focus(None);
         self.disarm_conversation_panel();
         self.state = AppState::Conversation;
-        if let Some(id) = self.active_conversation {
+        if let Some(id) = self.core.active_conversation {
             self.core.clear_unread_of(id);
         }
-        self.reset_contact_ping_backoff();
+        self.core.reset_contact_ping_backoff();
     }
 
     /// A press inside the panel: the rail switches page, the pills act, a Bonds row opens a person or toggles a staged invite. Returns whether the press was the panel's.
@@ -151,7 +154,7 @@ impl PhotonApp {
             self.molecule_leave_armed = false;
             self.core.mark_dirty();
         }
-        let rail = self.conversation_rail();
+        let rail = self.core.conversation_rail();
         if self.conv_nav_base != HIT_NONE && hit_id >= self.conv_nav_base && hit_id < self.conv_nav_base + rail.len() as HitId {
             let p = rail[(hit_id - self.conv_nav_base) as usize];
             self.goto_conversation_page(p);
@@ -160,7 +163,7 @@ impl PhotonApp {
         if base == HIT_NONE || hit_id < base || hit_id >= base + CONV_PANEL_SLOTS {
             return false;
         }
-        let gid = self.active_molecule().map(|gi| self.core.molecule_rosters[gi].0);
+        let gid = self.core.active_molecule().map(|gi| self.core.molecule_rosters[gi].0);
         match hit_id - base {
             SLOT_LEAVE => {
                 if !self.molecule_leave_armed {
@@ -206,7 +209,7 @@ impl PhotonApp {
                     #[cfg(not(target_os = "android"))]
                     {
                         let _ = gid;
-                        self.ready_toast = Some(tr(Msg::DragDropAvatar).into_owned());
+                        self.core.say(tr(Msg::DragDropAvatar).into_owned());
                     }
                 }
             }
@@ -221,7 +224,7 @@ impl PhotonApp {
                     return true;
                 };
                 // Already the conversation of the two of you, opened from it: Message goes back to it.
-                if self.person_return == PersonReturn::Conversation && self.pair_person() == Some(party) {
+                if self.person_return == PersonReturn::Conversation && self.core.pair_person() == Some(party) {
                     self.leave_conversation_panel();
                     return true;
                 }
@@ -244,7 +247,7 @@ impl PhotonApp {
                 } else {
                     self.contact_boot_armed = false;
                     if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == party && !c.is_sibling) {
-                        let was_open = self.active_contact() == Some(ci) && gid.is_none();
+                        let was_open = self.core.active_contact() == Some(ci) && gid.is_none();
                         if self.core.boot_contact(ci) {
                             if was_open {
                                 // The conversation was the friendship (until pair conversations outlive their bonds, docs/conversations.md Phase 3): it went with them.

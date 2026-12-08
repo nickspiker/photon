@@ -153,7 +153,7 @@ impl PhotonApp {
             .trim()
             .to_string();
         if text.is_empty() {
-            self.ready_toast = Some(tr(Msg::IdeasNothingTyped).into_owned());
+            self.core.say(tr(Msg::IdeasNothingTyped).into_owned());
             return;
         }
         let nonce: [u8; 32] = rand::random();
@@ -175,7 +175,7 @@ impl PhotonApp {
             let r = crate::network::fgtw::gripe_put_blocking(&id, &nonce, &kind, &text).map_err(|e| e.to_string());
             crate::log_err!(tx.send(GripeEvent::Put(id, r)), "the gripe put result to the UI thread");
         });
-        self.ready_toast = Some(tr(Msg::IdeasSending).into_owned());
+        self.core.say(tr(Msg::IdeasSending).into_owned());
         self.core.mark_dirty();
     }
 
@@ -293,14 +293,14 @@ impl PhotonApp {
                     if let Some(g) = self.my_gripes.iter_mut().find(|g| g.id == id) {
                         g.state = "received".to_string();
                     }
-                    self.ready_toast = Some(tr(Msg::IdeasSent).into_owned());
+                    self.core.say(tr(Msg::IdeasSent).into_owned());
                     crate::logf!("IDEAS: sent {}", hex::encode(&id[..4]));
                 }
                 GripeEvent::Put(id, Err(e)) => {
                     if let Some(g) = self.my_gripes.iter_mut().find(|g| g.id == id) {
                         g.state = "not sent".to_string();
                     }
-                    self.ready_toast = Some(tr(Msg::IdeasSendFailed(&e)).into_owned());
+                    self.core.say(tr(Msg::IdeasSendFailed(&e)).into_owned());
                     crate::logf!("IDEAS: send failed: {}", e);
                 }
                 GripeEvent::Status(id, Ok((state, note, version))) => {

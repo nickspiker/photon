@@ -216,8 +216,7 @@ impl PhotonApp {
         match intent {
             GrantIntent::Answer { .. } => self.wave_grant_note = Some(note),
             _ => {
-                self.ready_toast = Some(note);
-                self.ready_toast_screen = None;
+                self.core.say(note);
             }
         }
         self.core.mark_dirty();
@@ -274,10 +273,10 @@ impl PhotonApp {
                 // The conversation screen's Beam slat: a wave with the beam armed — the camera goes out the moment the wave is live (the drought tick's edge).
                 None => {
                     // The conversation screen's Beam slat: a beam to a contact, or a molecule's group beam — thru the grants gate (microphone and camera first).
-                    if let Some(ci) = self.active_contact().filter(|_| crate::wave::beam_session::can_send()) {
+                    if let Some(ci) = self.core.active_contact().filter(|_| crate::wave::beam_session::can_send()) {
                         self.request_wave(GrantIntent::Place { ci, beam: true });
                         any = true;
-                    } else if let Some(gi) = self.active_molecule().filter(|_| crate::wave::beam_session::can_send()) {
+                    } else if let Some(gi) = self.core.active_molecule().filter(|_| crate::wave::beam_session::can_send()) {
                         self.request_wave(GrantIntent::PlaceGroup { gi, beam: true });
                         any = true;
                     }
@@ -336,10 +335,10 @@ impl PhotonApp {
             && self.core.active_wave.is_none()
             && self.core.group_wave.is_none()
         {
-            if let Some(ci) = self.active_contact() {
+            if let Some(ci) = self.core.active_contact() {
                 self.request_wave(GrantIntent::Place { ci, beam: false });
                 any = true;
-            } else if let Some(gi) = self.active_molecule() {
+            } else if let Some(gi) = self.core.active_molecule() {
                 self.request_wave(GrantIntent::PlaceGroup { gi, beam: false });
                 any = true;
             }
@@ -487,7 +486,7 @@ impl PhotonApp {
         self.wave_playback = crate::wave::playback::play_blob_from(&seed, &blob, slot);
         self.wave_playback_hash = self.wave_playback.as_ref().map(|_| blob);
         if self.wave_playback.is_none() {
-            self.ready_toast = Some(tr(Msg::CantPlayNow).into_owned());
+            self.core.say(tr(Msg::CantPlayNow).into_owned());
         }
         self.core.mark_dirty();
     }
@@ -647,7 +646,7 @@ impl PhotonApp {
             // The reason is already logged by chain_transmit. Field 2026-09-08: a re-CLUTCH with the origin's fleet was mid-ceremony, the friendship had no chain, and the tap silently did nothing while the ring kept going — say so on screen.
             let name = self.core.contacts.get(ci).map(|c| c.display_name()).unwrap_or_default();
             crate::log("WAVE: answer send failed — the friendship can't carry a frame right now (ceremony in progress?)");
-            self.ready_toast = Some(tr(Msg::AnswerFailedReconnecting(&name)).into_owned());
+            self.core.say(tr(Msg::AnswerFailedReconnecting(&name)).into_owned());
             self.core.mark_dirty();
             return;
         }

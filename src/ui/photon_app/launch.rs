@@ -181,7 +181,7 @@ impl PhotonApp {
                             "FLEET: {} locked out — handle confirmed, key rotating away",
                             name
                         );
-                        self.ready_toast = Some(tr(Msg::RevokedNotice(&name)).into_owned());
+                        self.core.say(tr(Msg::RevokedNotice(&name)).into_owned());
                     } else {
                         crate::logf!(
                             "FLEET: armed lock-out of {} DISCARDED — a different identity attested",

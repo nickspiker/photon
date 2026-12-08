@@ -281,7 +281,7 @@ impl PhotonApp {
         if self.core.contacts.iter().any(|c| c.handle_hash == typed_pid) {
             crate::log("add-friend: handle already in contacts");
             // Feedback instead of a silent no-op — the whole reason the search "looked broken". Callers request the redraw.
-            self.ready_toast = Some(tr(Msg::AlreadyInContacts).into_owned());
+            self.core.say(tr(Msg::AlreadyInContacts).into_owned());
             return;
         }
         // OUR OWN HANDLE: we are no contact of ours ("I should be able to unfriend myself"), and our atoms are found under Atoms like any other — the add box says so instead of a silent no-op.
@@ -290,7 +290,7 @@ impl PhotonApp {
         });
         if is_self {
             crate::log("add-friend: our own handle — no contact of ours");
-            self.ready_toast = Some(tr(Msg::ThatsYou).into_owned());
+            self.core.say(tr(Msg::ThatsYou).into_owned());
             return;
         }
 
@@ -1099,9 +1099,9 @@ impl PhotonApp {
         self.probed_session = None;
         self.attest_roots = None;
         self.probed_handle = None;
-        self.active_conversation = None;
+        self.core.look_at(None);
         self.forget_drafts();
-        self.ready_toast = None;
+        self.clear_toast();
         // THE RESURRECTION CLASS (field 2026-08-25, Android): the wipe deleted the vault and the FGTW backup, then the un-cleared RAM re-persisted everything — `conversations` still held every message row (a stuck un-ACK'd note came back with its attempt counter intact) and the next roster push re-uploaded the roster the wipe had just deleted. Until the process ends, this in-place list IS the wipe: every identity-flavoured slot below must die or the identity survives the seconds before the exit.
         self.core.conversations.clear();
         // A row load still running belongs to the identity just wiped: its landings would hydrate nothing, and what it holds must never replay.

@@ -42,7 +42,7 @@ impl PhotonApp {
 
     /// Fold the open conversation's compose bar into the draft list; returns whether the stored draft changed.
     fn capture_draft(&mut self) -> bool {
-        let Some(conv) = self.active_conversation else {
+        let Some(conv) = self.core.active_conversation else {
             return false;
         };
         let mut d = self.compose_draft();
@@ -201,7 +201,7 @@ impl PhotonApp {
                 }
             }
             changed = true;
-            if self.active_conversation == Some(conv) {
+            if self.core.active_conversation == Some(conv) {
                 self.draft_replace_pending = true;
             }
         }
@@ -224,7 +224,7 @@ impl PhotonApp {
 
     /// THE one door to changing the open conversation: the compose bar travels with the conversation it was typed in, never into the next one.
     pub(super) fn set_active_conversation(&mut self, next: Option<crate::types::ConversationId>) {
-        if next == self.active_conversation {
+        if next == self.core.active_conversation {
             return;
         }
         self.flush_draft();
@@ -235,7 +235,7 @@ impl PhotonApp {
         self.compose_reply_to = None;
         self.compose_edit_of = None;
         self.compose_react_to = None;
-        self.active_conversation = next;
+        self.core.look_at(next);
         // A conversation opened before its rows landed jumps the row worker's queue, newest page first (rows_load.rs).
         if let Some(id) = next {
             self.core.want_rows_now(id);
@@ -307,7 +307,7 @@ impl PhotonApp {
         // A newer draft from another device for the OPEN conversation: replace the bar outright (Nick: "if it's newer than text already in the box, REPLACE!"). The replacement is not an edit here — the bar's seen-state is re-read so it is not captured and stamped as a fresh one (no ping-pong between devices).
         if self.draft_replace_pending && !self.draft_restore_pending && self.message_textbox.is_some() {
             self.draft_replace_pending = false;
-            let draft = self.active_conversation.and_then(|c| self.drafts.iter().find(|(k, _)| *k == c).map(|(_, d)| d.clone()));
+            let draft = self.core.active_conversation.and_then(|c| self.drafts.iter().find(|(k, _)| *k == c).map(|(_, d)| d.clone()));
             if let Some(tb) = self.message_textbox.as_mut() {
                 tb.clear();
                 match &draft {
@@ -331,7 +331,7 @@ impl PhotonApp {
         }
         if self.draft_restore_pending && self.drafts_loaded && self.message_textbox.is_some() {
             self.draft_restore_pending = false;
-            let draft = self.active_conversation.and_then(|c| self.drafts.iter().find(|(k, _)| *k == c).map(|(_, d)| d.clone()));
+            let draft = self.core.active_conversation.and_then(|c| self.drafts.iter().find(|(k, _)| *k == c).map(|(_, d)| d.clone()));
             if let (Some(d), Some(tb)) = (draft, self.message_textbox.as_mut()) {
                 // Only into an untouched bar: a human who started typing before the draft could load keeps what they typed.
                 if tb.chars.is_empty() {
@@ -353,7 +353,7 @@ impl PhotonApp {
                 if self.capture_draft() {
                     self.draft_dirty_since.get_or_insert(now);
                     // A draft that just emptied is a SEND (or a clear): write now, or a crash would bring back text that already went out.
-                    let emptied = self.active_conversation.is_some_and(|c| !self.drafts.iter().any(|(k, _)| *k == c));
+                    let emptied = self.core.active_conversation.is_some_and(|c| !self.drafts.iter().any(|(k, _)| *k == c));
                     if emptied {
                         self.persist_drafts();
                     }

@@ -15,8 +15,23 @@ impl PhotonApp {
 
     /// Clear the transient toast + its screen snapshot. Fired by plain keystrokes, IME commits, and the tick's screen-change watch — NEVER by clicks, scrolls, or zoom chords, so the toast survives the user zooming in to read it.
     pub(super) fn clear_toast(&mut self) {
+        // A toast the core has said and the app has not taken yet is cleared with the one on screen, or it would show after the clear.
+        self.core.events.retain(|e| !matches!(e, super::app_core::CoreEvent::Toast(_)));
         self.ready_toast = None;
         self.ready_toast_screen = None;
+    }
+
+    /// EVENTS OUT (the core/view split, stage 2): take what the core has said since the last drain and show it. Called before anything reads the toast: the draw tick, the frame, the headless tick and the headless command that answers with it.
+    pub(super) fn drain_core_events(&mut self) {
+        for event in std::mem::take(&mut self.core.events) {
+            match event {
+                super::app_core::CoreEvent::Toast(words) => {
+                    self.ready_toast = Some(words);
+                    // The tick's screen watch names the screen this toast first shows on.
+                    self.ready_toast_screen = None;
+                }
+            }
+        }
     }
 
     /// Pixels of the screen bottom currently covered by the soft keyboard: Android's IME, or a keyboard the host composites over the frame (ferros, `on_keyboard_inset`); 0 elsewhere / closed. The surface NEVER resizes for the IME (adjustNothing — so the full-screen harmonic mean IS the scale, by construction, no pinning); bottom-anchored interactive strips (the conversation compose bar + message list) subtract this to ride above the keyboard.
@@ -93,7 +108,7 @@ impl PhotonApp {
             }
         }
         let target: Option<usize> = match self.state {
-            AppState::Conversation | AppState::ConversationPanel(_) => self.active_contact(),
+            AppState::Conversation | AppState::ConversationPanel(_) => self.core.active_contact(),
             _ => None,
         };
         // The diff key must cover EVERYTHING the orb renders from, because this early-return is the only thing between a state change and a stale orb: contact, avatar presence, the avatar PIN (a new picture always rotates it, so pixel churn needs no hashing), and the ring colour + brighten flag (connection tier — validated_path and the relay flag mutate with no event of their own). Keying on (contact, has-avatar) alone left the ring and a re-picked avatar frozen until a screen change rebuilt the orb (field, 2026-08-05).
@@ -400,15 +415,12 @@ impl super::app_core::Core {
             self.push_conversation_rows_to_siblings(id, rows, None);
         }
     }
-}
-
-impl PhotonApp {
 
     pub(super) fn active_contact(&self) -> Option<usize> {
         let id = self.active_conversation?;
-        (0..self.core.contacts.len()).find(|&ci| {
-            let c = &self.core.contacts[ci];
-            self.core.our_party_id(c)
+        (0..self.contacts.len()).find(|&ci| {
+            let c = &self.contacts[ci];
+            self.our_party_id(c)
                 .is_some_and(|us| c.conversation(&us).id() == id)
         })
     }
@@ -416,11 +428,14 @@ impl PhotonApp {
     /// The GROUP the active conversation is, as an index into `molecule_rosters` — `None` when the open conversation is a friendship (or nothing is open).
     pub(super) fn active_molecule(&self) -> Option<usize> {
         let id = self.active_conversation?;
-        if !self.core.conversations.iter().any(|v| v.id() == id && v.is_molecule()) {
+        if !self.conversations.iter().any(|v| v.id() == id && v.is_molecule()) {
             return None;
         }
-        self.core.molecule_rosters.iter().position(|(g, _)| g.0 == *id.as_bytes())
+        self.molecule_rosters.iter().position(|(g, _)| g.0 == *id.as_bytes())
     }
+}
+
+impl PhotonApp {
 
     /// Open a group conversation (docs/molecules.md §10.5) — the same reset `open_conversation_with` does for a contact, keyed on the group's stable id.
     pub(super) fn open_molecule_conversation(&mut self, gi: usize) {
@@ -444,18 +459,15 @@ impl super::app_core::Core {
             self.contacts.iter().any(|c| !c.is_sibling && c.handle_hash == p && c.is_online && c.validated_path.is_some_and(|(a, _)| a != crate::network::status::RELAY_ADDR))
         })
     }
-}
-
-impl PhotonApp {
 
     pub(super) fn conv_header(&self) -> Option<super::ConvHeader> {
         let id = self.active_conversation?;
-        if let Some(gid) = self.core.roster_id_of(id) {
-            let roster = &self.core.molecule_rosters.iter().find(|(g, _)| *g == gid)?.1;
-            let us = self.core.own_party_id();
+        if let Some(gid) = self.roster_id_of(id) {
+            let roster = &self.molecule_rosters.iter().find(|(g, _)| *g == gid)?.1;
+            let us = self.own_party_id();
             let others: Vec<[u8; 32]> = roster.standing().into_iter().filter(|p| Some(*p) != us).collect();
-            let members: Vec<&crate::types::Contact> = others.iter().filter_map(|p| self.core.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == *p)).collect();
-            let standing = self.core.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.phase).unwrap_or_default() == crate::storage::molecule::MoleculePhase::Standing;
+            let members: Vec<&crate::types::Contact> = others.iter().filter_map(|p| self.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == *p)).collect();
+            let standing = self.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.phase).unwrap_or_default() == crate::storage::molecule::MoleculePhase::Standing;
             let title = roster.display_title();
             // The ring: the best tier over the members we can see (a stranger's presence is never granted).
             let tier = members.iter().map(|c| super::contact_conn_tier(c)).min().unwrap_or(super::ConnTier::Offline);
@@ -480,15 +492,15 @@ impl PhotonApp {
                 online: members.iter().any(|c| c.is_online),
             });
         }
-        let ci = self.core.pair_contact_of(id)?;
-        let c = &self.core.contacts[ci];
-        let us = self.core.our_party_id(c)?;
+        let ci = self.pair_contact_of(id)?;
+        let c = &self.contacts[ci];
+        let us = self.our_party_id(c)?;
         let remote = c.remote_count(&us);
         Some(super::ConvHeader {
             ci: Some(ci),
             conv_id: id,
             remote,
-            title: super::contact_visible_name(c, self.core.session.as_ref().map(|se| &se.identity_seed), self.core.fleet_settings.as_ref()),
+            title: super::contact_visible_name(c, self.session.as_ref().map(|se| &se.identity_seed), self.fleet_settings.as_ref()),
             has_real_name: c.has_real_name(),
             seed: c.handle_proof,
             colour_party: (remote > 0).then_some(c.handle_hash),
@@ -497,14 +509,17 @@ impl PhotonApp {
             superseded: c.identity_superseded,
             ended: c.identity_ended,
             clutch_complete: c.clutch_state == crate::types::ClutchState::Complete,
-            clutch_line: super::contact_status_line(c, self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()), self.core.session.as_ref().map(|se| &se.identity_seed), self.core.contacts.iter().any(|s| s.is_sibling), self.core.fleet_settings.as_ref()),
+            clutch_line: super::contact_status_line(c, self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()), self.session.as_ref().map(|se| &se.identity_seed), self.contacts.iter().any(|s| s.is_sibling), self.fleet_settings.as_ref()),
             roster: false,
             sibling: c.is_sibling,
             device_key: c.device_key(),
-            ring: super::row_ring_tier_in(&self.core.contacts, c, remote > 0),
+            ring: super::row_ring_tier_in(&self.contacts, c, remote > 0),
             online: c.is_online,
         })
     }
+}
+
+impl PhotonApp {
 
     /// Open the conversation this contact row stands for.
     /// ENTER a group's conversation: the screen, the scroll chrome, the unread clear — the group-row tap and a notification tap both land here.
@@ -562,7 +577,7 @@ impl PhotonApp {
         self.selected_msg_copied = None;
         self.strip_dismissed = None;
         // The open IS the fleet-wide claim edge: this device is now the conversation's active clearer, and every sibling learns it before the next message can ding them.
-        self.broadcast_focus_claim(true);
+        self.core.broadcast_focus_claim(true);
         true
     }
 
@@ -612,46 +627,47 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Broadcast our ACTIVE-CLEARER claim (`active = true`) or its retraction for the OPEN conversation (notification design 2026-07-23). One frame to every sibling on the edge — open/focus-gain claims, close/focus-loss retracts — plus local adoption first, so our own ding gate agrees with what the fleet is about to hear. Newest osc wins everywhere: a claim from a device the user just sat down at displaces the old holder even if that window still sits OS-focused. Sibling/self screens never claim (their rows never ding). No-op pre-attest or with no conversation open.
     pub(super) fn broadcast_focus_claim(&mut self, active: bool) {
-        let Some(kp) = self.core.device_keypair.clone() else {
+        let Some(kp) = self.device_keypair.clone() else {
             return;
         };
         // Any conversation that dings can be claimed (docs/conversations.md Phase 2 — a group claims by its own token now): never our fleet's terminal, never one with nobody else in it (its rows never ding).
         let token = (|| {
             let id = self.active_conversation?;
-            if self.core.pair_contact_of(id).is_some_and(|ci| self.core.contacts[ci].is_sibling) {
+            if self.pair_contact_of(id).is_some_and(|ci| self.contacts[ci].is_sibling) {
                 return None;
             }
-            let us = self.core.our_pid_in(id)?;
-            if !self.core.members_of(id).iter().any(|p| *p != us) {
+            let us = self.our_pid_in(id)?;
+            if !self.members_of(id).iter().any(|p| *p != us) {
                 return None;
             }
-            self.core.conversation_token_of(id)
+            self.conversation_token_of(id)
         })();
         let Some(token) = token else { return };
         // Lamport bump over BOTH slots: a fresh claim must outrank whatever claim AND attention osc the fleet has seen, or a clock-skewed sibling's stale slot could outrank the human's actual fingers forever (receivers require strictly-newer).
         let floor = self
-            .core
             .fleet_focus_claim
             .map(|(_, _, c)| c)
             .into_iter()
-            .chain(self.core.fleet_attention.map(|(_, c)| c))
+            .chain(self.fleet_attention.map(|(_, c)| c))
             .max();
         let osc = floor.map_or(vsf::eagle_time_oscillations(), |f| {
             vsf::eagle_time_oscillations().max(f + 1)
         });
         let our_dev = *kp.public.as_bytes();
         if active {
-            self.core.fleet_focus_claim = Some((token, our_dev, osc));
+            self.fleet_focus_claim = Some((token, our_dev, osc));
             // A claim IS attention — opening/refocusing a conversation is human input HERE. One frame moves both slots (siblings adopt the same on receipt), which also kills the attn/claim wire-reorder race.
-            self.core.set_fleet_attention(Some((our_dev, osc)));
+            self.set_fleet_attention(Some((our_dev, osc)));
         } else if self
-            .core
             .fleet_focus_claim
             .map_or(false, |(t, d, _)| t == token && d == our_dev)
         {
-            self.core.fleet_focus_claim = None;
+            self.fleet_focus_claim = None;
         }
         if let Ok(frame) = crate::network::fgtw::protocol::build_focus_vsf(
             &token,
@@ -660,13 +676,10 @@ impl PhotonApp {
             kp.public.as_bytes(),
             kp.secret.as_bytes(),
         ) {
-            self.core.dispatch_frame_to_siblings(frame);
+            self.dispatch_frame_to_siblings(frame);
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// The ONE mutation point for the fleet-attention slot — mirrors "is it ours" into the desktop banner-gate atomic so the notify path (callable from any thread) never reads stale attention. Miss a mutation site and a focused-but-abandoned desktop stays silent; route everything here.
     pub(super) fn set_fleet_attention(&mut self, v: Option<([u8; 32], i64)>) {
         self.fleet_attention = v;
@@ -713,15 +726,15 @@ impl PhotonApp {
             self.core.dispatch_frame_to_siblings(frame);
         }
         // Attention-gain housekeeping: resume the clearer role if we're looking at a conversation right now.
-        if self.active_conversation.is_some()
+        if self.core.active_conversation.is_some()
             && matches!(
                 self.state,
                 AppState::Conversation | AppState::ConversationPanel(_)
             )
             && crate::platform::attended_here()
         {
-            self.broadcast_focus_claim(true);
-            if let Some(id) = self.active_conversation {
+            self.core.broadcast_focus_claim(true);
+            if let Some(id) = self.core.active_conversation {
                 self.core.clear_unread_of(id);
             }
         }
@@ -762,19 +775,13 @@ impl super::app_core::Core {
             }
         }
     }
-}
-
-impl PhotonApp {
 
     /// The open conversation itself, if it has materialized.
     pub(super) fn active_conv_mut(&mut self) -> Option<&mut crate::types::Conversation> {
         let id = self.active_conversation?;
-        self.core.conversations.iter_mut().find(|v| v.id() == id)
+        self.conversations.iter_mut().find(|v| v.id() == id)
     }
 
-}
-
-impl super::app_core::Core {
     /// Can THIS device write the braid for `contacts[ci]` itself — replicated chains with a live lane root (per-device lanes)? This is the capability every non-owner device gains from chain replication; the owner's local Complete+woven shape is checked beside it at each gate.
     pub(super) fn lane_transmit_capable(&self, ci: usize) -> bool {
         let Some(c) = self.contacts.get(ci) else {
@@ -789,41 +796,35 @@ impl super::app_core::Core {
                 .any(|(id, ch)| *id == fid && ch.lane_capable())
         })
     }
-}
-
-impl PhotonApp {
 
     /// Can the open conversation dispatch from THIS device — a locally-woven chain, zero remote participants (loopback), a replicated chain this device writes on its own lane (per-device lanes), or COMPOSE-ANYWHERE (history + a fleet to forward thru)? THE one definition: the focus walk and the render both call it, where two hand-mirrored copies used to drift ("textbox appears but can't type", desktop 2026-07-26). A truly fresh un-clutched contact still answers false (nothing anywhere can transmit yet).
     pub(super) fn compose_ready(&self) -> bool {
         // A GROUP composes once this device holds the root and stands (docs/molecules.md §10.1: Standing or Catching up — a held row waits for the wrap; Joining/Left never compose).
         if let Some(gi) = self.active_molecule() {
-            let gid = self.core.molecule_rosters[gi].0;
+            let gid = self.molecule_rosters[gi].0;
             let fid = crate::types::FriendshipId::from_bytes(gid.0);
-            let phase = self.core.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.phase).unwrap_or_default();
+            let phase = self.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.phase).unwrap_or_default();
             // On the alias alone the group's keys are held for reading only: nothing here sends in it (transmit_core), and no sibling forwards a group row, so no compose box.
-            return !self.core.alias_alone() && matches!(phase, crate::storage::molecule::MoleculePhase::Standing | crate::storage::molecule::MoleculePhase::CatchingUp) && self.core.friendship_chains.iter().any(|(id, c)| *id == fid && c.lane_capable());
+            return !self.alias_alone() && matches!(phase, crate::storage::molecule::MoleculePhase::Standing | crate::storage::molecule::MoleculePhase::CatchingUp) && self.friendship_chains.iter().any(|(id, c)| *id == fid && c.lane_capable());
         }
         let Some(ci) = self.active_contact() else {
             return false;
         };
-        let c = &self.core.contacts[ci];
-        let has_history = self.core.conv_of(ci).is_some_and(|v| !v.messages.is_empty());
+        let c = &self.contacts[ci];
+        let has_history = self.conv_of(ci).is_some_and(|v| !v.messages.is_empty());
         let can_fleet_forward =
-            !c.is_sibling && has_history && self.core.contacts.iter().any(|s| s.is_sibling);
+            !c.is_sibling && has_history && self.contacts.iter().any(|s| s.is_sibling);
         // A Complete SIBLING is always composable — it is EXACTLY what chain_transmit accepts for a sibling (lane_capable is false for siblings by construction, so Complete is the whole gate there). Without this, compose_ready collapsed to `chain_woven` alone for a sibling, and that runtime seal flag resets on restart — so a bridge conversation (a per-sibling contact) had NO compose box until a re-seal probe happened to land, and commands typed into the void vanished (field 2026-08-21, the bridge conversation that ate every command). The self/notes row stays covered by is_zero_remote; this covers the per-device sibling conversations the bridge opens.
         let sibling_sendable = c.is_sibling
             && c.clutch_state == crate::types::ClutchState::Complete
             && c.friendship_id.is_some();
-        self.core.is_zero_remote(c)
+        self.is_zero_remote(c)
             || c.chain_woven
-            || self.core.lane_transmit_capable(ci)
+            || self.lane_transmit_capable(ci)
             || can_fleet_forward
             || sibling_sendable
     }
 
-}
-
-impl super::app_core::Core {
     /// The conversation for `self.contacts[ci]`, materialized on first touch — so no caller ever branches on "does it exist yet". `None` only before the session is up.
     /// Materialize LOADS the durable table right here (load-before-use): the old empty materialize was the 2026-08-21 erasure's opening move — a receive could touch the conversation before the boot loader reached it, and the persist that followed carried only the fresh rows. One vault read, once per conversation lifetime; a failed load leaves it un-hydrated and the persist gate holds every write until a load succeeds.
     pub(super) fn conv_mut_of(&mut self, ci: usize) -> Option<&mut crate::types::Conversation> {
@@ -1274,7 +1275,7 @@ impl PhotonApp {
         let intra = msg_size * 1.25;
         let sel_key = self
             .selected_msg
-            .filter(|(sid, _, _)| Some(*sid) == self.active_conversation)
+            .filter(|(sid, _, _)| Some(*sid) == self.core.active_conversation)
             .map(|(_, ts, out)| (ts, out));
         let mut dist_from_bottom = 0.0f32;
         let mut found: Option<f32> = None;
@@ -1410,7 +1411,7 @@ impl PhotonApp {
         if let Some(sel) = self.selected_msg {
             return Some(sel);
         }
-        let id = self.active_conversation?;
+        let id = self.core.active_conversation?;
         let raw: &[crate::types::ChatMessage] = &self.core.conv_by_id(id)?.messages;
         let newest = raw.iter().rev().find(|m| chat_row_visible(raw, m, self.conv_filter)).map(|m| (id, m.timestamp, m.is_outgoing))?;
         if self.strip_dismissed == Some(newest) {
@@ -2456,7 +2457,7 @@ impl PhotonApp {
                 let conversation_open = matches!(
                     self.state,
                     AppState::Conversation | AppState::ConversationPanel(_)
-                ) && self.active_conversation
+                ) && self.core.active_conversation
                     == Some(self.core.conversations[conv_pos].id());
                 // A MUTED group (docs/molecules.md D12, this device only) never dings and never bumps the unread ring.
                 let molecule_muted = persist_molecule_conv.map_or(false, |id| self.core.molecule_muted(&crate::types::molecule::MoleculeId(*id.as_bytes())));
@@ -3418,7 +3419,7 @@ impl PhotonApp {
 
     /// Is the human looking at this conversation on this device right now — the live alert's `looking` (the receive path): open here, the platform says it is seen, this device holds fleet attention, and it was touched recently.
     pub(super) fn looking_at(&self, conv_pos: usize) -> bool {
-        let open = matches!(self.state, AppState::Conversation | AppState::ConversationPanel(_)) && self.active_conversation == self.core.conversations.get(conv_pos).map(|c| c.id());
+        let open = matches!(self.state, AppState::Conversation | AppState::ConversationPanel(_)) && self.core.active_conversation == self.core.conversations.get(conv_pos).map(|c| c.id());
         open && crate::platform::attended_here() && self.core.attention_is_ours() && self.last_poke.is_some_and(|t| t.elapsed() <= ATTENTION_RECENCY)
     }
 
@@ -3430,7 +3431,7 @@ impl PhotonApp {
     /// The contacts list draws a conversation by its newest row alone, and the open conversation's panel counts its rows and shows its history line.
     pub(super) fn ask_frame_for_rows(&mut self, conv_pos: usize, rows: &[i64], history_line: bool) {
         let id = self.core.conversations[conv_pos].id();
-        let open = self.active_conversation == Some(id);
+        let open = self.core.active_conversation == Some(id);
         let whole = match (self.state.clone(), rows.iter().max().copied()) {
             (AppState::ConversationPanel(_), _) => open && (history_line || !rows.is_empty()),
             (_, None) => false,
@@ -3733,15 +3734,12 @@ impl super::app_core::Core {
             });
         }
     }
-}
-
-impl PhotonApp {
 
     /// Drain any pulled fleet-inbox events and surface them as an event-shown notice (interaction-cleared, never timed). A `bind_attempt` renders "someone tried to enrol one of your devices"; if the attempted-into handle_proof matches a known contact, name it — that's the case that distinguishes an insider or your own fumble from an anonymous thief (docs/fleet-inbox.md).
     pub(super) fn drain_fleet_inbox(&mut self) {
-        // Collect first so the rx borrow is released before we touch self.core.contacts / self.ready_toast.
+        // Collect first so the rx borrow is released before we touch self.contacts / self.ready_toast.
         let batches: Vec<Vec<crate::network::fgtw::FleetInboxEvent>> =
-            self.core.inbox_check_rx.try_iter().collect();
+            self.inbox_check_rx.try_iter().collect();
         for events in batches {
             let mut bind_attempts = 0usize;
             let mut named: Option<String> = None;
@@ -3756,7 +3754,6 @@ impl PhotonApp {
                     bind_attempts += 1;
                     if named.is_none() {
                         named = self
-                            .core
                             .contacts
                             .iter()
                             .find(|c| c.handle_proof == ev.attempted_by)
@@ -3765,7 +3762,7 @@ impl PhotonApp {
                 }
             }
             if bind_attempts > 0 {
-                self.ready_toast = Some(
+                self.say(
                     tr(Msg::EnrolAttempts { n: bind_attempts, fleet_owner: named.as_deref() })
                         .into_owned(),
                 );
@@ -3773,9 +3770,6 @@ impl PhotonApp {
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// Recover the device's OWN avatar from the wall after a local clear (the vault load returned nothing). Needs the PIN — that is what addresses and decrypts the published copy — so it no-ops until settings carry one, and the tick retries. Off-thread (blocking FGTW round-trip); the result comes back over avatar_dl_tx with an EMPTY handle, which drain_avatar_downloads routes into device_avatar_pixels.
     pub(super) fn spawn_self_avatar_recover(&self, identity_seed: [u8; 32]) -> bool {
         let Some(storage) = self.storage.as_ref().map(Arc::clone) else {

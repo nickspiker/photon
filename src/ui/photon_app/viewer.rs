@@ -238,11 +238,10 @@ impl PhotonApp {
         let target = self.viewer.as_ref().map(|v| (v.hash, v.name.clone())).or_else(|| self.reader.as_ref().map(|r| (r.hash, r.name.clone())));
         if let Some((hash, name)) = target {
             match self.core.attach_save(&name, &hash) {
-                Ok(dest) => self.ready_toast = Some(tr(Msg::SavedTo(&dest)).into_owned()),
-                Err(super::attachments::SaveMiss::Failed) => self.ready_toast = Some(tr(Msg::SaveFailed).into_owned()),
+                Ok(dest) => self.core.say(tr(Msg::SavedTo(&dest)).into_owned()),
+                Err(super::attachments::SaveMiss::Failed) => self.core.say(tr(Msg::SaveFailed).into_owned()),
                 Err(super::attachments::SaveMiss::Cancelled) => return,
             }
-            self.ready_toast_screen = None;
         }
     }
 
@@ -282,8 +281,7 @@ impl PhotonApp {
             return;
         };
         if bytes.len() > READER_MAX_BYTES {
-            self.ready_toast = Some(tr(Msg::ReaderTooLarge).into_owned());
-            self.ready_toast_screen = None;
+            self.core.say(tr(Msg::ReaderTooLarge).into_owned());
             return;
         }
         let text = String::from_utf8_lossy(&bytes);

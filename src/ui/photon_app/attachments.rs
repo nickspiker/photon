@@ -93,19 +93,20 @@ impl PhotonApp {
         }
         #[cfg(not(target_os = "android"))]
         {
-            self.ready_toast = Some(tr(Msg::AttachDropHint).into_owned());
-            self.ready_toast_screen = None;
+            self.core.say(tr(Msg::AttachDropHint).into_owned());
         }
         self.core.mark_dirty();
     }
 
+}
+
+impl super::app_core::Core {
     /// Send a dropped/picked file as an attachment (path entry — desktop drop). Reads and forwards to [`Self::send_attachment_from_bytes`].
     pub(super) fn send_attachment_from_path(&mut self, conv: crate::types::ConversationId, path: &str) {
         let bytes = match read_for_send(std::path::Path::new(path), MAX_ATTACH) {
             Ok(b) => b,
             Err(ReadRefused::Oversize(n)) => {
-                self.ready_toast = Some(tr(Msg::AttachmentLimit).into_owned());
-                self.ready_toast_screen = None;
+                self.say(tr(Msg::AttachmentLimit).into_owned());
                 crate::logf!("attach: rejected before the read ({} bytes)", n);
                 return;
             }
@@ -125,17 +126,16 @@ impl PhotonApp {
     /// Any conversation at any size (docs/conversations.md): the prepared send re-resolves the conversation, never a contact index.
     pub(super) fn send_attachment_from_bytes(&mut self, conv: crate::types::ConversationId, name: String, bytes: Vec<u8>) {
         if bytes.is_empty() || bytes.len() > MAX_ATTACH {
-            self.ready_toast = Some(tr(Msg::AttachmentLimit).into_owned());
-            self.ready_toast_screen = None;
+            self.say(tr(Msg::AttachmentLimit).into_owned());
             crate::logf!("attach: rejected ({} bytes)", bytes.len());
             return;
         }
         // PREPARE OFF-THREAD (typed attachments 2026-09-10): the kind sniff is cheap, but an image's decode for the previews is hundreds of ms on a phone photo and the AV1 encode more — the worker hands back the typed extras and the drain sends the row (re-resolving the contact by handle, the index may have moved). A RAW gets a temp copy for limbus (file-only reader), minted in the worker and removed by the drain.
-        let Some(seed) = self.core.messenger_root() else {
+        let Some(seed) = self.messenger_root() else {
             return;
         };
-        let tx = self.core.attach_prepared_tx.clone();
-        queue_job(&self.core.attach_job_tx, move || {
+        let tx = self.attach_prepared_tx.clone();
+        queue_job(&self.attach_job_tx, move || {
             let kind = crate::types::sniff(&bytes, &name);
             let hash = *blake3::hash(&bytes).as_bytes();
             let raw_tmp = raw_temp_path(kind, &hash, &bytes);
@@ -177,6 +177,9 @@ impl PhotonApp {
             crate::log_err!(tx.send(super::AttachPrepared { conv, name, bytes, meta: p.meta, preview: p.preview, blob: p.blob, raw_tmp, hash, manifest, head: head_hash, wrap }), "the prepared attachment to the UI thread");
         });
     }
+}
+
+impl PhotonApp {
 
     /// Drain prepared picks: stage the typed extras for the row and send (attach_send_now).
     pub(super) fn drain_attach_prepared(&mut self) {
@@ -1003,7 +1006,7 @@ impl PhotonApp {
         let Some(dir) = dirs::download_dir() else { return };
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.core.event_proxy.clone();
-        self.ready_toast = Some(tr(Msg::ExportingWave).into_owned());
+        self.core.say(tr(Msg::ExportingWave).into_owned());
         crate::log_err!(std::thread::Builder::new().name("wave-export".into()).spawn(move || {
             let out = (|| {
                 let blob = crate::storage::blob_load(&seed, &hash)?;
@@ -1055,11 +1058,10 @@ impl PhotonApp {
     pub(super) fn drain_wave_export(&mut self) -> bool {
         let Some(res) = self.wave_export_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
         self.wave_export_rx = None;
-        self.ready_toast = Some(match res {
+        self.core.say(match res {
             Some(dest) => tr(Msg::SavedTo(&dest)).into_owned(),
             None => tr(Msg::SaveFailed).into_owned(),
         });
-        self.ready_toast_screen = None;
         true
     }
 

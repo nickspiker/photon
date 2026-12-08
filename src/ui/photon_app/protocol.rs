@@ -54,6 +54,7 @@ impl PhotonApp {
 
     /// THE HEADLESS TICK (field 2026-10-13, Brittany: "never closed Photon" yet offline for days): what a screenless app needs each beat — finish the session resume (the vault opens on a worker and its completion was polled only by the draw tick, so an app with no screen never finished attesting) and pump the protocol. The Android service drives this whether or not a screen exists.
     pub fn headless_tick(&mut self, now: Instant) -> bool {
+        self.drain_core_events();
         let resumed = self.poll_resume_vault();
         // The stored rows land a conversation at a time AFTER Ready (rows_load.rs); until they do, receive/ACK frames, persists and the held-row flush all park. Only the draw tick drained them, so a headless pump never delivered or acknowledged anything on a resumed session.
         let landed = self.drain_rows_landed();
@@ -463,7 +464,7 @@ impl PhotonApp {
             self.log_submit_inflight = false;
             match update {
                 Ok(()) => {
-                    self.ready_toast = Some(tr(Msg::LogSent).into_owned());
+                    self.core.say(tr(Msg::LogSent).into_owned());
                     // Clear the note once it's been submitted so the next submit starts blank. MUST be the widget's clear() — wiping `chars` directly leaves cursor/widths stale, and the next cursor paint slices widths[..cursor] out of range → panic → abort (this was the "submit a log → app dies" crash).
                     if let Some(tb) = self.settings_note_textbox.as_mut() {
                         tb.clear();
@@ -475,7 +476,7 @@ impl PhotonApp {
                     self.log_submitted_len = Some(crate::log_size_bytes());
                 }
                 Err(e) => {
-                    self.ready_toast = Some(tr(Msg::SendFailed(&e)).into_owned());
+                    self.core.say(tr(Msg::SendFailed(&e)).into_owned());
                     crate::logf!("DIAG: log submit failed: {}", e);
                 }
             }
@@ -698,7 +699,7 @@ impl PhotonApp {
                         if let Some(cb) = self.settings_background_check.as_mut() {
                             cb.set_checked(!checked);
                         }
-                        self.ready_toast = Some(tr(Msg::CouldntChangeLoginItem(&e)).into_owned());
+                        self.core.say(tr(Msg::CouldntChangeLoginItem(&e)).into_owned());
                     }
                 }
                 { needs_redraw = true; self.core.note_redraw(); }
@@ -731,7 +732,7 @@ impl PhotonApp {
                         if let Some(cb) = self.settings_lifeline_check.as_mut() {
                             cb.set_checked(!checked);
                         }
-                        self.ready_toast = Some(tr(Msg::LifelineChangeFailed(&e)).into_owned());
+                        self.core.say(tr(Msg::LifelineChangeFailed(&e)).into_owned());
                     }
                 }
                 { needs_redraw = true; self.core.note_redraw(); }

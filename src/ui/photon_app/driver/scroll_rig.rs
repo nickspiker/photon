@@ -98,7 +98,7 @@ impl Rig {
             }
         }
         conv.hydrated = true;
-        r.app.active_conversation = Some(conv.id());
+        r.app.core.look_at(Some(conv.id()));
         r.app.core.conversations.push(conv);
         r.app.state = screen;
         r
@@ -373,7 +373,7 @@ fn older_page(before: i64, rows: i64) -> Vec<crate::network::history_pages::Hist
 
 /// Where the open conversation sits among the conversations (a tick may found others beside it).
 fn open_pos(r: &Rig) -> usize {
-    r.app.core.conversations.iter().position(|v| Some(v.id()) == r.app.active_conversation).expect("the rig opens its conversation")
+    r.app.core.conversations.iter().position(|v| Some(v.id()) == r.app.core.active_conversation).expect("the rig opens its conversation")
 }
 
 /// One page merged into the open conversation as the history page handler merges it: the merge, then the frame its changed rows ask for (`ask_frame_for_rows`).

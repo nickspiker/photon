@@ -74,7 +74,7 @@ impl PhotonApp {
         // Send encrypts the workers finished — commit + hand to the durable-transmit writer.
         timed_drain!("braid_tx", self.core.drain_braid_tx());
         // Durable verdicts from the message writer — self rows flip bright + release their sibling push only HERE, after the disk confirmed (the zero-remote write-confirm-then-send law, 2026-08-21 erasure ticket).
-        timed_drain!("persist_done", self.drain_persist_done());
+        timed_drain!("persist_done", self.core.drain_persist_done());
 
         // Our OWN just-picked avatar, arriving from the off-thread set pipeline (decode ran there too): install + repaint, then drop the channel — one avatar per pick.
         if let Some(rx) = self.avatar_set_rx.as_ref() {
@@ -96,7 +96,7 @@ impl PhotonApp {
         // A key exchange wedged on repeated ceremony-id mismatches is discarded and re-keyed from its deterministic posture.
         self.core.break_wedged_ceremonies();
         // Surface any fleet-inbox alerts pulled since the last tick (bind attempts on our devices).
-        self.drain_fleet_inbox();
+        self.core.drain_fleet_inbox();
         // Clock discipline refresh: on the jump edge (an NTP step, a long sleep, a hand on the clock) OR on the hourly cadence, because quartz drifts ±20-50 ppm — up to ~180 ms an hour, which is the scale that reorders a live conversation. A measurement cadence, like the engine's learner tick or PT's RTO; never UI timing.
         const CLOCK_REFRESH: std::time::Duration = std::time::Duration::from_secs(3600);
         let due = self
@@ -3374,7 +3374,7 @@ impl PhotonApp {
                                         crate::logf!("add-friend: woods contact save failed: {}", e);
                                     }
                                 }
-                                self.ready_toast = Some(tr(Msg::FoundNearby(&handle)).into_owned());
+                                self.core.events.push(super::app_core::CoreEvent::Toast(tr(Msg::FoundNearby(&handle)).into_owned()));
                                 self.pending_woods_add = None;
                                 // Found them: quiet the cleartext beacon; the group stays for the ceremony (DRAINED tears it down later).
                                 crate::network::wfd::stop_open_house(true);

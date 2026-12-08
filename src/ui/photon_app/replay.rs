@@ -90,17 +90,17 @@ impl PhotonApp {
             }
         }
         let us = self.core.own_party_id().unwrap_or_default();
-        let conv = self.active_conversation;
+        let conv = self.core.active_conversation;
         // The recording's people, as its row names them; a recording kept before rows named them reads as us and, in a pair, the other person.
         let named: Vec<[u8; 32]> = conv
             .and_then(|id| self.core.conv_by_id(id))
             .and_then(|v| v.messages.iter().find_map(|m| m.file.as_ref().filter(|f| f.addr() == hash).map(|f| f.parties.clone())))
             .unwrap_or_default();
-        let gid = self.active_molecule().map(|gi| self.core.molecule_rosters[gi].0);
+        let gid = self.core.active_molecule().map(|gi| self.core.molecule_rosters[gi].0);
         let parties = if !named.is_empty() {
             named
         } else {
-            match self.active_contact().filter(|_| gid.is_none()) {
+            match self.core.active_contact().filter(|_| gid.is_none()) {
                 Some(ci) => vec![us, self.core.contacts[ci].handle_hash],
                 None => vec![us],
             }
@@ -122,7 +122,7 @@ impl PhotonApp {
             };
             voices.push(ReplayVoice { party, name, tint });
         }
-        let title = match (gid, self.active_contact()) {
+        let title = match (gid, self.core.active_contact()) {
             (Some(g), _) => self.core.molecule_rosters.iter().find(|(id, _)| *id == g).map(|(_, r)| r.display_title()).unwrap_or_default(),
             (None, Some(ci)) => self.core.contacts[ci].display_name(),
             _ => String::new(),

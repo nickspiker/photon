@@ -452,7 +452,7 @@ impl PhotonApp {
                     self.update_status = Some(tr(Msg::UpdatedRestarting).into_owned());
                     // An automatic apply says so where the person is looking, since the restart that follows (held for a lull, update_swap_blocker) is otherwise a window vanishing.
                     if !self.update_pressed {
-                        self.ready_toast = Some(tr(Msg::UpdatedRestarting).into_owned());
+                        self.core.events.push(super::app_core::CoreEvent::Toast(tr(Msg::UpdatedRestarting).into_owned()));
                     }
                     self.core.update_available = None;
                     self.core.update_reexec = Some(exe);
@@ -1962,9 +1962,9 @@ impl PhotonApp {
             self.publish_avatar_pin();
             // The wall blob carries the preferred name beside the pixels (same pin) — republish it so (a) a friend fetching by pin gets the CURRENT name and (b) a future reinstall of our own fleet recovers it from the wall (the Theresa hole). Skipped when no avatar exists yet (nothing on the wall to carry it; the pong path still serves the name live).
             self.core.republish_wall_blob_with_name();
-            self.ready_toast = Some(tr(Msg::ProfileSaved).into_owned());
+            self.core.say(tr(Msg::ProfileSaved).into_owned());
         } else {
-            self.ready_toast = Some(tr(Msg::NoChanges).into_owned());
+            self.core.say(tr(Msg::NoChanges).into_owned());
         }
     }
 
@@ -2038,7 +2038,7 @@ impl PhotonApp {
             id = hex::encode(&blake3::hash(label.as_bytes()).as_bytes()[..8]);
         }
         if self.you_fields.iter().any(|f| f.field_id == id) {
-            self.ready_toast = Some(tr(Msg::FieldExists).into_owned());
+            self.core.say(tr(Msg::FieldExists).into_owned());
             if let Some(tb) = self.you_add_textbox.as_mut() {
                 tb.clear();
             }
@@ -2058,7 +2058,7 @@ impl PhotonApp {
         if let Some(tb) = self.you_add_textbox.as_mut() {
             tb.clear();
         }
-        self.ready_toast = Some(tr(Msg::FieldAdded(&label)).into_owned());
+        self.core.say(tr(Msg::FieldAdded(&label)).into_owned());
     }
 
 }
@@ -2160,7 +2160,7 @@ impl PhotonApp {
         if self.core.active_wave.is_some() || self.core.group_wave.is_some() {
             return;
         }
-        if !self.settings_grant(crate::platform::grants::Need::Camera) {
+        if !self.core.settings_grant(crate::platform::grants::Need::Camera) {
             return;
         }
         self.settings_preview = true;
@@ -2201,7 +2201,7 @@ impl PhotonApp {
         if self.core.active_wave.is_some() || self.core.group_wave.is_some() {
             return;
         }
-        if !self.settings_grant(crate::platform::grants::Need::Mic) {
+        if !self.core.settings_grant(crate::platform::grants::Need::Mic) {
             return;
         }
         if crate::platform::audio::start() {
@@ -2223,6 +2223,9 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// A grant for a settings test: granted (or none on this platform) goes on; not yet asked raises the prompt (the next tap starts it); refused opens its settings and says so.
     fn settings_grant(&mut self, need: crate::platform::grants::Need) -> bool {
         use crate::platform::grants;
@@ -2235,16 +2238,18 @@ impl PhotonApp {
             }
             MicAccess::Denied => {
                 grants::open_settings(need);
-                self.ready_toast = Some(tr(match need {
+                self.say(tr(match need {
                     grants::Need::Mic => Msg::GrantMicOff,
                     grants::Need::Camera => Msg::GrantCameraOff,
                 })
                 .into_owned());
-                self.ready_toast_screen = None;
                 false
             }
         }
     }
+}
+
+impl PhotonApp {
 
     /// The tests' edges on the tick: each stops when its page is left (for another page, the settings' root or another screen) or a wave takes the device, and the microphone test drains what it captured into its level ring (nothing else reads those frames while no wave runs).
     pub(super) fn settings_tests_tick(&mut self) {
@@ -2343,7 +2348,7 @@ impl PhotonApp {
                 Some((pages.iter().map(|p| tr(Msg::PageName(*p)).into_owned()).collect(), at))
             }
             AppState::ConversationPanel(page) => {
-                let rail = self.conversation_rail();
+                let rail = self.core.conversation_rail();
                 // A Person page sits under Bonds, as the rail lights Bonds while one is open.
                 let at = rail.iter().position(|p| *p == page).or_else(|| rail.iter().position(|p| *p == crate::ui::state::ConversationPage::Bonds))?;
                 Some((rail.iter().map(|p| tr(Msg::ConversationPageName(*p)).into_owned()).collect(), at))
@@ -2369,7 +2374,7 @@ impl PhotonApp {
                 self.open_settings_page(p);
             }
             AppState::ConversationPanel(_) => {
-                let rail = self.conversation_rail();
+                let rail = self.core.conversation_rail();
                 if let Some((_, at)) = self.title_arc_pages() {
                     let n = rail.len() as isize;
                     self.goto_conversation_page(rail[(at as isize + step).rem_euclid(n) as usize]);

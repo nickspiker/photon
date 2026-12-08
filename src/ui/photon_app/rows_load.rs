@@ -274,7 +274,7 @@ impl PhotonApp {
         if ids.is_empty() {
             return;
         }
-        let open = self.active_conversation;
+        let open = self.core.active_conversation;
         let mut pending: Vec<ConversationId> = self.core.conversations.iter().filter(|v| v.rows_pending).map(|v| v.id()).collect();
         pending.sort_by_key(|id| Some(*id) != open);
         crate::logf!("ROWS: {} conversation(s) joined the row load ({} pending in all)", ids.len(), pending.len());

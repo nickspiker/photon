@@ -587,22 +587,22 @@ impl FluorApp<Px> for PhotonApp {
             crate::platform::desktop_notify::set_window_focused(true);
             // If the ball never left us (alt-tab away and back — no input elsewhere), take() no-ops but the blur edge below already RETRACTED our claim: re-claim explicitly, the 2026-07-23 behavior.
             if !self.take_fleet_attention()
-                && self.active_conversation.is_some()
+                && self.core.active_conversation.is_some()
                 && matches!(
                     self.state,
                     AppState::Conversation | AppState::ConversationPanel(_)
                 )
             {
-                self.broadcast_focus_claim(true);
-                if let Some(id) = self.active_conversation {
+                self.core.broadcast_focus_claim(true);
+                if let Some(id) = self.core.active_conversation {
                     self.core.clear_unread_of(id);
                 }
             }
         } else {
             // Blur is a write edge for the open draft: a backgrounded app may never come back to write it.
             self.flush_draft();
-            if self.active_conversation.is_some() && matches!(self.state, AppState::Conversation | AppState::ConversationPanel(_)) {
-                self.broadcast_focus_claim(false);
+            if self.core.active_conversation.is_some() && matches!(self.state, AppState::Conversation | AppState::ConversationPanel(_)) {
+                self.core.broadcast_focus_claim(false);
             }
         }
     }
@@ -734,7 +734,7 @@ impl FluorApp<Px> for PhotonApp {
                 self.settings_content_scroll = top_hung(self.settings_content_scroll);
             }
             AppState::Conversation => {
-                if let Some(conv) = self.active_conv_mut() {
+                if let Some(conv) = self.core.active_conv_mut() {
                     conv.scroll_offset = bottom_hung(conv.scroll_offset);
                 }
             }
@@ -950,7 +950,7 @@ impl FluorApp<Px> for PhotonApp {
                 return EventResponse::Handled;
             }
             if matches!(self.state, AppState::Conversation) {
-                self.broadcast_focus_claim(false);
+                self.core.broadcast_focus_claim(false);
                 self.state = AppState::Ready;
                 self.set_active_conversation(None);
                 // Leaving the conversation stops a playing wave (Nick 2026-09-10: "when you navigate back to contacts the playback needs to stop").
@@ -1082,14 +1082,14 @@ impl FluorApp<Px> for PhotonApp {
                                                 vsf::VsfType::ke(pk.to_vec()),
                                             );
                                             self.core.fleet_retired.retain(|d| d != &pk);
-                                            self.ready_toast = Some(tr(fgtw::text::Msg::DeviceReleased(&name)).into_owned());
+                                            self.core.say(tr(fgtw::text::Msg::DeviceReleased(&name)).into_owned());
                                         }
                                         Err(e) => {
                                             crate::logf!(
                                                 "FLEET: release failed ({}) — brand kept",
                                                 e
                                             );
-                                            self.ready_toast = Some(tr(Msg::ReleaseFailed).into_owned());
+                                            self.core.say(tr(Msg::ReleaseFailed).into_owned());
                                         }
                                     }
                                 }
@@ -1106,7 +1106,7 @@ impl FluorApp<Px> for PhotonApp {
                         {
                             let name = name.clone();
                             if self.copy_to_clipboard(&name) {
-                                self.ready_toast = Some(tr(Msg::CopiedName(&name)).into_owned());
+                                self.core.say(tr(Msg::CopiedName(&name)).into_owned());
                             }
                         }
                     } else if slot >= 8 {
@@ -1160,7 +1160,7 @@ impl FluorApp<Px> for PhotonApp {
                         }
                         #[cfg(not(target_os = "android"))]
                         {
-                            self.ready_toast = Some(tr(Msg::DragDropAvatar).into_owned());
+                            self.core.say(tr(Msg::DragDropAvatar).into_owned());
                         }
                     } else if slot == 2 {
                         // "Add" → register the typed label as a custom field (e.g. "Address 2") and append its box.
@@ -1294,7 +1294,7 @@ impl FluorApp<Px> for PhotonApp {
                     } else if slot == 0 {
                         // "Clear" → wipe the on-device log; the next line reopens a fresh, empty file.
                         crate::clear_log();
-                        self.ready_toast = Some(tr(Msg::LogCleared).into_owned());
+                        self.core.say(tr(Msg::LogCleared).into_owned());
                     } else if slot == 2 {
                         // "Submit" → upload the log + optional note to FGTW (outbound HTTPS, NAT-immune — works where P2P is failing, no USB pull needed).
                         // Greyed guard — the disabled pill stamps no hit id, but the hit map is a frame stale right after a success, so a fast second tap could still dispatch here. Same predicate as the render.
@@ -1556,7 +1556,7 @@ impl FluorApp<Px> for PhotonApp {
                 let slot = hit_id - self.msg_action_base;
                 // STOP (slot 5, the bridge locus strip's pill): no selected row needed — it always targets the in-flight command; each press escalates the signal.
                 if slot == 5 {
-                    if let Some(ci) = self.active_contact() {
+                    if let Some(ci) = self.core.active_contact() {
                         self.bridge_send_interrupt(ci);
                     }
                     ctx.window.request_redraw();
@@ -1589,7 +1589,7 @@ impl FluorApp<Px> for PhotonApp {
                                     if self.wave_playback_hash == Some(hash) { self.toggle_recording_playback(hash); } else { self.open_replay(hash); }
                                 } else {
                                     self.attach_fetch_in(sci, &hash);
-                                    self.ready_toast = Some(tr(Msg::FetchingFromDevices).into_owned());
+                                    self.core.say(tr(Msg::FetchingFromDevices).into_owned());
                                 }
                             }
                             self.core.mark_dirty();
@@ -1662,14 +1662,13 @@ impl FluorApp<Px> for PhotonApp {
                                 let alone = us.is_some_and(|us| self.core.conv_by_id(sci).is_some_and(|v| v.remote_count(&us) == 0));
                                 if alone {
                                     self.core.persist_conversation_signalled(sci, vec![ts]);
-                                    self.ready_toast = Some(tr(Msg::RewritingVault).into_owned());
+                                    self.core.say(tr(Msg::RewritingVault).into_owned());
                                 } else if self.core.retransmit_row(sci, ts) {
-                                    self.ready_toast = Some(tr(Msg::ResentOnChain).into_owned());
+                                    self.core.say(tr(Msg::ResentOnChain).into_owned());
                                 } else {
                                     self.core.push_conversation_rows_to_siblings(sci, std::slice::from_ref(&row), None);
-                                    self.ready_toast = Some(tr(Msg::RepushedFleet).into_owned());
+                                    self.core.say(tr(Msg::RepushedFleet).into_owned());
                                 }
-                                self.ready_toast_screen = None;
                             }
                         }
                         // SAVE / FETCH (attachments): blob held → write to Downloads; missing → ask friend + siblings over PT.
@@ -1691,7 +1690,7 @@ impl FluorApp<Px> for PhotonApp {
                                 // Opening moved to a tap on the visual itself (2026-09-12); this pill is the file verb: fetch, play a standalone recording, or save.
                                 if !held {
                                     self.attach_fetch_in(sci, &hash);
-                                    self.ready_toast = Some(tr(Msg::FetchingFromDevices).into_owned());
+                                    self.core.say(tr(Msg::FetchingFromDevices).into_owned());
                                 } else if is_rec {
                                     // A kept wave recording — tap toggles play/stop on this very bubble (wave/playback.rs); the bubble label shows ■ progress while it plays. No more force-close to stop (field 2026-09-08).
                                     // Playing this one: the pill is Stop. Otherwise Play opens the replayed wave screen (replay.rs) and starts it.
@@ -1699,18 +1698,17 @@ impl FluorApp<Px> for PhotonApp {
                                 } else {
                                     match self.core.attach_save(&name, &hash) {
                                         Ok(dest) => {
-                                            self.ready_toast = Some(tr(Msg::SavedTo(&dest)).into_owned());
+                                            self.core.say(tr(Msg::SavedTo(&dest)).into_owned());
                                             crate::logf!("attach: saved to {}", dest);
                                         }
                                         Err(super::attachments::SaveMiss::Cancelled) => {}
                                         Err(super::attachments::SaveMiss::Failed) => {
                                             // Named in the log (2026-10-07): a held-looking file that will not save was a toast and nothing else, so a report of "it won't fetch" left no trace to read.
                                             crate::logf!("attach: save of {}… failed — the blob reads as held but did not land", hex::encode(&hash[..4]));
-                                            self.ready_toast = Some(tr(Msg::SaveFailed).into_owned());
+                                            self.core.say(tr(Msg::SaveFailed).into_owned());
                                         }
                                     }
                                 }
-                                self.ready_toast_screen = None;
                             }
                         }
                         // DELETE: arm the deferred delete — the strip repaints "deleting…" THIS frame, and the tick performs the removal + mirror-verified persist after that frame painted (doing it synchronously here blocked the UI for the save's duration, reading as stuck). Tombstone caveat unchanged: until they exist, fleet sync can resurrect the row.
@@ -1746,7 +1744,7 @@ impl FluorApp<Px> for PhotonApp {
                                         self.wave_export_choosing = if self.wave_export_choosing == Some(ts) { None } else { Some(ts) };
                                     } else {
                                         self.attach_fetch_in(sci, &hash);
-                                        self.ready_toast = Some(tr(Msg::FetchingFromDevices).into_owned());
+                                        self.core.say(tr(Msg::FetchingFromDevices).into_owned());
                                     }
                                 } else {
                                     let hint = ChatMessage::new(String::new(), true).with_reference(crate::types::RefKind::FetchHint, rec_ts);
@@ -1757,7 +1755,7 @@ impl FluorApp<Px> for PhotonApp {
                                         conv.insert_message_sorted(hint.clone());
                                     }
                                     self.core.persist_and_push_rows(sci, std::slice::from_ref(&hint));
-                                    self.ready_toast = Some(tr(Msg::ReplicatingToFleet).into_owned());
+                                    self.core.say(tr(Msg::ReplicatingToFleet).into_owned());
                                     crate::logf!("WAVE: replicate hint pushed for recording {}…", hex::encode(&hash[..4]));
                                 }
                             }
@@ -1855,7 +1853,7 @@ impl FluorApp<Px> for PhotonApp {
                     if v.contains(px, py) {
                         // MUSIC PIGEON (Nick 2026-09-12): first tap opens the options (the strip below, stats above, the play twelfth on the band); the twelfth toggles play; while playing the rest of the band seeks; idle elsewhere closes the options.
                         if v.kind == crate::types::AttachKind::Audio {
-                            let key = self.active_conversation.and_then(|id| {
+                            let key = self.core.active_conversation.and_then(|id| {
                                 self.core.conv_by_id(id).and_then(|c| c.messages.iter().find(|m| m.file_parts().is_some_and(|(h, _, _)| h == v.hash)).map(|m| (id, m.timestamp, m.is_outgoing)))
                             });
                             if key.is_some() {
@@ -1879,7 +1877,7 @@ impl FluorApp<Px> for PhotonApp {
                                 return EventResponse::Handled;
                             }
                         }
-                        if let Some(id) = self.active_conversation {
+                        if let Some(id) = self.core.active_conversation {
                             let name = self.core.conv_by_id(id).and_then(|c| c.messages.iter().find_map(|m| m.file_parts().filter(|(h, _, _)| *h == v.hash).map(|(_, n, _)| n))).unwrap_or_default();
                             if v.kind.is_image() || v.kind == crate::types::AttachKind::Document {
                                 // The in-app viewer IS opsin's view now — no separate window, on any platform. A document opens on its page one (the viewer's fallback decoder renders a PDF), Save exports the file itself.
@@ -1888,7 +1886,7 @@ impl FluorApp<Px> for PhotonApp {
                                 self.open_reader(v.hash, name);
                             } else {
                                 self.attach_fetch_conversation(id, &v.hash);
-                                self.ready_toast = Some(tr(Msg::FetchingFromDevices).into_owned());
+                                self.core.say(tr(Msg::FetchingFromDevices).into_owned());
                             }
                         }
                         ctx.window.request_redraw();
@@ -1898,7 +1896,7 @@ impl FluorApp<Px> for PhotonApp {
                 // A tap inside a wave card's band: the glyph toggles play/stop (or fetches the blob); the waveform itself was handled as a scrub on the release edge — never a row select either way.
                 // A tap on a wave's band is a ROW tap (select / deselect) — never play (2026-09-12: play is the strip's button, two steps, and fluor's arbiter already drops the release after a scroll). A scrub while playing was handled on the release edge and never reaches here.
                 if let (Some(id), Some((ts, out, ref_band))) =
-                    (self.active_conversation, self.msg_hit_rows.get(vis).copied().flatten())
+                    (self.core.active_conversation, self.msg_hit_rows.get(vis).copied().flatten())
                 {
                     // Reference-line tap = JUMP to the source row, centered — the hint is a link, not part of the select band.
                     if let Some((band_y0, band_y1, target)) = ref_band {
@@ -2363,7 +2361,7 @@ impl FluorApp<Px> for PhotonApp {
                     .map(|c| c.hit_at(ctx.cursor_x, ctx.cursor_y))
                     .unwrap_or(HIT_NONE);
                 // THE GROUP SLATS (2026-11-01, Nick: a group's Beam and Wave pills are lit yet never light on press, on every member's device): what a press in a group conversation lands on, beside the two slats' own ids and enabled state — one line per press, so the next dead tap names its thief.
-                if matches!(self.state, AppState::Conversation) && self.active_molecule().is_some() {
+                if matches!(self.state, AppState::Conversation) && self.core.active_molecule().is_some() {
                     let slat = |b: &Option<Button>| b.as_ref().map_or("none".to_string(), |b| format!("{} enabled {}", b.hit_id(), b.is_enabled()));
                     crate::logf!("TAP: group conversation press at {} {} lands on hit {} — Beam {}, Wave {}", ctx.cursor_x as i64, ctx.cursor_y as i64, hit_id, slat(&self.beam_btn), slat(&self.wave_start_btn));
                 }
@@ -2385,7 +2383,7 @@ impl FluorApp<Px> for PhotonApp {
                 if hit_id >= self.msg_hit_base && hit_id < (self.msg_hit_base + super::MSG_HIT_SPAN) {
                     let (px, py) = (ctx.cursor_x as f32, ctx.cursor_y as f32);
                     if let Some(v) = self.msg_attach_visuals.get((hit_id - self.msg_hit_base) as usize).copied().flatten().filter(|v| v.held && v.contains(px, py)) {
-                        if let Some(id) = self.active_conversation {
+                        if let Some(id) = self.core.active_conversation {
                             let name = self.core.conv_by_id(id).and_then(|c| c.messages.iter().find_map(|m| m.file_parts().filter(|(h, _, _)| *h == v.hash).map(|(_, n, _)| n))).unwrap_or_default();
                             self.file_drag_from = Some((v.hash, name, px, py));
                         }
@@ -2777,7 +2775,7 @@ impl FluorApp<Px> for PhotonApp {
                                 ctx.window.request_redraw();
                                 return EventResponse::Handled;
                             }
-                            self.broadcast_focus_claim(false);
+                            self.core.broadcast_focus_claim(false);
                             self.state = AppState::Ready;
                             self.set_active_conversation(None);
                             self.wave_playback = None;
@@ -3040,21 +3038,21 @@ impl FluorApp<Px> for PhotonApp {
                 }
                 if matches!(self.state, AppState::Conversation) {
                     // A drop on a BRIDGE (a sibling's shell) is a pigeon: ephemeral, lands in the host's cwd, never a fleet attachment (docs/PT.md spooled receive).
-                    if let Some(ci) = self.active_contact().filter(|&ci| self.core.contacts.get(ci).is_some_and(|c| c.is_sibling)) {
+                    if let Some(ci) = self.core.active_contact().filter(|&ci| self.core.contacts.get(ci).is_some_and(|c| c.is_sibling)) {
                         self.core.send_bridge_pigeon(ci, std::path::Path::new(path));
                         ctx.window.request_redraw();
                         return EventResponse::Handled;
                     }
                     // Any other open conversation, at any size: a roster conversation has no contact, and keying the send on one dropped every attachment in it.
-                    if let Some(id) = self.active_conversation {
-                        self.send_attachment_from_path(id, path);
+                    if let Some(id) = self.core.active_conversation {
+                        self.core.send_attachment_from_path(id, path);
                         ctx.window.request_redraw();
                         return EventResponse::Handled;
                     }
                 }
                 // A GROUP's Manage page (group_avatar.rs): a picture dropped anywhere on it becomes the group's picture, unless we have left the group.
                 if let AppState::ConversationPanel(crate::ui::state::ConversationPage::Manage) = self.state {
-                    if let Some(gid) = self.active_molecule().map(|gi| self.core.molecule_rosters[gi].0).filter(|g| !self.core.molecule_is_left(g)) {
+                    if let Some(gid) = self.core.active_molecule().map(|gi| self.core.molecule_rosters[gi].0).filter(|g| !self.core.molecule_is_left(g)) {
                         // Sized before it is read (security audit UPW-015), like every drop.
                         match super::attachments::read_for_send(std::path::Path::new(path), super::attachments::MAX_ATTACH) {
                             Ok(bytes) => self.set_molecule_avatar(gid, bytes),
@@ -3231,7 +3229,7 @@ impl FluorApp<Px> for PhotonApp {
         if self.core.vault_degraded_latched && !crate::storage::vault_sick() {
             self.core.vault_degraded = false;
             self.core.vault_degraded_latched = false;
-            self.ready_toast = Some(tr(Msg::StorageRecovered).into_owned());
+            self.core.say(tr(Msg::StorageRecovered).into_owned());
             self.core.mark_dirty();
             { needs_redraw = true; self.core.note_redraw(); }
         }
@@ -3423,6 +3421,7 @@ impl FluorApp<Px> for PhotonApp {
         }
 
         // Toast screen-change watch: capture the screen the toast first renders on; a later mismatch (user navigated — INCLUDING settings page-to-page, hence the full AppState value not the discriminant) clears it. Clicks/scrolls/zoom never clear a toast — see clear_toast.
+        self.drain_core_events();
         if self.ready_toast.is_some() {
             match &self.ready_toast_screen {
                 None => self.ready_toast_screen = Some(self.state.clone()),
@@ -3699,7 +3698,7 @@ impl FluorApp<Px> for PhotonApp {
             if matches!(self.state, AppState::Conversation) && !self.wave_screen() {
                 let ceiling = self.msg_max_scroll;
                 let floor = self.msg_max_floor;
-                if let Some(conv) = self.active_conv_mut() {
+                if let Some(conv) = self.core.active_conv_mut() {
                     spring |= relax_frames(&mut conv.scroll_offset, f32::INFINITY);
                     // Clamp the STORED offset to the last-rendered ceiling: the 0-end rubber-bands (relax above, hi=∞), but drifting PAST the top (offset > max_scroll after the viewport shrank/grew) must snap back, else the list sticks above the oldest message until you scroll down thru the excess. Only pull DOWN — never fight an active drag toward 0.
                     // A ceiling that rows landing above the screen left a floor (`msg_max_floor`) pulls nothing down: the true one is higher, and the next frame measures it.
@@ -3904,12 +3903,11 @@ impl FluorApp<Px> for PhotonApp {
                     cb.set_checked(target_on);
                 }
                 self.change_focus(None);
-                self.ready_toast = Some(if target_on {
+                self.core.say(if target_on {
                     tr(Msg::UnattendedArmedToast).into_owned()
                 } else {
                     tr(Msg::UnattendedDisarmedToast).into_owned()
                 });
-                self.ready_toast_screen = None;
             } else {
                 self.unattended_confirm_failed = true;
             }
@@ -4585,11 +4583,11 @@ impl PhotonApp {
                 }
             } else if matches!(self.state, AppState::Conversation) {
                 // In a conversation the wheel scrolls the message history. The list lays out bottom-up with newest at the bottom; a positive offset pushes messages down (reveals older ones above). Scroll-up (positive dy) shows older → add. Only the 0 end rubber-bands (hi = ∞); the old-history end is backfill-paged, not clamped.
-                if self.active_conversation.is_some() {
+                if self.core.active_conversation.is_some() {
                     let can_scroll = self.msg_max_scroll > 0.0;
                     let max_scroll = self.msg_max_scroll;
                     let mut shift: Option<i32> = None;
-                    if let Some(conv) = self.active_conv_mut() {
+                    if let Some(conv) = self.core.active_conv_mut() {
                         let old = conv.scroll_offset.round();
                         conv.scroll_offset = rubber_step(
                             conv.scroll_offset,
@@ -4682,6 +4680,7 @@ impl PhotonApp {
             AppState::Ready => Some((self.contacts_scroll as f32, self.contacts_scroll_extent as f32)),
             AppState::Settings(_) | AppState::ConversationPanel(_) => Some((self.settings_content_scroll, self.settings_content_extent)),
             AppState::Conversation => self
+                .core
                 .active_conversation
                 .and_then(|id| self.core.conversations.iter().find(|v| v.id() == id))
                 .map(|c| (c.scroll_offset, self.msg_max_scroll)),
@@ -4702,7 +4701,7 @@ impl PhotonApp {
             self.contacts_scroll as f32,
             self.settings_rail_scroll,
             self.settings_content_scroll,
-            self.active_conversation.and_then(|id| self.core.conversations.iter().find(|v| v.id() == id)).map_or(0.0, |c| c.scroll_offset),
+            self.core.active_conversation.and_then(|id| self.core.conversations.iter().find(|v| v.id() == id)).map_or(0.0, |c| c.scroll_offset),
             self.bg_scroll as f32,
         ]
     }

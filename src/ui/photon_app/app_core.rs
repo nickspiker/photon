@@ -5,7 +5,15 @@
 
 use super::*;
 
+/// One thing the core says to the view.
+pub(crate) enum CoreEvent {
+    /// Words for the toast line, already in the person's language. A later toast replaces an earlier one.
+    Toast(String),
+}
+
 pub struct Core {
+    /// EVENTS OUT (stage 2 of the core/view split): what the core has to tell the person, in order, until the app drains it (`drain_core_events`). The core never writes the screen.
+    pub(super) events: Vec<CoreEvent>,
     /// Shared peer store (self-signed routing records), cloned from HandleQuery's. Populated by fgtw fetches AND by phonebook-gossip responses (see status.rs); the app harvests learned addresses from it for stalled contacts whose own fgtw fetch keeps failing. `None` until init.
     pub(super) peer_store: Option<std::sync::Arc<std::sync::Mutex<crate::network::fgtw::PeerStore>>>,
     /// The phonebook has unpersisted changes. Set by `request_peer_persist`, cleared by the tick's debounce gate (`PEER_PERSIST_DEBOUNCE`) which fires the off-thread write. Coalesces a burst of gossip merges / address re-publishes into at most one write per interval — the store is a cache, so a delayed write loses nothing a re-exchange won't restore.
@@ -654,6 +662,8 @@ pub struct Core {
     /// REDRAW-STORM forensics (2026-09-10, Nick's phone at 100% CPU on Ready with nothing moving): the source lines that asked for a redraw since the last report (`RedrawAsk`: file and line), and the tick/dirty counters behind the once-per-five-seconds report in `tick`.
     pub(super) redraw_why: Vec<RedrawAsk>,
     pub(super) frame_why: Vec<RedrawAsk>,
+    /// The OPEN conversation, by its participant-set id — never an index. An id stays valid across every roster mutation; the index it replaces needed a shift-fixup on tombstone removal and defensive `ci < len` filters at every read, and one missed fixup silently rendered someone else's conversation.
+    pub(super) active_conversation: Option<crate::types::ConversationId>,
 }
 
 impl Core {
@@ -1038,9 +1048,26 @@ impl Core {
             pending_keep_hold: 0,
             group_faces_dirty: true,
             scene_dirty: true,
+            events: Vec::new(),
             redraw_why: Vec::new(),
             frame_why: Vec::new(),
+            active_conversation: None,
         }
     }
 }
 
+
+impl Core {
+    /// Say a line to the person (the toast). Queued; the app shows it at its next drain.
+    pub(crate) fn say(&mut self, words: String) {
+        self.events.push(CoreEvent::Toast(words));
+    }
+}
+
+impl Core {
+    /// COMMAND IN (stage 2 of the core/view split): the view says which conversation the person has open, on the edge where that changes; `None` = none, which is also what a screenless Photon always has.
+    /// The core reads it to decide what is unread and what rings; it never decides it.
+    pub(crate) fn look_at(&mut self, conversation: Option<crate::types::ConversationId>) {
+        self.active_conversation = conversation;
+    }
+}

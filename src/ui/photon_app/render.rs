@@ -120,6 +120,7 @@ impl PhotonApp {
 
     /// The full frame paint — the body of [`FluorApp::render`], verbatim; the trait method in `driver.rs` delegates here so the paint code can live in its own file.
     pub(super) fn render_frame(&mut self, target: &mut [Px], ctx: &mut Context) {
+        self.drain_core_events();
         // The scene is about to be painted in full: clear the dirty flag NOW, so a flag raised DURING this render (a first-frame measurement that moved the rows) survives to claim the next frame instead of being wiped at the end of this one (field 2026-10-01: the contacts sat under the wrapped filter strip's second line until a scroll forced another frame — the correction frame was asked for and then forgotten).
         self.core.scene_dirty = false;
         self.slide_dirty = false;
@@ -222,13 +223,13 @@ impl PhotonApp {
                 || (cfg!(target_os = "android") && (ctx.viewport.ru - 1.0).abs() > 0.001));
 
         // The open conversation's contact row + compose gate, resolved ONCE before the chrome borrow — the borrow lives thru the whole render, so no `&self` method can run past this point.
-        let active_ci = self.active_contact();
+        let active_ci = self.core.active_contact();
         // The open conversation's HEADER (ConvHeader): one view at any size, resolved here before the borrow — a group is no longer painted thru a transient contact.
-        let active_gi = self.active_molecule();
+        let active_gi = self.core.active_molecule();
         // The conversation panel's rail and the two-person conversation's person — asked here, before the chrome borrow (the panel draws inside it).
-        let conv_rail = self.conversation_rail();
-        let conv_pair_person = self.pair_person();
-        let conv_hdr: Option<super::ConvHeader> = self.conv_header();
+        let conv_rail = self.core.conversation_rail();
+        let conv_pair_person = self.core.pair_person();
+        let conv_hdr: Option<super::ConvHeader> = self.core.conv_header();
         let active_gid: Option<crate::types::molecule::MoleculeId> = active_gi.map(|gi| self.core.molecule_rosters[gi].0);
         // Where a roster-backed conversation stands (Joining, CatchingUp, Standing, Left) — the status line under its header reads it, as a pair's reads its CLUTCH step.
         let active_phase: Option<crate::storage::molecule::MoleculePhase> = active_gid.map(|g| self.core.molecule_locals.iter().find(|(lg, _)| *lg == g).map(|(_, l)| l.phase).unwrap_or_default());
@@ -238,7 +239,7 @@ impl PhotonApp {
             .unwrap_or_default();
         // THE DELIVERY RING (Nick 2026-10-25: "equal segments per identity, consistent for 1 or 1000"), snapshotted pre-chrome: the conversation's people in join order, and the stamps of our rows that have not left this device yet.
         let ring_us: [u8; 32] = self.core.own_party_id().unwrap_or([0u8; 32]);
-        let ring_parties: Vec<[u8; 32]> = match (active_gi, self.active_conversation) {
+        let ring_parties: Vec<[u8; 32]> = match (active_gi, self.core.active_conversation) {
             (Some(gi), _) => self.core.molecule_rosters[gi].1.join_order(),
             (None, Some(id)) => {
                 let mut v = self.core.members_of(id);
@@ -249,7 +250,7 @@ impl PhotonApp {
         };
         // A fleet of one has no sibling to hold a row: this device IS the fleet, so our wedge is our colour at once.
         let ring_fleet_of_one = !self.core.has_usable_sibling();
-        let compose_ready = self.compose_ready();
+        let compose_ready = self.core.compose_ready();
         // Prompt-gate snapshot (same pre-chrome discipline): bridge command in flight → the send arrow dims and submit refuses.
         let bridge_held = active_ci.map_or(false, |ci| {
             self.core.contacts.get(ci).map_or(false, |c| c.is_sibling)
@@ -449,7 +450,7 @@ impl PhotonApp {
             // The conversation panel rides the SAME scroll fields + extents machinery as settings (it's the structural mirror). Rail = pinned Back + the rail pages; content rows come from the one budget the render arm also reads (Bonds sized by the rows as last drawn).
             let sl = SettingsLayout::compute(&ctx.viewport);
             self.settings_rail_extent = (sl.nav_row_h() * (crate::ui::state::ConversationPage::RAIL.len() as Coord + 1.0) - sl.rail_inset().h).max(0.0); // (no scroll when it fits)
-            let n = conversation_page_rows(page, self.bond_rows.len(), self.active_molecule().is_some()) - self.conversation_page_skip(page);
+            let n = conversation_page_rows(page, self.bond_rows.len(), self.core.active_molecule().is_some()) - self.core.conversation_page_skip(page);
             self.settings_content_extent = (sl.content_line_h() * n as Coord - sl.content_inset().h).max(0.0); // (no scroll when it fits)
             (self.settings_rail_scroll, self.settings_content_scroll)
         } else {
@@ -479,7 +480,7 @@ impl PhotonApp {
         // The orb's unread dot (every platform, owner 2026-11-20): any conversation but the one open waits unread.
         // The title arc (ferros): the pages this screen goes round and the open one, read before the chrome borrow.
         let title_arc = if self.title_arc_screen() { self.title_arc_pages() } else { None };
-        let orb_dot = self.core.conversations.iter().any(|v| v.unread_count > 0 && Some(v.id()) != self.active_conversation);
+        let orb_dot = self.core.conversations.iter().any(|v| v.unread_count > 0 && Some(v.id()) != self.core.active_conversation);
         // The launch form's lift: the keyboard, plus the permanence warning under the button while it shows (input.rs `launch_lift_below`).
         let launch_lift = ime_lift + self.launch_lift_below(buf_w, buf_h, ctx.viewport.ru);
         // Same hoist for the Fleet page's locked set (treat-as-stolen rows): the row loop can't re-borrow self.
@@ -494,14 +495,14 @@ impl PhotonApp {
         // A wave already running in this group that we are not in: the pills JOIN it (late, or again after leaving) instead of starting one.
         let group_joinable = active_gi.is_some_and(|gi| self.core.live_group_wave_joinable(gi));
         let wave_pill_show = self
-            .active_contact()
+            .core.active_contact()
             .and_then(|ci| self.core.contacts.get(ci))
             .map_or(false, |c| !c.is_sibling && c.friendship_id.is_some())
             || molecule_wave.is_some_and(|(show, _)| show);
         // No calibration gate on placing a wave (the doctrine retired 2026-09-07): every wave opens with the v-chirp probe, so the route is measured before any voice connects.
         // A WAVE NEEDS A DIRECT PATH (Nick 2026-09-17, the Jon waves: three connected, none carried a packet — relay media does not exist yet): online over the relay alone shows the pill dimmed and labelled "no direct path" instead of placing a wave that connects into silence. The punch pulse keeps trying behind it; the label flips back to Wave the moment a path validates.
         let wave_pill_no_path = self
-            .active_contact()
+            .core.active_contact()
             .and_then(|ci| self.core.contacts.get(ci))
             .map_or(false, |c| {
                 !c.is_sibling && c.is_online && (c.chain_woven || c.friendship_id.is_some()) && !c.validated_path.is_some_and(|(a, _)| a != crate::network::status::RELAY_ADDR)
@@ -509,7 +510,7 @@ impl PhotonApp {
             // A group the same (2026-11-01): standing with members online, but none on a direct path, reads "no direct path" and stays dimmed.
             || (molecule_wave.is_some_and(|(_, on)| on) && !active_gi.is_some_and(|gi| self.core.molecule_direct_path(gi)));
         let wave_pill_enabled = self
-            .active_contact()
+            .core.active_contact()
             .and_then(|ci| self.core.contacts.get(ci))
             .map_or(false, |c| {
                 !c.is_sibling && c.is_online && (c.chain_woven || c.friendship_id.is_some())
@@ -575,7 +576,7 @@ impl PhotonApp {
                 return None;
             }
             let viewing = self
-                .active_contact()
+                .core.active_contact()
                 .and_then(|ci| self.core.contacts.get(ci))
                 .is_some_and(|c| c.handle_hash == chip_peer);
             if !viewing {
@@ -2843,7 +2844,7 @@ impl PhotonApp {
                 let rows: Vec<fluor::region::Region> = std::iter::repeat(fluor::region::Region::new(0., 0., 0., 0.)).take(skip).chain(rows_n(layout.content_scrolled(n, settings_content_scroll), n)).collect();
                 let pill = |r: fluor::region::Region, frac: f32| fluor::region::Region::new(r.x + r.w * 0.1, r.y, r.w * frac, r.h * 0.9);
                 let btn = self.conv_panel_btn_base;
-                let conv = self.active_conversation.and_then(|id| self.core.conversations.iter().find(|v| v.id() == id));
+                let conv = self.core.active_conversation.and_then(|id| self.core.conversations.iter().find(|v| v.id() == id));
                 let era = match (&roster_src, pair_ci) {
                     (Some((gid, ..)), _) => self.core.friendship_chains.iter().find(|(id, _)| id.as_bytes() == &gid.0).map(|(_, c)| c.era_index),
                     (None, Some(ci)) => self.core.contacts[ci].friendship_id.and_then(|fid| self.core.friendship_chains.iter().find(|(id, _)| *id == fid).map(|(_, c)| c.era_index)),
@@ -3154,7 +3155,7 @@ impl PhotonApp {
                 }
             }
             if self.viewer.is_some() || self.reader.is_some() {
-                if let Some(open_id) = self.active_conversation {
+                if let Some(open_id) = self.core.active_conversation {
                     let ru = ctx.viewport.ru;
                     let unit = ReadyLayout::compute(buf_w, buf_h, ru).unit_height;
                     let msg_size = unit * 0.62;
@@ -3750,7 +3751,7 @@ impl PhotonApp {
                         // The strip's row: the selection, else the NEWEST row unasked (its options stay up until tapped closed or a newer row lands).
                         let sel_key = self
                             .selected_msg
-                            .filter(|(sid, _, _)| Some(*sid) == self.active_conversation)
+                            .filter(|(sid, _, _)| Some(*sid) == self.core.active_conversation)
                             .map(|(_, ts, out)| (ts, out))
                             .or_else(|| {
                                 if self.selected_msg.is_some() {
@@ -3759,7 +3760,7 @@ impl PhotonApp {
                                 visible
                                     .last()
                                     .map(|m| (m.timestamp, m.is_outgoing))
-                                    .filter(|&(ts, out)| self.strip_dismissed != self.active_conversation.map(|id| (id, ts, out)))
+                                    .filter(|&(ts, out)| self.strip_dismissed != self.core.active_conversation.map(|id| (id, ts, out)))
                             });
                         // Two strip lines BELOW the media, padded — the action row and the reaction row — PLUS the action row's wrap overflow: the pills WRAP to more lines instead of walking off a narrow screen (Nick 2026-09-14), and the extra height is measured in the pill loop and fed back thru self.sel_action_extra_h exactly like sel_meta_h (one frame late on a selection change; settles like any overshoot). The META section lives ABOVE the media (Nick 2026-09-12, the four-section block) and wraps too.
                         let detail_h = line_h * 2.5 + self.sel_action_extra_h;
@@ -3776,7 +3777,7 @@ impl PhotonApp {
                         let peer_handle_hash = peer.map(|c| c.handle_hash).unwrap_or([0u8; 32]);
                         // The decoded-picture count rides the key: a preview blob landing grows its row's band.
                         let wrap_key =
-                            (self.active_conversation, n, raw_msgs.len() + (self.img_cache.len() << 20) + sel_key.map_or(0, |(t, o)| (t as usize) ^ (o as usize)), avail_w.to_bits(), msg_size.to_bits(), conv_filter as u8);
+                            (self.core.active_conversation, n, raw_msgs.len() + (self.img_cache.len() << 20) + sel_key.map_or(0, |(t, o)| (t as usize) ^ (o as usize)), avail_w.to_bits(), msg_size.to_bits(), conv_filter as u8);
                         if self.msg_wrap.as_ref().map(|(k, _, _)| *k) != Some(wrap_key) {
                             let mut all_lines: Vec<Vec<String>> = Vec::with_capacity(n);
                             // The last build's lines, when it wrapped this conversation at this width and size: a row whose body is unchanged takes its lines from there (`msg_wrap_rows`).
@@ -4283,7 +4284,7 @@ impl PhotonApp {
                                     paint::fill_rect(&mut canvas, 0, hl_react_top as isize, buf_w as isize, hl_bot as isize - hl_react_top as isize, react_tint, Some(list_clip), None);
                                 }
                                 // Lower strip line: the ACTION ROW — reply · edit · copy/copied · resend · delete. Conditional pills: edit only for outgoing (stub until the message-format rework), resend only for undelivered outgoing (manual re-fire on the chain), delete always (LOCAL until tombstones — fleet sync may resurrect it), reply always. Each pill stamps its own hit id with generous padding.
-                                let (copy_label, copy_colour) = if self.selected_msg_copied.is_some() && self.selected_msg_copied == self.active_conversation.zip(sel_key).map(|(c, (ts, out))| (c, ts, out)) {
+                                let (copy_label, copy_colour) = if self.selected_msg_copied.is_some() && self.selected_msg_copied == self.core.active_conversation.zip(sel_key).map(|(c, (ts, out))| (c, ts, out)) {
                                     (tr(Msg::CopiedPill), *theme::SEARCH_FOUND_COLOUR)
                                 } else {
                                     (tr(Msg::CopyPill), *theme::COPY_PILL_COLOUR)
@@ -4378,7 +4379,7 @@ impl PhotonApp {
                                 }
                                 let deleting =
                                     self.pending_delete.as_ref().is_some_and(|(k, _)| {
-                                        Some(*k) == self.active_conversation.map(|id| (id, msg.timestamp, msg.is_outgoing))
+                                        Some(*k) == self.core.active_conversation.map(|id| (id, msg.timestamp, msg.is_outgoing))
                                     });
                                 pills.push((
                                     tr(if deleting {
@@ -4652,7 +4653,7 @@ impl PhotonApp {
                                                             }
                                                         }), "spawn the wave envelope reader");
                                                     } else if known == Some(false) {
-                                                        if let Some(id) = self.active_conversation {
+                                                        if let Some(id) = self.core.active_conversation {
                                                             self.wave_env_wants.push((id, eh));
                                                         }
                                                     }

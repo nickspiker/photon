@@ -73,7 +73,7 @@ impl PhotonApp {
 
     pub(super) fn submit_message(&mut self) {
         // ONE COMPOSE BOX for every conversation, any size (docs/conversations.md Phase 2).
-        let Some(id) = self.active_conversation else {
+        let Some(id) = self.core.active_conversation else {
             return;
         };
         // A conversation with one of our own devices IS the bridge terminal.
@@ -456,22 +456,17 @@ impl super::app_core::Core {
         }
         crate::log("EXIT: durable writers drained — rows are on disk, safe to exit");
     }
-}
-
-impl PhotonApp {
 
     /// Apply the message writer's durable verdicts — the zero-remote commit point. The disk confirmed → the named rows flip bright, their sibling push releases, and the bright state re-persists (the ACK arm's exact discipline). The disk refused → the rows stay faint and the failure surfaces as a TOAST, not a log line (2026-08-21 erasure ticket: the silent version of this failure was indistinguishable from success until relaunch ate the rows; the faint row + resend pill are the honest state and the retry).
     pub(super) fn drain_persist_done(&mut self) {
-        while let Ok(verdict) = self.core.persist_done.1.try_recv() {
+        while let Ok(verdict) = self.persist_done.1.try_recv() {
             if let Some(err) = verdict.err {
                 crate::logf!("STORAGE CRITICAL: durable write refused for {} self row(s) — staying faint, sibling push withheld: {}", verdict.rows.len(), err);
-                self.ready_toast = Some(tr(Msg::MessageNotSaved).into_owned());
-                self.ready_toast_screen = None;
-                self.core.mark_dirty();
+                self.say(tr(Msg::MessageNotSaved).into_owned());
+                self.mark_dirty();
                 continue;
             }
             let Some(conv) = self
-                .core
                 .conversations
                 .iter_mut()
                 .find(|v| v.id() == verdict.conv_id)
@@ -490,17 +485,14 @@ impl PhotonApp {
             if bright.is_empty() {
                 continue;
             }
-            self.core.mark_dirty();
+            self.mark_dirty();
             // The sibling push releases HERE, after durability — a copy this device never durably owned must never replicate out (the fleet-amplification half of the erasure). By conversation id: our notes atom has no contact behind it.
-            self.core.push_conversation_rows_to_siblings(verdict.conv_id, &bright, None);
+            self.push_conversation_rows_to_siblings(verdict.conv_id, &bright, None);
             // Record the bright state — un-signalled: nothing waits on the flag write, and a lost one re-converges at the next ACK-shaped persist.
-            self.core.persist_conversation_async(verdict.conv_id);
+            self.persist_conversation_async(verdict.conv_id);
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// Persist a friendship's chains OFF the UI thread with no gated signal — the safe-to-delay saves (ACK pending-removal, chain-sync adopt), where a lost write just re-converges idempotently.
     pub(super) fn persist_chains_async(&mut self, fid: &crate::types::friendship::FriendshipId) {
         let Some((_, chains)) = self.friendship_chains.iter().find(|(id, _)| id == fid) else {

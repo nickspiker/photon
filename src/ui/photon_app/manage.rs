@@ -58,10 +58,10 @@ impl PhotonApp {
 
     /// Clear the ACTIVE conversation across our fleet, whatever its size: every row (or only the waves and their recordings), marked deleted and pushed to every sibling; recordings and attachments deleted from the vault. The other members' copies are theirs.
     pub(super) fn clear_active_history(&mut self, waves_only: bool) {
-        let Some(conv_id) = self.active_conversation else {
+        let Some(conv_id) = self.core.active_conversation else {
             return;
         };
-        let ci = self.active_contact();
+        let ci = self.core.active_contact();
         if ci.is_some_and(|ci| self.core.contacts[ci].is_sibling) {
             return; // a sibling's conversation is the bridge terminal — it keeps no history to clear
         }

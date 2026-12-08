@@ -2160,8 +2160,6 @@ pub struct PhotonApp {
     group_face_hovered: bool,
     /// One-shot Android image-picker request. Set when the user taps the avatar; consumed by the JNI poll (`nativePollAvatarPicker`) which signals the Activity to launch `ACTION_GET_CONTENT`. Stays `None` on idle frames so the Activity doesn't churn.
     pending_picker_request: bool,
-    /// The OPEN conversation, by its participant-set id — never an index. An id stays valid across every roster mutation; the index it replaces needed a shift-fixup on tombstone removal and defensive `ci < len` filters at every read, and one missed fixup silently rendered someone else's conversation.
-    active_conversation: Option<crate::types::ConversationId>,
     /// Base hit ID for contact rows. Row `i` gets `contact_hit_base + i`. Allocated in `init` after the other widget IDs.
     contact_hit_base: HitId,
     /// Ready-list GROUP rows: hit ids in [molecule_hit_base, +64) index `molecule_rosters` (docs/molecules.md §10.5). Allocated at the END of the id run.
@@ -2848,7 +2846,6 @@ impl PhotonApp {
             group_faces_unreadable: Vec::new(),
             avatar_pick_for: None,
             group_face_hovered: false,
-            active_conversation: None,
             contact_hit_base: HIT_NONE,
             molecule_hit_base: HIT_NONE,
             molecule_row_lines: Vec::new(),
@@ -3141,8 +3138,8 @@ impl PhotonApp {
     /// Android picker result: a file's name + bytes for the ACTIVE conversation (no-op outside one).
     pub fn attach_picked(&mut self, name: String, bytes: Vec<u8>) {
         if matches!(self.state, AppState::Conversation) {
-            if let Some(id) = self.active_conversation {
-                self.send_attachment_from_bytes(id, name, bytes);
+            if let Some(id) = self.core.active_conversation {
+                self.core.send_attachment_from_bytes(id, name, bytes);
             }
         }
     }
@@ -3171,7 +3168,7 @@ impl PhotonApp {
         }
         match self.state {
             AppState::Ready => self.noise_pin - self.contacts_scroll,
-            AppState::Conversation => self.noise_pin + self.active_conversation.and_then(|id| self.core.conversations.iter().find(|v| v.id() == id)).map_or(0, |v| v.scroll_offset.round() as isize),
+            AppState::Conversation => self.noise_pin + self.core.active_conversation.and_then(|id| self.core.conversations.iter().find(|v| v.id() == id)).map_or(0, |v| v.scroll_offset.round() as isize),
             AppState::Settings(_) | AppState::ConversationPanel(_) => self.noise_pin - self.settings_content_scroll.round() as isize,
             _ => 0,
         }
@@ -3881,13 +3878,13 @@ impl PhotonApp {
             }
         } else if matches!(self.state, AppState::Conversation) && self.viewer.is_none() && self.reader.is_none() {
             let callable = self
-                .active_contact()
+                .core.active_contact()
                 .and_then(|ci| self.core.contacts.get(ci))
                 .map_or(false, |c| {
                     !c.is_sibling && c.is_online && (c.chain_woven || c.friendship_id.is_some())
                 })
                 // A GROUP's slats take presses too (2026-11-01, Nick: a group's Wave and Beam were lit on every member's device and never lit on press — the press landed on their ids, but this walk only ever handed them to a pair's conversation). Whether they act is the enabled state the render sets (standing, a member online, a direct path).
-                || self.active_molecule().is_some();
+                || self.core.active_molecule().is_some();
             if callable {
                 if let Some(b) = self.wave_start_btn.as_mut() {
                     f(b);
@@ -3937,7 +3934,7 @@ impl PhotonApp {
                 fluor::host::widget::Container::visit(view, f);
             }
             // The compose box is the only focusable widget in a conversation; yielding it here wires click-to-focus, Tab, and key dispatch. Same `compose_ready` the render reads — one definition, so the walk and the paint can never disagree again.
-            let compose_ready = self.compose_ready();
+            let compose_ready = self.core.compose_ready();
             if compose_ready {
                 if let Some(tb) = self.message_textbox.as_mut() {
                     f(tb);
@@ -3956,7 +3953,7 @@ impl PhotonApp {
             }
         }
         // The title box sits on the Manage page of any conversation that carries a shared title (a roster-backed one until the pair conversations gain rosters, docs/conversations.md Phase 2).
-        if matches!(self.state, AppState::ConversationPanel(crate::ui::state::ConversationPage::Manage)) && self.active_molecule().is_some() {
+        if matches!(self.state, AppState::ConversationPanel(crate::ui::state::ConversationPage::Manage)) && self.core.active_molecule().is_some() {
             if let Some(tb) = self.molecule_title_textbox.as_mut() {
                 f(tb);
             }
