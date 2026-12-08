@@ -142,7 +142,7 @@ impl PhotonApp {
         let video_want = video.filter(|h| crate::storage::blob_present_known(h) == Some(false));
         if let (Some(h), Some(id)) = (video_want, conv) {
             crate::logf!("BEAM: replay — the kept beam {}… is not here; asking the fleet for it", hex::encode(&h[..4]));
-            self.attach_fetch_conversation(id, &h);
+            self.core.attach_fetch_conversation(id, &h);
         }
         let video = video.filter(|h| crate::storage::blob_present_known(h) != Some(false)).and_then(|h| self.core.session.as_ref().and_then(|s| crate::wave::replay_video::ReplayVideo::start(s.identity_seed, h)));
         let n = voices.len();

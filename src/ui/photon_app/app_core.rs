@@ -9,6 +9,8 @@ use super::*;
 pub(crate) enum CoreEvent {
     /// Words for the toast line, already in the person's language. A later toast replaces an earlier one.
     Toast(String),
+    /// The fleet settings were just loaded from the vault: the view takes them into its widgets and the values it caches, and the profile is published.
+    SettingsLoaded,
 }
 
 pub struct Core {

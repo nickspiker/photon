@@ -557,9 +557,9 @@ impl PhotonApp {
             use rand::RngCore;
             rand::thread_rng().fill_bytes(&mut new_pin);
         }
-        self.settings_set("profile.avatar_pin", vsf::VsfType::hR(new_pin.to_vec()));
+        self.core.settings_set("profile.avatar_pin", vsf::VsfType::hR(new_pin.to_vec()));
         self.publish_avatar_pin();
-        self.settings_set(
+        self.core.settings_set(
             "profile.avatar_ts",
             vsf::VsfType::e(vsf::types::EtType::e6(vsf::eagle_time_oscillations())),
         );
@@ -656,7 +656,7 @@ impl PhotonApp {
     /// Take SELF's values where they are newer than our own settings, written at SELF's stamp so a record signed from either carries the same revision; then what a sibling's merged profile edit does follows (devices.rs: the You page reloads, the name and pin publish, the picture syncs).
     pub(super) fn adopt_self(&mut self, own: Vec<(fgtw::profile::Field, Vec<u8>, i64)>) {
         use fgtw::profile::Field;
-        if !self.ensure_fleet_settings() {
+        if !self.core.ensure_fleet_settings() {
             return;
         }
         let (mut name_moved, mut pin_moved) = (false, false);
@@ -811,7 +811,7 @@ impl PhotonApp {
                         if l != crate::ui::lang::Lang::En {
                             crate::ui::lang::set_lang(l);
                             crate::logf!("SETTINGS: display.lang seeded from OS locale = {}", l.code());
-                            self.save_lang_setting(l);
+                            self.core.save_lang_setting(l);
                         }
                     }
                 }
@@ -945,6 +945,9 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Persist the settled window geometry as this DEVICE's two typed pairs — display.window.pos (t_i5 [x,y]) + .size (t_u5 [w,h]), fluor `window_rect` GLOBAL desktop units. Fed by the host's once-per-gesture settle hook (drag-move release / resize-drag end), so no dirty tracking exists. Device-local and UNLINKED like zoom: where a window sits is monitor ergonomics, never fleet-global — but still mirrored thru the fleet's device maps like every device setting.
     pub(super) fn save_window_geometry(&mut self, x: i32, y: i32, w: u32, h: u32) {
         if !self.ensure_fleet_settings() {
@@ -953,7 +956,7 @@ impl PhotonApp {
         use vsf::types::Tensor;
         use vsf::VsfType;
         let now = vsf::eagle_time_oscillations();
-        let fs = self.core.fleet_settings.as_mut().unwrap();
+        let fs = self.fleet_settings.as_mut().unwrap();
         let mut changed = false;
         for (k, v) in [
             ("display.window.pos", VsfType::t_i5(Tensor::new(vec![2], vec![x, y]))),
@@ -966,7 +969,7 @@ impl PhotonApp {
         }
         if changed {
             crate::logf!("SETTINGS: display.window = ({},{}) {}x{} (device-local)", x, y, w, h);
-            self.core.persist_and_push_settings();
+            self.persist_and_push_settings();
         }
     }
 
@@ -976,13 +979,13 @@ impl PhotonApp {
             return;
         }
         let now = vsf::eagle_time_oscillations();
-        let fs = self.core.fleet_settings.as_mut().unwrap();
+        let fs = self.fleet_settings.as_mut().unwrap();
         if fs.linked("display.zoom") {
             fs.set_link("display.zoom", false, now);
         }
         if fs.set("display.zoom", vsf::VsfType::f5(ru), now) {
             crate::logf!("SETTINGS: display.zoom = {} (device-local)", ru);
-            self.core.persist_and_push_settings();
+            self.persist_and_push_settings();
         }
     }
 
@@ -992,15 +995,18 @@ impl PhotonApp {
             return;
         }
         let now = vsf::eagle_time_oscillations();
-        let fs = self.core.fleet_settings.as_mut().unwrap();
+        let fs = self.fleet_settings.as_mut().unwrap();
         if !fs.linked("display.lang") {
             fs.set_link("display.lang", true, now);
         }
         if fs.set("display.lang", vsf::VsfType::x(l.code().to_string()), now) {
             crate::logf!("SETTINGS: display.lang = {} (fleet-linked)", l.code());
-            self.core.persist_and_push_settings();
+            self.persist_and_push_settings();
         }
     }
+}
+
+impl PhotonApp {
 
     /// Commit the Fleet page's inline machine rename: write `fleet.name.<pkhex>` fleet-LINKED (default link state — a rename made anywhere shows on every device) and drop the box. Empty/whitespace = clear back to the deterministic two-word default (machine_name treats empty as unset).
     pub(super) fn commit_fleet_rename(&mut self) {
@@ -1008,7 +1014,7 @@ impl PhotonApp {
             return;
         };
         self.change_focus(None);
-        if !self.ensure_fleet_settings() {
+        if !self.core.ensure_fleet_settings() {
             return;
         }
         let name: String = tb.chars.iter().collect::<String>().trim().to_string();
@@ -1021,10 +1027,13 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// A device keeps its name through a key move (Nick 2026-11-08: "the names got fucked"): the chain holds each key's plate, the hardware's public name, so a current member with no name of its own takes the name its plate wore under an earlier key.
     /// Writes only a missing name, fleet-linked like a rename, so a name the owner gives the new key is never overwritten; a key whose plate the chain never heard keeps its default until renamed.
     pub(super) fn carry_machine_names_by_plate(&mut self) {
-        let Some(hp) = self.core.our_handle_proof() else {
+        let Some(hp) = self.our_handle_proof() else {
             return;
         };
         let Some(chain) = crate::network::fgtw::fleet::held_chain(&hp) else {
@@ -1043,7 +1052,7 @@ impl PhotonApp {
         let now = vsf::eagle_time_oscillations();
         let mut carried = false;
         for (dev, plate) in plates.iter().filter(|(d, _)| members.contains(d)) {
-            let fs = self.core.fleet_settings.as_mut().unwrap();
+            let fs = self.fleet_settings.as_mut().unwrap();
             if named(fs, dev).is_some() {
                 continue;
             }
@@ -1058,7 +1067,7 @@ impl PhotonApp {
         }
         // A key move from before plates were declared (the old key added the new, the new removed the old): the name follows the move the same way (owner 2026-12-01: the Pixel's name stayed on its pre-conversion key and the live Pixel read as a stranger).
         for (old, new) in crate::network::fgtw::fleet::key_moves(&chain).into_iter().filter(|(_, n)| members.contains(n)) {
-            let fs = self.core.fleet_settings.as_mut().unwrap();
+            let fs = self.fleet_settings.as_mut().unwrap();
             if named(fs, &new).is_some() {
                 continue;
             }
@@ -1072,9 +1081,12 @@ impl PhotonApp {
             }
         }
         if carried {
-            self.core.persist_and_push_settings();
+            self.persist_and_push_settings();
         }
     }
+}
+
+impl PhotonApp {
 
     /// The Vault page's space breakdown (Nick 2026-09-14, "sizes of each chat/contact, waves, etc"): per-conversation byte totals for the active filter, largest first. A pure in-memory walk over the row records — every attachment row carries its size in its content record, a wave card its envelope — so this touches no disk and runs on the UI thread at tap speed. What it counts is what the rows CLAIM, which is the honest per-conversation story; the engine's occupied number above it stays the ground truth for the whole vault.
     pub(super) fn compute_vault_breakdown(&mut self) {
@@ -1178,9 +1190,6 @@ impl super::app_core::Core {
         }
         Some(crate::wave::engine::CalSnapshot { voiced, floor })
     }
-}
-
-impl PhotonApp {
 
     /// Blend one LEARNED profile into the stored one (the v-chirp probe and the in-wave learner both post thru this). Echo g rides learn::blend_g (asymmetric: duck-more fast, duck-less slow + solid-only); voice gain/floor ride a symmetric EMA with the same sample weighting. `<base>.n` carries the accumulated sample count.
     pub(super) fn store_learned_result(&mut self, lr: &crate::wave::calibrate::LearnedResult) {
@@ -1202,7 +1211,7 @@ impl PhotonApp {
         let fields: Vec<(String, vsf::VsfType)> = match &lr.result {
             crate::wave::calibrate::CalResult::Echo(p) => {
                 let base = format!("audio.cal.echo.{}", p.route_id);
-                let fs = self.core.fleet_settings.as_ref().unwrap();
+                let fs = self.fleet_settings.as_ref().unwrap();
                 let stored_g = read_f32(fs, &format!("{base}.g"));
                 let stored_n = read_n(fs, &format!("{base}.n"));
                 let (g, n) = match stored_g {
@@ -1229,7 +1238,7 @@ impl PhotonApp {
             }
             crate::wave::calibrate::CalResult::Voice(p) => {
                 let base = format!("audio.cal.voice.{}", p.mic_id);
-                let fs = self.core.fleet_settings.as_ref().unwrap();
+                let fs = self.fleet_settings.as_ref().unwrap();
                 // n restarts when no .voiced exists yet — the gain-era profiles left n=100 behind, which would give a first voiced write a fifth of the weight it earned.
                 let stored_voiced = read_f32(fs, &format!("{base}.voiced")).filter(|v| *v > 0.0);
                 let stored_n = if stored_voiced.is_some() { read_n(fs, &format!("{base}.n")) } else { 0.0 };
@@ -1276,19 +1285,16 @@ impl PhotonApp {
                 }
             }
         };
-        let fs = self.core.fleet_settings.as_mut().unwrap();
+        let fs = self.fleet_settings.as_mut().unwrap();
         for (k, v) in fields {
             if fs.linked(&k) {
                 fs.set_link(&k, false, now);
             }
             fs.set(&k, v, now);
         }
-        self.core.persist_and_push_settings();
+        self.persist_and_push_settings();
     }
 
-}
-
-impl super::app_core::Core {
     /// The Wave page's profile list: every mic this device has measured — (mic id, voiced, fine floor, waves of evidence). Read from this device's own entries (profiles are device-local); a voiced of 0 is the floor-only sentinel (or a forgotten profile) and lists with voice 0.
     pub(super) fn voice_profiles(&self) -> Vec<(String, f32, f32, u32)> {
         let Some(fs) = self.fleet_settings.as_ref() else { return Vec::new() };
@@ -1318,7 +1324,7 @@ impl PhotonApp {
 
     /// FORGET a mic's profile (the Wave page): voiced and floor to zero, the count to zero — the next wave measures from nothing (the engine's seed treats a zero voiced as absent, the blend restarts its count). Device-local writes.
     pub(super) fn forget_voice_profile(&mut self, mic: &str) {
-        if !self.ensure_fleet_settings() {
+        if !self.core.ensure_fleet_settings() {
             return;
         }
         let now = vsf::eagle_time_oscillations();
@@ -1342,6 +1348,9 @@ impl PhotonApp {
         self.wave_profiles = self.core.voice_profiles();
     }
 
+}
+
+impl super::app_core::Core {
     /// The earpiece trim (the Wave page): step by one stop, clamp, apply live, persist device-local (`audio.rx.trim`).
     pub(super) fn step_rx_trim(&mut self, delta: i32) {
         // WHY/PROOF: a stepper press at the end of its range stays at the end — the human's input held to the trim's range (the store re-checks it for synced values).
@@ -1349,13 +1358,13 @@ impl PhotonApp {
         crate::platform::audio::set_rx_trim_stops(stops);
         if self.ensure_fleet_settings() {
             let now = vsf::eagle_time_oscillations();
-            let fs = self.core.fleet_settings.as_mut().unwrap();
+            let fs = self.fleet_settings.as_mut().unwrap();
             if fs.linked("audio.rx.trim") {
                 fs.set_link("audio.rx.trim", false, now);
             }
             if fs.set("audio.rx.trim", vsf::VsfType::i(stops as isize), now) {
                 crate::logf!("AUDIO: earpiece trim = {} stop(s) (device-local)", stops);
-                self.core.persist_and_push_settings();
+                self.persist_and_push_settings();
             }
         }
     }
@@ -1370,7 +1379,7 @@ impl PhotonApp {
             return;
         }
         let now = vsf::eagle_time_oscillations();
-        let fs = self.core.fleet_settings.as_mut().unwrap();
+        let fs = self.fleet_settings.as_mut().unwrap();
         let mut changed = false;
         let put = |fs: &mut crate::storage::fleet_settings::FleetSettings, key: String, v: vsf::VsfType| {
             if fs.linked(&key) {
@@ -1385,9 +1394,12 @@ impl PhotonApp {
             changed |= put(fs, format!("audio.vol.{k}"), vsf::VsfType::i(idx as isize));
         }
         if changed {
-            self.core.persist_and_push_settings();
+            self.persist_and_push_settings();
         }
     }
+}
+
+impl PhotonApp {
 
     /// Kick the measure-now ritual (the Wave page). No-op while a wave is live or one is already listening.
     pub(super) fn start_voice_measure(&mut self) {
@@ -1407,7 +1419,7 @@ impl PhotonApp {
             Ok(m) => {
                 self.wave_measured = Some(m);
                 self.wave_measure_rx = None;
-                self.drain_audio_cal();
+                self.core.drain_audio_cal();
                 self.wave_profiles = self.core.voice_profiles();
                 self.core.mark_dirty();
                 true
@@ -1420,6 +1432,9 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Drain measured profiles (v-chirp probe mid-wave, learner at teardown/route-swap) into stored settings — toast-free, silent bookkeeping.
     pub(super) fn drain_audio_cal(&mut self) {
         for lr in crate::wave::calibrate::take_learned() {
@@ -1432,17 +1447,14 @@ impl PhotonApp {
         if !self.ensure_fleet_settings() {
             return false;
         }
-        let fs = self.core.fleet_settings.as_mut().unwrap();
+        let fs = self.fleet_settings.as_mut().unwrap();
         if !fs.set(key, value, vsf::eagle_time_oscillations()) {
             return false;
         }
-        self.core.persist_and_push_settings();
+        self.persist_and_push_settings();
         true
     }
 
-}
-
-impl super::app_core::Core {
     /// Encode a device's reaction-recency list as a TYPED VSF field — alternating x{glyph} e6{last_used_osc} value pairs, the same tagged-value discipline as the wire reference field. Never a separator-joined string with decimal stamps (the settings-value cousin of the forbidden `s{idx}_` shape).
     pub(super) fn encode_react_recent(stamps: &[(String, i64)]) -> Vec<u8> {
         use vsf::schema::section::FieldValue;
@@ -1500,18 +1512,14 @@ impl super::app_core::Core {
         }
         out
     }
-}
-
-impl PhotonApp {
 
     /// Stamp a just-used reaction NOW on OUR device's recency key (single-writer; see react_recency), pruning to the newest 24 so the blob stays bounded — an old one-off falls off the end instead of living forever. Rides the ordinary settings persist+push, so the order follows the fleet.
     pub(super) fn stamp_react_used(&mut self, glyph: &str) {
-        let Some(pk) = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else {
+        let Some(pk) = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else {
             return;
         };
         let key = format!("react.recent.{}", hex::encode(&pk[..8]));
         let mut stamps: Vec<(String, i64)> = self
-            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective(&key))
@@ -1529,9 +1537,6 @@ impl PhotonApp {
         self.settings_set(&key, vsf::VsfType::hR(blob));
     }
 
-}
-
-impl super::app_core::Core {
     /// The reaction strip, most-recent-first: defaults seeded at stamp zero (so unused ones hold the tail in default order — the sort is stable), every used glyph floats by its fleet-wide newest stamp, custom glyphs join the pool in sorted order for determinism.
     pub(super) fn ranked_reactions(&self) -> Vec<String> {
         let recency = self.react_recency();
@@ -1612,7 +1617,7 @@ impl PhotonApp {
         let Some(cam) = crate::wave::beam_session::camera_name() else {
             return;
         };
-        if !self.ensure_fleet_settings() {
+        if !self.core.ensure_fleet_settings() {
             return;
         }
         let key = format!("{}{}", Self::BEAM_TURNS, cam);
@@ -1630,7 +1635,7 @@ impl PhotonApp {
 
     /// Write one beam key where this device keeps it (its own map, unless it follows the fleet), then retune the senders.
     pub(super) fn write_beam(&mut self, key: &str, value: vsf::VsfType) {
-        if !self.ensure_fleet_settings() {
+        if !self.core.ensure_fleet_settings() {
             return;
         }
         let follows = self.core.beam_follows_fleet();
@@ -1648,7 +1653,7 @@ impl PhotonApp {
 
     /// Link every beam key to the fleet, or keep them on this device (each keeps its position as it changes over).
     fn set_beam_follow(&mut self, follow: bool) {
-        if !self.ensure_fleet_settings() {
+        if !self.core.ensure_fleet_settings() {
             return;
         }
         let now = vsf::eagle_time_oscillations();
@@ -1837,7 +1842,7 @@ impl PhotonApp {
 
     /// Reload each field box (and its tag box) from its stored `profile.<id>` / `profile.<id>_label` value (building the boxes first if needed), so the You page shows the fleet-synced state on open. Stored expandable instances (addr2, email3, …) are materialised first so a value saved on a sibling device gets a box here. Only overwrites a box when the stored value differs, so an in-progress edit survives a stray reload. Flips `you_fields_loaded` so the per-frame layout pass stops reloading.
     pub(super) fn load_you_fields(&mut self, text: &mut fluor::text::TextRenderer) {
-        self.ensure_fleet_settings();
+        self.core.ensure_fleet_settings();
         self.build_you_fields();
         // Materialise boxes for every STORED instance of each expandable base (up thru the last n with a value — gap-tolerant, a cleared middle instance keeps its box).
         for &(base, tagged) in EXPANDABLE_FIELDS {
@@ -1924,7 +1929,7 @@ impl PhotonApp {
             crate::log("SETTINGS: profile save refused — fields not loaded from settings yet (a save now would clear values the human never saw)");
             return;
         }
-        if !self.ensure_fleet_settings() {
+        if !self.core.ensure_fleet_settings() {
             return;
         }
         let now = vsf::eagle_time_oscillations();
@@ -2054,7 +2059,7 @@ impl PhotonApp {
             share_cb: None,
         });
         // Persist as its own per-key entry so the field survives a relaunch — no registry format for the label bytes to collide with.
-        self.settings_set(&format!("profile._custom.{}", self.you_fields.last().unwrap().field_id), vsf::VsfType::x(label.clone()));
+        self.core.settings_set(&format!("profile._custom.{}", self.you_fields.last().unwrap().field_id), vsf::VsfType::x(label.clone()));
         if let Some(tb) = self.you_add_textbox.as_mut() {
             tb.clear();
         }
@@ -2183,7 +2188,7 @@ impl PhotonApp {
                 return;
             };
             crate::logf!("SETTINGS: camera → {}", crate::wave::beam_session::camera_name().unwrap_or_default());
-            self.store_device_pick("beam.camera", &Some(next));
+            self.core.store_device_pick("beam.camera", &Some(next));
             if self.settings_preview {
                 crate::wave::beam_session::preview_stop();
                 crate::wave::beam_session::preview_start();

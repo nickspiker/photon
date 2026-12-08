@@ -109,7 +109,7 @@ impl PhotonApp {
 
     /// THE FLEET'S DRAFTS (Nick 2026-10-15: "upon draft save I think that should sync fleetwide… timestamp it so if it's newer than text already in the box, REPLACE!"): every save edge also puts each draft into the fleet state as `draft.<conversation>` — sealed with the fleet key, stamped with the draft's own last-edit time, so the newest edit wins on every device — and a draft that went away (a send, a clear) becomes a tombstone. Only what moved is written; the slot is pushed off the UI thread.
     fn sync_drafts_to_fleet(&mut self) {
-        if !self.drafts_loaded || !self.ensure_fleet_settings() {
+        if !self.drafts_loaded || !self.core.ensure_fleet_settings() {
             return;
         }
         let local_only = self.core.device_pair_conversations();

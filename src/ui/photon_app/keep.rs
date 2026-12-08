@@ -164,7 +164,7 @@ impl PhotonApp {
             Some(n) => vsf::VsfType::u6(n),
             None => vsf::VsfType::u0(false),
         };
-        if !self.ensure_fleet_settings() {
+        if !self.core.ensure_fleet_settings() {
             return;
         }
         let follows = self.core.keep_follows_fleet();
@@ -183,7 +183,7 @@ impl PhotonApp {
 
     /// Link every limit to the fleet, or keep them on this device (each keeps its position as it changes over).
     pub(super) fn set_keep_follow(&mut self, follow: bool) {
-        if !self.ensure_fleet_settings() {
+        if !self.core.ensure_fleet_settings() {
             return;
         }
         let now = vsf::eagle_time_oscillations();
@@ -259,19 +259,16 @@ impl super::app_core::Core {
         }), "spawn the keep worker");
         self.keep_rx = Some(rx);
     }
-}
-
-impl PhotonApp {
 
     /// A finished trim, once per tick: its hashes join the evicted list. True when something was let go.
     pub(super) fn drain_keep(&mut self) -> bool {
-        let landed = match self.core.keep_rx.as_ref().map(|rx| rx.try_recv()) {
+        let landed = match self.keep_rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(out)) => Some(out),
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Some(Vec::new()),
             _ => None,
         };
         let Some(out) = landed else { return false };
-        self.core.keep_rx = None;
+        self.keep_rx = None;
         let freed = !out.is_empty();
         if freed {
             let mut count = [0u64; 3];
@@ -280,7 +277,7 @@ impl PhotonApp {
                 count[k.index()] += 1;
                 // WHY/PROOF: a peer-claimed size (any u64) summed for the log line; a wrap would misreport, never act.
                 bytes[k.index()] = bytes[k.index()].saturating_add(*size);
-                self.core.space_evicted.insert(*h);
+                self.space_evicted.insert(*h);
             }
             crate::logf!(
                 "KEEP: let go of {} wave recordings ({} bytes), {} beam videos ({} bytes), {} pigeons ({} bytes) on this device",
@@ -288,8 +285,8 @@ impl PhotonApp {
             );
             self.persist_space_evicted();
         }
-        if std::mem::take(&mut self.core.keep_again) {
-            self.core.keep_trim("again, an edge came in during the last trim");
+        if std::mem::take(&mut self.keep_again) {
+            self.keep_trim("again, an edge came in during the last trim");
         }
         freed
     }

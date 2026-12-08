@@ -30,6 +30,12 @@ impl PhotonApp {
                     // The tick's screen watch names the screen this toast first shows on.
                     self.ready_toast_screen = None;
                 }
+                super::app_core::CoreEvent::SettingsLoaded => {
+                    // Also syncs the render-edge dozenal mirror.
+                    self.apply_settings_to_ui();
+                    self.publish_profile_name();
+                    self.publish_avatar_pin();
+                }
             }
         }
     }
@@ -356,18 +362,12 @@ impl super::app_core::Core {
     pub(super) fn roster_id_of(&self, id: crate::types::ConversationId) -> Option<crate::types::molecule::MoleculeId> {
         self.conv_by_id(id).filter(|v| v.is_molecule()).map(|_| crate::types::molecule::MoleculeId(*id.as_bytes()))
     }
-}
-
-impl PhotonApp {
 
     /// Send a row in ANY conversation (docs/conversations.md): a text, a reply, an edit, a reaction — the one door the row actions use, whatever the size.
     pub(super) fn send_in_conversation(&mut self, id: crate::types::ConversationId, body: &str, reference: Option<(crate::types::RefKind, i64)>) -> bool {
-        self.send_row(id, body, reference, None)
+        self.send_row(id, body, reference, None, Vec::new())
     }
 
-}
-
-impl super::app_core::Core {
     /// Send a hidden control row (a delete marker) in ANY conversation: it lands as our own hidden row first (re-ACK durability), then rides to every other member.
     pub(super) fn send_control_in_conversation(&mut self, id: crate::types::ConversationId, control: crate::types::RowControl, eagle_time: i64) -> bool {
         if let Some(gid) = self.roster_id_of(id) {
@@ -2837,7 +2837,7 @@ impl PhotonApp {
                 ..Default::default()
             };
             crate::log("BRIDGE: typed command received but this platform can't host a shell — refusing loudly");
-            self.send_chain_message(
+            self.core.send_chain_message(
                 ci,
                 "(no shell on this device — this platform can't host the bridge yet)",
                 false,
@@ -3352,7 +3352,7 @@ impl PhotonApp {
                         .collect();
                     for h in recs {
                         crate::logf!("WAVE: sibling's recording {}… — fetching (waves held on this device)", hex::encode(&h[..4]));
-                        self.attach_fetch(idx, &h);
+                        self.core.attach_fetch(idx, &h);
                     }
                 }
                 let hints: Vec<i64> = fresh.iter().filter_map(|m| match m.reference { Some((crate::types::RefKind::FetchHint, t)) => Some(t), _ => None }).collect();
@@ -3361,7 +3361,7 @@ impl PhotonApp {
                     if let Some(h) = hash {
                         if crate::storage::blob_present_known(&h) != Some(true) {
                             crate::logf!("WAVE: fetch hint from a sibling — fetching recording {}…", hex::encode(&h[..4]));
-                            self.attach_fetch(idx, &h);
+                            self.core.attach_fetch(idx, &h);
                         }
                     }
                 }
@@ -3591,7 +3591,7 @@ impl PhotonApp {
                         let signed = self.core.fleet_settings.as_ref().and_then(|fs| fs.effective(super::app_core::Core::own_record_key(fgtw::profile::Field::Name))).is_some();
                         if blank && !signed {
                             crate::logf!("Avatar: preferred name recovered from the wall blob (\"{}\") — restoring into fstate", name);
-                            self.settings_set("profile.name", vsf::VsfType::x(name));
+                            self.core.settings_set("profile.name", vsf::VsfType::x(name));
                             self.publish_profile_name();
                             self.core.mark_dirty();
                         }

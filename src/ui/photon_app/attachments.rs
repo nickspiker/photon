@@ -235,7 +235,7 @@ impl PhotonApp {
         let file = crate::types::AttachRef { wrap, ..file };
         // The row: ordinary chain send (or fleet-forward on a chainless device) — everything downstream treats it as a normal message. Its typed extras are STAGED so the minted row carries them before the transmit reads it.
         self.core.attach_stage = Some((meta, preview, file));
-        if !self.send_in_conversation(conv, "", None) {
+        if !self.core.send_in_conversation(conv, "", None) {
             self.core.attach_stage = None;
             crate::log("attach: row send failed (no chain, no fleet) — attachment stays local");
         }
@@ -492,21 +492,18 @@ impl super::app_core::Core {
             crate::logf!("attach: manifest + {} of {} chunk(s) dispatched over PT", sent, m.chunks.len());
         });
     }
-}
-
-impl PhotonApp {
 
     /// Ask for a missing blob: attach_req to the conversation's friend device AND every online sibling — whoever holds it answers with an attach_blob (or, for a chunked blob, the manifest + chunks; a held manifest turns the ask into a RESUME carrying the want bitmap of the chunks still missing).
     /// Fetch a blob a row in ANY conversation names — the conversation-keyed door the row actions use (docs/conversations.md). A roster-backed conversation asks its members' devices and ours the way a pair asks its friend's.
     pub(super) fn attach_fetch_in(&mut self, id: crate::types::ConversationId, content_hash: &[u8; 32]) {
-        match self.core.pair_contact_of(id) {
+        match self.pair_contact_of(id) {
             Some(ci) => self.attach_fetch(ci, content_hash),
             None => self.attach_fetch_conversation(id, content_hash),
         }
     }
 
     pub(super) fn attach_fetch(&mut self, sci: usize, content_hash: &[u8; 32]) {
-        if let Some(id) = self.core.contacts.get(sci).and_then(|c| self.core.our_party_id(c).map(|us| c.conversation(&us).id())) {
+        if let Some(id) = self.contacts.get(sci).and_then(|c| self.our_party_id(c).map(|us| c.conversation(&us).id())) {
             self.attach_fetch_conversation(id, content_hash);
         }
     }
@@ -517,24 +514,24 @@ impl PhotonApp {
         self.space_unevict(content_hash);
         // A STREAMING DEVICE IS NEVER ABANDONED (Emma 2026-10-21: 432 re-asks in eight minutes, two devices streaming the same blobs): an ask whose device is not quiet and has answered since stands, so a tap or a second caller waits on it instead of asking another device to stream the same blob alongside.
         // An ask with no answer yet does not block a deliberate fetch: with no timer to end a silence, a tap is the edge that moves it on.
-        let streaming = |f: &&FetchAsk| f.asked.is_some_and(|d| self.core.attach_heard.get(&d).is_some_and(|h| *h > f.at));
-        if let Some(dev) = self.core.attach_fetch_inflight.get(content_hash).filter(|f| !self.core.fetch_quiet(f)).filter(streaming).and_then(|f| f.asked) {
+        let streaming = |f: &&FetchAsk| f.asked.is_some_and(|d| self.attach_heard.get(&d).is_some_and(|h| *h > f.at));
+        if let Some(dev) = self.attach_fetch_inflight.get(content_hash).filter(|f| !self.fetch_quiet(f)).filter(streaming).and_then(|f| f.asked) {
             crate::logf!("attach: {}… already asked of device {}, which is not quiet — waiting on it", hex::encode(&content_hash[..4]), crate::fp(&dev));
             return;
         }
         // The conversation's own wire token (stored with its keys). Sibling exchanges seal under the FLEET key regardless of token, so for a conversation with nobody else in it the token only ever reaches sibling responders, where it is a plain discriminator.
-        let Some(token) = self.core.conversation_token_of(id) else {
+        let Some(token) = self.conversation_token_of(id) else {
             return;
         };
         // The other members: a friend's devices are asked as in a pair; a member we never friended is asked too, by the roster (below).
-        let members: Vec<[u8; 32]> = self.core.conv_by_id(id).map(|v| v.participants().to_vec()).unwrap_or_default();
+        let members: Vec<[u8; 32]> = self.conv_by_id(id).map(|v| v.participants().to_vec()).unwrap_or_default();
         let (Some(kp), Some(checker)) =
-            (self.core.device_keypair.as_ref(), self.core.status_checker.as_ref())
+            (self.device_keypair.as_ref(), self.status_checker.as_ref())
         else {
             return;
         };
         // THE ASK names the blob by the address the caller passes (`AttachRef::addr`: a wrapper's hb, or a raw-form row's raw hash), the name every holder stores and serves it under.
-        let round = self.core.attach_fetch_inflight.get(content_hash).map_or(0, |f| f.tries);
+        let round = self.attach_fetch_inflight.get(content_hash).map_or(0, |f| f.tries);
         let ask = *content_hash;
         // ONE DEVICE PER ASK (field 2026-09-17, Nick: "re-uploads/replications of pigeons"): the request used to fan out to the friend's every device AND all our siblings at once, and every holder answered with the whole blob — a 142 MB pigeon served in full by three devices, ~300 KB pigeons landing nine times each. Now the candidates are ranked — the friend's devices with a proven direct path first, then the friend's other online devices, then our online siblings, then the rest — one is asked, and each re-ask (attach_fetch_retry_tick, once the asked device goes quiet) moves to the next.
         let tries = round;
@@ -546,10 +543,10 @@ impl PhotonApp {
             Vec<[u8; 32]>,
         )> = Vec::new();
         // A PULL (holdings.rs, removal safety): the leaving device holds the only copy and asked us to take it — it outranks everyone; every other rank sits one lower.
-        let prefer = self.core.attach_fetch_prefer.get(content_hash).copied();
+        let prefer = self.attach_fetch_prefer.get(content_hash).copied();
         let ranked = |k: [u8; 32], rank: u8| if prefer == Some(k) { 0 } else { rank + 1 };
-        let alias_alone = self.core.alias_alone();
-        for c in &self.core.contacts {
+        let alias_alone = self.alias_alone();
+        for c in &self.contacts {
             // On the alias alone a friend is never asked (its devices take no frame from us yet): only our siblings are.
             let is_friend = !alias_alone && !c.is_sibling && members.contains(&c.handle_hash);
             let is_target = c.is_sibling || is_friend;
@@ -557,7 +554,7 @@ impl PhotonApp {
                 continue;
             }
             // A fleet member that is not a Photon (ferros's identity service, baf3dec7) holds none of our files: asking it spent a round on every fetch (the owner's MacBook, 2026-11-24).
-            if c.is_sibling && self.core.sibling_awaits_list(c) {
+            if c.is_sibling && self.sibling_awaits_list(c) {
                 continue;
             }
             let primary = c.device_key();
@@ -566,7 +563,7 @@ impl PhotonApp {
                 let relay = relay_unless_direct_trusted(&c, crate::network::udp::get_local_ip());
                 if let Some(k) = primary {
                     // The pinned DEVICE's own verdict, not the person's (an offline phone ranked as live because its owner's desktop was up, and took the ask).
-                    let up = self.core.device_online(&k).unwrap_or(c.is_online);
+                    let up = self.device_online(&k).unwrap_or(c.is_online);
                     let proven = c.validated_path.is_some_and(|(v, _)| v.ip().to_canonical() == a.ip().to_canonical() && v.port() == a.port());
                     let rank = match (is_friend, up, proven) {
                         (true, true, true) => 0,
@@ -591,11 +588,11 @@ impl PhotonApp {
             }
         }
         // STRANGERS IN THE ROOM (Nick 2026-10-26: "we know who's in it"): a standing member we never friended is asked like a friend — their devices from the roster's fold (member_devices), their addresses from the phonebook (device_addresses), the relay alone when none is known. They rank with a friend's offline devices: after the friends' live paths and our own siblings, before nobody.
-        let us = self.core.own_party_id();
-        let strangers: Vec<[u8; 32]> = members.iter().copied().filter(|p| !alias_alone && Some(*p) != us && !self.core.contacts.iter().any(|c| !c.is_sibling && c.handle_hash == *p)).collect();
+        let us = self.own_party_id();
+        let strangers: Vec<[u8; 32]> = members.iter().copied().filter(|p| !alias_alone && Some(*p) != us && !self.contacts.iter().any(|c| !c.is_sibling && c.handle_hash == *p)).collect();
         for party in &strangers {
-            for dev in super::molecules::member_devices(&self.core.contacts, &self.core.molecule_peers, party) {
-                let addrs = self.core.device_addresses(&dev);
+            for dev in super::molecules::member_devices(&self.contacts, &self.molecule_peers, party) {
+                let addrs = self.device_addresses(&dev);
                 let (addr, alt) = (addrs.first().copied().unwrap_or(crate::network::status::RELAY_ADDR), addrs.get(1).copied());
                 targets.push((ranked(dev, 3), addr, alt, dev, vec![dev]));
             }
@@ -604,27 +601,27 @@ impl PhotonApp {
         // Whether any device had an address before the key and era checks below: a list those checks empty waits for a key, not an address.
         let had_address = !targets.is_empty();
         // Passed over until the next address edge: devices the transport could not reach, and devices that said they hold none of this blob. With nobody left the fetch waits for that edge below, rather than spending its asks.
-        targets.retain(|t| !self.core.attach_unreachable.contains(&t.3) && !self.core.attach_declined.contains(&(*content_hash, t.3)));
+        targets.retain(|t| !self.attach_unreachable.contains(&t.3) && !self.attach_declined.contains(&(*content_hash, t.3)));
         // ASK ONLY WHOM WE CAN OPEN (2026-11-01, Nick's Pixel: every launch asked Emma's desktop for ~200 files and dropped all 1076 chunks it sent, holding no key for that token): a device whose answer `attach_wire_key` cannot open is never asked — the same lookup the receive side runs, so an ask and its answer agree. Why one was passed over is said once per device and token.
         // …AND WHOSE ERA IS OURS (2026-11-01, Nick's Pixel: it held a friendship at era 0 while the friend and Nick's own devices were on era 2 — a key exists, it is just the wrong one, and 103 chunks failed to open): a device that last advertised another era index for this conversation seals under another key.
         // The era is told by its TAG, the key it derives from, as the presence edge tells it (status.rs): the index is a counter each side keeps, and a friend on our very era under another index was passed over, the one device holding the owner's beam (2026-11-24).
-        let chain_era = self.core.friendship_chains.iter().find(|(_, ch)| ch.conversation_token == token).and_then(|(fid, ch)| ch.era_tag().map(|t| (*fid, t)));
+        let chain_era = self.friendship_chains.iter().find(|(_, ch)| ch.conversation_token == token).and_then(|(fid, ch)| ch.era_tag().map(|t| (*fid, t)));
         let mut unopenable = Vec::new();
         let mut other_era = Vec::new();
         targets.retain(|t| {
-            let era_differs = chain_era.is_some_and(|(fid, ours)| self.core.peer_era_seen.get(&(fid, t.3)).is_some_and(|(_, tag)| *tag != ours));
+            let era_differs = chain_era.is_some_and(|(fid, ours)| self.peer_era_seen.get(&(fid, t.3)).is_some_and(|(_, tag)| *tag != ours));
             if era_differs {
                 other_era.push(t.3);
                 return false;
             }
-            let ok = self.core.attach_wire_key(&t.3, &token).is_some();
+            let ok = self.attach_wire_key(&t.3, &token).is_some();
             if !ok {
                 unopenable.push(t.3);
             }
             ok
         });
         for dev in unopenable {
-            self.core.say_key_miss_once("an ask to this device", &dev, &token);
+            self.say_key_miss_once("an ask to this device", &dev, &token);
         }
         for dev in other_era {
             static SAID: std::sync::Mutex<Vec<([u8; 32], [u8; 32])>> = std::sync::Mutex::new(Vec::new());
@@ -636,16 +633,16 @@ impl PhotonApp {
         }
         // A parked sibling cannot answer: asking it burns one of MAX_TRIES rounds and a relay leg into a closed pipe (Emma 2026-10-21: 72 asks at two old phones that never came online).
         // It stays a candidate only when nobody else is left, so a fetch is never dropped for want of a live device.
-        let parked: Vec<[u8; 32]> = self.core.contacts.iter().filter(|c| c.sibling_parked()).filter_map(|c| c.device_key()).collect();
+        let parked: Vec<[u8; 32]> = self.contacts.iter().filter(|c| c.sibling_parked()).filter_map(|c| c.device_key()).collect();
         if targets.iter().any(|t| !parked.contains(&t.3)) {
             targets.retain(|t| !parked.contains(&t.3));
         }
         // NOBODY TO ASK WAITS FOR THE EDGE (the Pro 2026-11-18: 1,607 lines of a re-ask per hash per tick): the fetch is held, armed, until an address or a key arrives (attach_address_edge), and the retry tick says the whole wait in one line.
         if targets.is_empty() {
-            self.core.attach_addr_wait.park(*content_hash, had_address);
-            if !self.core.attach_fetch_inflight.contains_key(content_hash) {
+            self.attach_addr_wait.park(*content_hash, had_address);
+            if !self.attach_fetch_inflight.contains_key(content_hash) {
                 let now = std::time::Instant::now();
-                self.core.attach_fetch_inflight.insert(*content_hash, FetchAsk { conv: id, asked: None, at: now, last_heard: now, asked_online: false, tries: round, fruitless: 0, progressed: false, ended: false, pongs_since: 0 });
+                self.attach_fetch_inflight.insert(*content_hash, FetchAsk { conv: id, asked: None, at: now, last_heard: now, asked_online: false, tries: round, fruitless: 0, progressed: false, ended: false, pongs_since: 0 });
             }
             return;
         }
@@ -654,7 +651,7 @@ impl PhotonApp {
         let dispatch = checker.history_dispatch();
         let candidate = format!("rank {}, candidate {} of {}", rank, tries as usize % targets.len() + 1, targets.len());
         // OFF THE UI THREAD: the resume's want bitmap is a manifest read plus one read per chunk, so the worker builds the ask and dispatches it; on the attach worker it also sees every chunk already queued there for storing.
-        queue_job(&self.core.attach_job_tx, move || {
+        queue_job(&self.attach_job_tx, move || {
             // Resume: the manifest is here and some chunks are not → ask only for those.
             let want: Option<Vec<u8>> = crate::storage::blob_chunks_held(&ask)
                 .filter(|held| held.iter().any(|h| !h))
@@ -677,9 +674,9 @@ impl PhotonApp {
             crate::logf!("attach: fetch request dispatched to device {} ({})", crate::fp(&recipient_pubkey), candidate);
         });
         let conv_id = id;
-        let fruitless = self.core.attach_fetch_inflight.get(content_hash).map_or(0, |f| f.fruitless_after());
-        let asked_online = self.core.device_online(&recipient_pubkey) == Some(true);
-        self.core.attach_fetch_inflight.insert(
+        let fruitless = self.attach_fetch_inflight.get(content_hash).map_or(0, |f| f.fruitless_after());
+        let asked_online = self.device_online(&recipient_pubkey) == Some(true);
+        self.attach_fetch_inflight.insert(
             *content_hash,
             FetchAsk {
                 conv: conv_id,
@@ -696,9 +693,6 @@ impl PhotonApp {
         );
     }
 
-}
-
-impl super::app_core::Core {
     /// The device's online verdict as this device holds it — a contact's own device, or one of a friend's other known devices; None when no contact names it.
     /// THE DEVICE'S OWN VERDICT FIRST (2026-11-01, Nick's desktop: an ask for Emma's group-wave recording aimed at her offline 8b29d719 sat four hours — the contact's is_online is the PERSON, kept true by her other devices, so the pinned device's 34 timeouts never ended the ask). Every pong and timeout lands on the pinged device's endpoint; the person's flag is the fallback for a device no endpoint names yet.
     fn device_online(&self, dev: &[u8; 32]) -> Option<bool> {
@@ -911,41 +905,38 @@ impl super::app_core::Core {
         self.rewrap_rx = Some(rx);
         false
     }
-}
-
-impl PhotonApp {
 
     /// Move each fetch whose asked device went QUIET ([`Self::fetch_quiet`]) to the next candidate, and let go after MAX_TRIES asks in a row that brought none of the blob. A device still sending is never left for another, and a blob that lands leaves the map on its own edge (drain_attach_installed).
     pub(super) fn attach_fetch_retry_tick(&mut self) {
         const MAX_TRIES: u8 = 8;
-        for (hash, conv, from) in std::mem::take(&mut self.core.attach_expect_pushes) {
-            self.core.fetch_expect_push(hash, conv, from);
+        for (hash, conv, from) in std::mem::take(&mut self.attach_expect_pushes) {
+            self.fetch_expect_push(hash, conv, from);
         }
         // A fetch that found nobody to ask is not due until an address or key edge releases it (AddrWait).
-        let due: Vec<[u8; 32]> = self.core.attach_fetch_inflight.iter().filter(|(h, f)| self.core.fetch_quiet(f) && !self.core.attach_addr_wait.is_waiting(h)).map(|(h, _)| *h).collect();
+        let due: Vec<[u8; 32]> = self.attach_fetch_inflight.iter().filter(|(h, f)| self.fetch_quiet(f) && !self.attach_addr_wait.is_waiting(h)).map(|(h, _)| *h).collect();
         for hash in due {
             // Presence from the cache alone (the UI thread makes no vault call): held → done; not known yet → its probe is queued, and the tick its answer raises looks again.
             match crate::storage::blob_present_known(&hash) {
                 Some(true) => {
-                    self.core.attach_fetch_inflight.remove(&hash);
-                    self.core.holdings_pull_settled(&hash, true);
+                    self.attach_fetch_inflight.remove(&hash);
+                    self.holdings_pull_settled(&hash, true);
                     continue;
                 }
                 None => continue,
                 Some(false) => {}
             }
-            let Some(f) = self.core.attach_fetch_inflight.get(&hash) else { continue };
+            let Some(f) = self.attach_fetch_inflight.get(&hash) else { continue };
             let (id, tries, fruitless, asked) = (f.conv, f.tries, f.fruitless_after(), f.asked);
             // The conversation may be gone since the ask — its fetch is let go, never re-aimed elsewhere.
-            if fruitless >= MAX_TRIES || self.core.conv_by_id(id).is_none() {
+            if fruitless >= MAX_TRIES || self.conv_by_id(id).is_none() {
                 crate::logf!("attach: fetch of {}… let go after {} asks — {} in a row brought none of it, or its conversation was removed", hex::encode(&hash[..4]), tries, fruitless);
-                self.core.attach_fetch_inflight.remove(&hash);
-                self.core.holdings_pull_settled(&hash, false);
+                self.attach_fetch_inflight.remove(&hash);
+                self.holdings_pull_settled(&hash, false);
                 continue;
             }
             self.attach_fetch_conversation(id, &hash);
             // Said only for an ask that went out: one that found nobody joins the wait, said once below.
-            if self.core.attach_addr_wait.is_waiting(&hash) {
+            if self.attach_addr_wait.is_waiting(&hash) {
                 continue;
             }
             match asked {
@@ -954,9 +945,9 @@ impl PhotonApp {
             }
         }
         // The wait, in one line per edge: a fetch since landed or let go no longer counts.
-        let inflight = &self.core.attach_fetch_inflight;
-        self.core.attach_addr_wait.retain(|h| inflight.contains_key(h));
-        if let Some((n, unopenable)) = self.core.attach_addr_wait.line_owed() {
+        let inflight = &self.attach_fetch_inflight;
+        self.attach_addr_wait.retain(|h| inflight.contains_key(h));
+        if let Some((n, unopenable)) = self.attach_addr_wait.line_owed() {
             if unopenable == 0 {
                 crate::logf!("attach: {} attachment(s) wait: nobody has an address yet — asked again when one arrives", n);
             } else {
@@ -965,9 +956,6 @@ impl PhotonApp {
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// An ADDRESS EDGE (a device came online, a direct path proved out, a record or a sibling's address book was adopted, a pair key was read): every fetch that found nobody to ask is asked again on the next tick.
     pub(super) fn attach_address_edge(&mut self, why: &str) {
         // A device came online or a path proved out: the devices passed over as unreachable, and those that held none, may be asked again.

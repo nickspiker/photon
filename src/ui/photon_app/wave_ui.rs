@@ -256,11 +256,11 @@ impl PhotonApp {
             any = true;
         }
         if self.wave_mic_btn.as_mut().map(|b| b.take_click()).unwrap_or(false) {
-            self.cycle_mic();
+            self.core.cycle_mic();
             any = true;
         }
         if self.wave_out_btn.as_mut().map(|b| b.take_click()).unwrap_or(false) {
-            self.cycle_speaker();
+            self.core.cycle_speaker();
             any = true;
         }
         if self.beam_btn.as_mut().map(|b| b.take_click()).unwrap_or(false) {
@@ -985,9 +985,9 @@ impl PhotonApp {
         // MEDIA FIRST (2026-11-01, Nick and Emma's jerky beam): a launch's replication asked for 214 files and the answers — 263 KB chunks at ~35 Mbit/s — held the receive loop 20-56 ms at a time while the wave's packets waited behind them. No file is asked for while a wave or beam is live; the asks resume on the tick after it ends.
         if self.core.active_wave.is_none() && self.core.group_wave.is_none() {
             self.replicate_sweep();
-            self.attach_fetch_retry_tick();
+            self.core.attach_fetch_retry_tick();
         }
-        self.pigeon_repair_tick();
+        self.core.pigeon_repair_tick();
         #[cfg(target_os = "android")]
         if crate::platform::jni_android::take_network_changed() {
             self.on_network_changed();
@@ -2150,7 +2150,7 @@ impl PhotonApp {
                 continue;
             }
             if self.core.attach_auto_fetched.insert(h) {
-                self.attach_fetch_conversation(id, &h);
+                self.core.attach_fetch_conversation(id, &h);
             }
         }
     }
@@ -2380,7 +2380,7 @@ impl PhotonApp {
                 return;
             };
             crate::logf!("BEAM: camera → {}", crate::wave::beam_session::camera_name().unwrap_or_default());
-            self.store_device_pick("beam.camera", &Some(next));
+            self.core.store_device_pick("beam.camera", &Some(next));
             if self.core.group_wave.is_some() {
                 self.restart_group_beam();
                 return;
@@ -2397,6 +2397,9 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// The next microphone: Auto, then each input by name, wrapping.
     pub(super) fn cycle_mic(&mut self) {
         let (cur, _) = crate::platform::audio::picks();
@@ -2422,20 +2425,17 @@ impl PhotonApp {
     pub(super) fn store_device_pick(&mut self, key: &str, pick: &Option<String>) {
         let now = vsf::eagle_time_oscillations();
         if self.ensure_fleet_settings() {
-            let fs = self.core.fleet_settings.as_mut().unwrap();
+            let fs = self.fleet_settings.as_mut().unwrap();
             if fs.linked(key) {
                 fs.set_link(key, false, now);
             }
             if fs.set(key, vsf::VsfType::x(pick.clone().unwrap_or_default()), now) {
                 crate::logf!("SETTINGS: {} = {} (device-local)", key, pick.as_deref().unwrap_or("Auto"));
-                self.core.persist_and_push_settings();
+                self.persist_and_push_settings();
             }
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// The remembered picks into the audio and camera layers (settings load): the next wave opens them.
     pub(super) fn apply_device_picks(&self) {
         let get = |k: &str| {

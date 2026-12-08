@@ -178,14 +178,11 @@ impl super::app_core::Core {
             Err(e) => crate::logf!("SPACE: ask build failed: {}", e),
         }
     }
-}
-
-impl PhotonApp {
 
     /// A sibling's answer to the eviction ask: every candidate it holds may go here, oldest first, until the shortfall is covered. True when it was ours.
     pub(super) fn space_answer(&mut self, nonce: [u8; 32], sealed: &[u8], from: [u8; 32]) -> bool {
-        let key = self.core.fleet_key_ram.lock().ok().and_then(|g| *g);
-        let Some(sweep) = self.core.space_sweep.as_mut() else { return false };
+        let key = self.fleet_key_ram.lock().ok().and_then(|g| *g);
+        let Some(sweep) = self.space_sweep.as_mut() else { return false };
         if sweep.nonce != nonce || !sweep.asked.contains(&from) {
             return false;
         }
@@ -206,37 +203,43 @@ impl PhotonApp {
         });
         let done = sweep.freed >= sweep.need || sweep.candidates.is_empty();
         if done {
-            self.core.space_sweep = None;
+            self.space_sweep = None;
         }
         if evict.is_empty() {
             crate::logf!("SPACE: {} holds none of the recordings asked about", crate::fp(&from));
             return true;
         }
         crate::logf!("SPACE: {} holds {} of them — letting this device's copies go, oldest first", crate::fp(&from), evict.len());
-        self.core.space_evicted.extend(evict.iter().copied());
+        self.space_evicted.extend(evict.iter().copied());
         self.persist_space_evicted();
         // The look after the deletes is the edge that clears the floor (or starts the next sweep).
-        if self.core.space_rx.is_some() {
-            self.core.space_recheck = true;
+        if self.space_rx.is_some() {
+            self.space_recheck = true;
         }
-        let rx = self.core.space_spawn(evict);
-        if self.core.space_rx.is_none() {
-            self.core.space_rx = Some(rx);
+        let rx = self.space_spawn(evict);
+        if self.space_rx.is_none() {
+            self.space_rx = Some(rx);
         } else {
             // A look already in flight: the deletes still run on their own worker; the recheck above reads after them.
             drop(rx);
         }
         true
     }
+}
+
+impl PhotonApp {
 
     /// Is this recording one the device should pull in now? Off for a device that holds no waves, below the floor, and for one evicted here.
     pub(super) fn recording_wanted(&self, hash: &[u8; 32]) -> bool {
         self.wave_hold && !self.core.space_short && !self.core.space_evicted.contains(hash)
     }
 
+}
+
+impl super::app_core::Core {
     /// A deliberate fetch takes a recording off the evicted list.
     pub(super) fn space_unevict(&mut self, hash: &[u8; 32]) {
-        if self.core.space_evicted.remove(hash) {
+        if self.space_evicted.remove(hash) {
             crate::logf!("SPACE: recording {}… asked for again — off the evicted list", hex::encode(&hash[..4]));
             self.persist_space_evicted();
         }
@@ -246,21 +249,18 @@ impl PhotonApp {
         if !self.ensure_fleet_settings() {
             return;
         }
-        let mut list: Vec<[u8; 32]> = self.core.space_evicted.iter().copied().collect();
+        let mut list: Vec<[u8; 32]> = self.space_evicted.iter().copied().collect();
         list.sort_unstable();
         let now = vsf::eagle_time_oscillations();
-        let fs = self.core.fleet_settings.as_mut().unwrap();
+        let fs = self.fleet_settings.as_mut().unwrap();
         if fs.linked(EVICTED) {
             fs.set_link(EVICTED, false, now);
         }
         if fs.set(EVICTED, vsf::VsfType::hR(list.concat()), now) {
-            self.core.persist_and_push_settings();
+            self.persist_and_push_settings();
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// The evicted list as stored (absent = none), read where settings apply.
     pub(super) fn load_space_evicted(&mut self) {
         self.space_evicted = self

@@ -491,7 +491,7 @@ impl PhotonApp {
             .as_mut()
             .map(|cb| (cb.take_toggle(), cb.is_checked()));
         if let Some((true, checked)) = autoupdate_toggle {
-            if self.settings_set("updates.auto", vsf::VsfType::u0(checked)) {
+            if self.core.settings_set("updates.auto", vsf::VsfType::u0(checked)) {
                 crate::logf!("SETTINGS: updates.auto = {} (linked write)", checked);
             }
             { needs_redraw = true; self.core.note_redraw(); }
@@ -520,7 +520,7 @@ impl PhotonApp {
             (vib_wave, "notify.vibrate_wave"),
         ] {
             if let Some((true, checked)) = toggle {
-                if self.settings_set(key, vsf::VsfType::u0(checked)) {
+                if self.core.settings_set(key, vsf::VsfType::u0(checked)) {
                     crate::logf!("SETTINGS: {} = {} (linked write)", key, checked);
                 }
                 self.sync_notify_prefs();
@@ -536,7 +536,7 @@ impl PhotonApp {
             .map(|cb| (cb.take_toggle(), cb.is_checked()));
         if let Some((true, checked)) = history_toggle {
             self.chat_history = checked;
-            if self.settings_set("chat.history", vsf::VsfType::u0(checked)) {
+            if self.core.settings_set("chat.history", vsf::VsfType::u0(checked)) {
                 crate::logf!("SETTINGS: chat.history = {} (linked write)", checked);
             }
             { needs_redraw = true; self.core.note_redraw(); }
@@ -551,7 +551,7 @@ impl PhotonApp {
         if let Some((true, checked)) = wave_hold_toggle {
             self.wave_hold = checked;
             let now = vsf::eagle_time_oscillations();
-            if self.ensure_fleet_settings() {
+            if self.core.ensure_fleet_settings() {
                 let fs = self.core.fleet_settings.as_mut().unwrap();
                 if fs.linked("waves.hold") {
                     fs.set_link("waves.hold", false, now);
@@ -577,7 +577,7 @@ impl PhotonApp {
         if let Some((true, checked)) = voice_dsp_toggle {
             crate::platform::audio::VOICE_DSP.store(checked, std::sync::atomic::Ordering::Relaxed);
             let now = vsf::eagle_time_oscillations();
-            if self.ensure_fleet_settings() {
+            if self.core.ensure_fleet_settings() {
                 let fs = self.core.fleet_settings.as_mut().unwrap();
                 if fs.linked("waves.voice_dsp") {
                     fs.set_link("waves.voice_dsp", false, now);
@@ -606,7 +606,7 @@ impl PhotonApp {
         if let Some((true, checked)) = in_call_toggle {
             crate::platform::audio::IN_CALL_MODE.store(checked, std::sync::atomic::Ordering::Relaxed);
             let now = vsf::eagle_time_oscillations();
-            if self.ensure_fleet_settings() {
+            if self.core.ensure_fleet_settings() {
                 let fs = self.core.fleet_settings.as_mut().unwrap();
                 if fs.linked("waves.in_call") {
                     fs.set_link("waves.in_call", false, now);
@@ -625,7 +625,7 @@ impl PhotonApp {
         if let Some((true, checked)) = hardlogs_toggle {
             let now = vsf::eagle_time_oscillations();
             crate::set_hard_logs(checked.then_some(now));
-            if self.ensure_fleet_settings() {
+            if self.core.ensure_fleet_settings() {
                 let fs = self.core.fleet_settings.as_mut().unwrap();
                 if fs.linked("logs.hard") {
                     fs.set_link("logs.hard", false, now);
@@ -658,7 +658,7 @@ impl PhotonApp {
             })
             .collect();
         for (fid, checked) in share_writes {
-            if self.settings_set(&format!("share.{fid}"), vsf::VsfType::u0(checked)) {
+            if self.core.settings_set(&format!("share.{fid}"), vsf::VsfType::u0(checked)) {
                 crate::logf!("SETTINGS: share.{} = {} (default-share)", fid, checked);
             }
             { needs_redraw = true; self.core.note_redraw(); }
@@ -1537,13 +1537,13 @@ impl PhotonApp {
             self.core.spawn_alias_settle("the fleet key moved");
         }
         self.core.drain_space();
-        self.drain_keep();
+        self.core.drain_keep();
         // Every friend holds a bond beside its conversation (docs/conversations.md §7): split the missing ones on the edge the registry moved.
         self.core.ensure_bonds();
         if self.core.drain_wave_keep() {
             shown = true;
         }
-        self.drain_route_reports();
+        self.core.drain_route_reports();
         shown
     }
 }

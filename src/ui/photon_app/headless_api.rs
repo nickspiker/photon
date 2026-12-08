@@ -278,7 +278,7 @@ impl PhotonApp {
         };
         let name = self.core.contacts[ci].display_name();
         let key_ready = self.core.contacts[ci].clutch_state == crate::types::ClutchState::Complete && self.core.contacts[ci].friendship_id.is_some();
-        if !self.send_row(id, text, None, None) {
+        if !self.core.send_row(id, text, None, None, Vec::new()) {
             return refuse("the send was refused");
         }
         // The row is kept and goes out when the key exchange completes; say so rather than imply delivery.

@@ -138,7 +138,7 @@ impl PhotonApp {
             Some(true) => {}
             Some(false) => {
                 if self.core.attach_auto_fetched.insert(hash) {
-                    self.attach_fetch_conversation(conv, &hash);
+                    self.core.attach_fetch_conversation(conv, &hash);
                 }
                 return;
             }
@@ -368,7 +368,7 @@ impl PhotonApp {
                     if self.core.attach_auto_fetched.insert(hh) {
                         if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == peer) {
                             crate::logf!("attach: head {}… not on this device — fetching it", hex::encode(&hh[..4]));
-                            self.attach_fetch(ci, &hh);
+                            self.core.attach_fetch(ci, &hh);
                         }
                     }
                 }
@@ -447,7 +447,7 @@ impl PhotonApp {
                 continue;
             } else if self.core.attach_auto_fetched.insert(hash) {
                 if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == peer) {
-                    self.attach_fetch(ci, &hash);
+                    self.core.attach_fetch(ci, &hash);
                 }
             }
         }

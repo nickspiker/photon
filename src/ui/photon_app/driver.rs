@@ -576,7 +576,7 @@ impl FluorApp<Px> for PhotonApp {
 
     /// The host settled the visible `window_rect` after a user gesture (drag-move release / resize-drag end) — fires once per gesture, so the gesture IS the durability edge: persist immediately, no dirty tracking, no flush edges.
     fn on_window_rect_changed(&mut self, x: i32, y: i32, w: u32, h: u32) {
-        self.save_window_geometry(x, y, w, h);
+        self.core.save_window_geometry(x, y, w, h);
     }
 
     /// The app's folded OS focus flipped. GAIN counts as fleet-attention input (2026-08-18): alt-tab and titlebar clicks deliver no press to on_event, yet the human is demonstrably here — take the ball (which internally re-claims the open conversation and clears its away-unread). LOSS keeps the 2026-07-23 edge: retract our active-clearer role so a sibling can ding for this conversation again. No timers.
@@ -700,7 +700,7 @@ impl FluorApp<Px> for PhotonApp {
         }
         if (ctx.viewport.ru - self.zoom_saved_ru).abs() > 0.001 {
             self.zoom_saved_ru = ctx.viewport.ru;
-            self.save_zoom_setting(ctx.viewport.ru);
+            self.core.save_zoom_setting(ctx.viewport.ru);
         }
     }
 
@@ -1077,7 +1077,7 @@ impl FluorApp<Px> for PhotonApp {
                                         Ok(()) => {
                                             crate::logf!("FLEET: released the brand on {} — hardware free for a new identity", name);
                                             // Per-key entry, same shape as the locked set: concurrent releases of different brands commute instead of racing one LWW blob.
-                                            self.settings_set(
+                                            self.core.settings_set(
                                                 &format!("fleet.released.{}", hex::encode(pk)),
                                                 vsf::VsfType::ke(pk.to_vec()),
                                             );
@@ -1140,7 +1140,7 @@ impl FluorApp<Px> for PhotonApp {
                     } else if slot == 5 {
                         // "Shell: on/off" (UPW-027): the host-side switch for the bridge shell, device-local, one tap.
                         let on = !self.core.bridge_shell;
-                        self.set_bridge_shell(on);
+                        self.core.set_bridge_shell(on);
                         crate::logf!("SECURITY: bridge shell switch → {}", if on { "on" } else { "off" });
                     } else if slot == 6 {
                         // "Copy, then release" / "Stop waiting" (holdings.rs, removal safety phase 3): drawn under Release while something exists only here. Slot 6: slot 5 is the Shell switch, which took every tap on this pill before (both read slot 5, the Shell arm first).
@@ -1174,7 +1174,7 @@ impl FluorApp<Px> for PhotonApp {
                         let l = crate::ui::lang::Lang::ALL[slot as usize];
                         if l != crate::ui::lang::lang() {
                             crate::ui::lang::set_lang(l);
-                            self.save_lang_setting(l);
+                            self.core.save_lang_setting(l);
                             self.relabel_for_language();
                         }
                     }
@@ -1204,12 +1204,12 @@ impl FluorApp<Px> for PhotonApp {
                 } else if page == SettingsPage::Wave {
                     // 0 quieter · 1 louder · 2 measure now · 8+i forget the i-th listed mic.
                     match slot {
-                        0 => self.step_rx_trim(-1),
-                        1 => self.step_rx_trim(1),
+                        0 => self.core.step_rx_trim(-1),
+                        1 => self.core.step_rx_trim(1),
                         2 => self.start_voice_measure(),
                         20 => self.toggle_mic_test(),
-                        21 => self.cycle_mic(),
-                        22 => self.cycle_speaker(),
+                        21 => self.core.cycle_mic(),
+                        22 => self.core.cycle_speaker(),
                         8..=13 => {
                             let mic = self.wave_profiles.get((slot - 8) as usize).map(|p| p.0.clone());
                             if let Some(mic) = mic {
@@ -1325,7 +1325,7 @@ impl FluorApp<Px> for PhotonApp {
                     // 0/1 = the default newcomer-history policy for groups we found (a linked fleet setting); 2.. = Mute pill per group row (this device only).
                     if slot == 0 || slot == 1 {
                         let from_gen = slot == 1;
-                        if self.settings_set("molecule.history_from_genesis", vsf::VsfType::u(from_gen as usize, false)) {
+                        if self.core.settings_set("molecule.history_from_genesis", vsf::VsfType::u(from_gen as usize, false)) {
                             crate::logf!("SETTINGS: molecule.history_from_genesis = {} (linked write)", from_gen);
                         }
                     } else if slot >= 2 {
@@ -1348,7 +1348,7 @@ impl FluorApp<Px> for PhotonApp {
                     if let Some(b) = pick {
                         if b != crate::num_base() {
                             crate::set_num_base(b);
-                            if self.settings_set("display.base", vsf::VsfType::u(b.radix() as usize, false)) {
+                            if self.core.settings_set("display.base", vsf::VsfType::u(b.radix() as usize, false)) {
                                 crate::logf!("SETTINGS: display.base = {} (linked write)", b.radix());
                             }
                         }
@@ -1536,9 +1536,9 @@ impl FluorApp<Px> for PhotonApp {
                         } else {
                             glyph.clone()
                         };
-                        if self.send_in_conversation(sci, &body, Some((crate::types::RefKind::React, ts))) && !toggled_off
+                        if self.core.send_in_conversation(sci, &body, Some((crate::types::RefKind::React, ts))) && !toggled_off
                         {
-                            self.stamp_react_used(&glyph);
+                            self.core.stamp_react_used(&glyph);
                         }
                         self.selected_msg = None;
                         self.core.mark_dirty();
@@ -1557,7 +1557,7 @@ impl FluorApp<Px> for PhotonApp {
                 // STOP (slot 5, the bridge locus strip's pill): no selected row needed — it always targets the in-flight command; each press escalates the signal.
                 if slot == 5 {
                     if let Some(ci) = self.core.active_contact() {
-                        self.bridge_send_interrupt(ci);
+                        self.core.bridge_send_interrupt(ci);
                     }
                     ctx.window.request_redraw();
                     return EventResponse::Handled;
@@ -1588,7 +1588,7 @@ impl FluorApp<Px> for PhotonApp {
                                     // Playing this one: the pill is Stop. Otherwise Play opens the replayed wave screen (replay.rs) and starts it.
                                     if self.wave_playback_hash == Some(hash) { self.toggle_recording_playback(hash); } else { self.open_replay(hash); }
                                 } else {
-                                    self.attach_fetch_in(sci, &hash);
+                                    self.core.attach_fetch_in(sci, &hash);
                                     self.core.say(tr(Msg::FetchingFromDevices).into_owned());
                                 }
                             }
@@ -1689,7 +1689,7 @@ impl FluorApp<Px> for PhotonApp {
                                 let held = crate::storage::blob_present(&hash);
                                 // Opening moved to a tap on the visual itself (2026-09-12); this pill is the file verb: fetch, play a standalone recording, or save.
                                 if !held {
-                                    self.attach_fetch_in(sci, &hash);
+                                    self.core.attach_fetch_in(sci, &hash);
                                     self.core.say(tr(Msg::FetchingFromDevices).into_owned());
                                 } else if is_rec {
                                     // A kept wave recording — tap toggles play/stop on this very bubble (wave/playback.rs); the bubble label shows ■ progress while it plays. No more force-close to stop (field 2026-09-08).
@@ -1743,7 +1743,7 @@ impl FluorApp<Px> for PhotonApp {
                                         // EXPORT asks which flavour (Nick 2026-09-28): the pill opens the format choice on this card; a second press closes it.
                                         self.wave_export_choosing = if self.wave_export_choosing == Some(ts) { None } else { Some(ts) };
                                     } else {
-                                        self.attach_fetch_in(sci, &hash);
+                                        self.core.attach_fetch_in(sci, &hash);
                                         self.core.say(tr(Msg::FetchingFromDevices).into_owned());
                                     }
                                 } else {
@@ -1885,7 +1885,7 @@ impl FluorApp<Px> for PhotonApp {
                             } else if v.held {
                                 self.open_reader(v.hash, name);
                             } else {
-                                self.attach_fetch_conversation(id, &v.hash);
+                                self.core.attach_fetch_conversation(id, &v.hash);
                                 self.core.say(tr(Msg::FetchingFromDevices).into_owned());
                             }
                         }
@@ -2231,7 +2231,7 @@ impl FluorApp<Px> for PhotonApp {
                 if !(mods.control_key() || mods.super_key()) && self.zoom_hint {
                     self.zoom_hint = false;
                     // The release edge after a zoom IS the persistence point (event-driven, no debounce timer): save the settled ru as this DEVICE's zoom — per-device (unlinked) but mirrored thru the fleet's device maps like every device setting.
-                    self.save_zoom_setting(ctx.viewport.ru);
+                    self.core.save_zoom_setting(ctx.viewport.ru);
                     // The watermark lives in the bg layer, which `rasterize_bg` only repaints when dirty — invalidate it so the clearing frame actually re-runs the closure without the hint, instead of leaving the stale glyphs painted.
                     if let Some(chrome) = self.chrome.as_mut() {
                         chrome.invalidate_bg();
@@ -5275,7 +5275,7 @@ impl PhotonApp {
                         self.core.spawn_alias_settle("resume");
                         // Frame one owns the persisted ergonomics: fleet_settings live on disk, but nothing read them at boot — every ensure_fleet_settings caller was a user action or the network merge drain, so the zoom restore waited ~5s for the first fleet pull (and forever offline), painting every launch at default scale (Nick, 2026-08-12).
                         let t_phase = std::time::Instant::now();
-                        self.ensure_fleet_settings();
+                        self.core.ensure_fleet_settings();
                         let ms_settings = t_phase.elapsed().as_millis();
                         // This device's avatar: ONE cheap vault read decides recovery now; the heavy VSF-parse + AV1 decode runs off-thread and installs thru the avatar drain (owner: None), so frame one never waits on dav1d.
                         let own_avatar_bytes = self.core.storage.as_ref().and_then(|storage| {

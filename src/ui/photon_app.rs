@@ -2272,8 +2272,6 @@ pub struct PhotonApp {
     msg_hit_base: HitId,
     /// Per-frame link-span hit rects in the conversation: (x0, y0, x1, y1, dest). A tap inside one opens the consent dialog instead of the row strip.
     msg_link_hits: Vec<(f32, f32, f32, f32, String)>,
-    /// Tagged links (a phrase with a pasted destination) captured from the compose box at submit, consumed by the send that follows — the box is cleared before the row exists.
-    compose_tagged_marks: Vec<crate::types::MessageMark>,
     /// The link consent dialog: Some(destination) while open — a message link NEVER opens without showing the full destination and asking (Nick 2026-09-04).
     link_consent: Option<String>,
     /// Hit base for the consent pills: +0 Open, +1 Copy, +2 Cancel.
@@ -2906,7 +2904,6 @@ impl PhotonApp {
             shift_held: false,
             msg_hit_base: HIT_NONE,
             msg_link_hits: Vec::new(),
-            compose_tagged_marks: Vec::new(),
             link_consent: None,
             link_consent_base: HIT_NONE,
             msg_copy_id: HIT_NONE,
@@ -3314,11 +3311,11 @@ impl PhotonApp {
             use rand::RngCore;
             rand::thread_rng().fill_bytes(&mut new_pin);
         }
-        self.settings_set("profile.avatar_pin", vsf::VsfType::hR(new_pin.to_vec()));
+        self.core.settings_set("profile.avatar_pin", vsf::VsfType::hR(new_pin.to_vec()));
         self.publish_avatar_pin();
         let avatar_pin = Some(new_pin);
         // Sibling ding: bump the fleet-synced avatar stamp so the fstate event wakes the fleet and their next avatar sync pulls the fresh copy. Bumped at SET time — a sibling racing the upload just gets the old copy once and heals on the next sync (newest-wins).
-        self.settings_set(
+        self.core.settings_set(
             "profile.avatar_ts",
             vsf::VsfType::e(vsf::types::EtType::e6(vsf::eagle_time_oscillations())),
         );

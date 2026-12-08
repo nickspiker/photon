@@ -123,7 +123,7 @@ impl PhotonApp {
     fn save_my_gripes(&mut self) {
         let Some(bytes) = encode_mine(&self.my_gripes) else { return };
         let now = vsf::eagle_time_oscillations();
-        if self.ensure_fleet_settings() {
+        if self.core.ensure_fleet_settings() {
             let fs = self.core.fleet_settings.as_mut().unwrap();
             if fs.linked(MINE_KEY) {
                 fs.set_link(MINE_KEY, false, now);
@@ -227,7 +227,7 @@ impl PhotonApp {
     pub(super) fn set_ideas_ticker(&mut self, on: bool) {
         self.ideas_ticker = on;
         let now = vsf::eagle_time_oscillations();
-        if self.ensure_fleet_settings() {
+        if self.core.ensure_fleet_settings() {
             let fs = self.core.fleet_settings.as_mut().unwrap();
             if fs.linked(TICKER_KEY) {
                 fs.set_link(TICKER_KEY, false, now);

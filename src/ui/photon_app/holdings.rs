@@ -287,7 +287,7 @@ impl PhotonApp {
         let served: Vec<HoldingsServe> = self.core.holdings_serve_rx.try_iter().collect();
         for s in served {
             if s.pull {
-                self.holdings_start_pull_job(s);
+                self.core.holdings_start_pull_job(s);
             } else {
                 self.core.holdings_send_missing(s.nonce, s.to, s.addr, &s.missing);
             }
@@ -408,16 +408,13 @@ impl super::app_core::Core {
             Err(e) => crate::logf!("HOLDINGS: answer build failed: {}", e),
         }
     }
-}
-
-impl PhotonApp {
 
     /// SIBLING: a pull's probe landed — fetch every missing hash a row here points at, from the leaver first ([`Self::attach_fetch`] ranks `attach_fetch_prefer` ahead of everyone), and answer at once with where we stand.
     fn holdings_start_pull_job(&mut self, s: HoldingsServe) {
         // Every (blob, contact) in order, sorted once with the first contact kept per blob (inserting one by one into the sorted map was quadratic).
         let mut pairs: Vec<([u8; 32], usize)> = Vec::new();
-        for ci in 0..self.core.contacts.len() {
-            let Some(conv) = self.core.conv_of(ci) else { continue };
+        for ci in 0..self.contacts.len() {
+            let Some(conv) = self.conv_of(ci) else { continue };
             for m in conv.messages.iter().filter(|m| !m.deleted) {
                 if let Some(f) = m.file.as_ref() {
                     pairs.push((f.addr(), ci));
@@ -431,9 +428,9 @@ impl PhotonApp {
         let mut job = PullJob { leaver: s.to, addr: s.addr, nonce: s.nonce, pending: SortedSet::new(), missing: s.missing.iter().copied().collect(), total: 0, landed: 0 };
         for h in &s.missing {
             let Some(&sci) = row_of.get(h) else { continue };
-            self.core.attach_fetch_prefer.insert(*h, s.to);
+            self.attach_fetch_prefer.insert(*h, s.to);
             // A fetch already rotating thru other candidates starts over, so its first ask goes to the leaver.
-            self.core.attach_fetch_inflight.remove(h);
+            self.attach_fetch_inflight.remove(h);
             job.pending.insert(*h);
             self.attach_fetch(sci, h);
         }
@@ -445,15 +442,12 @@ impl PhotonApp {
             job.total,
             s.missing.len() - job.total
         );
-        self.core.holdings_send_missing(s.nonce, s.to, s.addr, &s.missing);
+        self.holdings_send_missing(s.nonce, s.to, s.addr, &s.missing);
         if !job.pending.is_empty() {
-            self.core.holdings_pulls.push(job);
+            self.holdings_pulls.push(job);
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// SIBLING: a fetched blob is stored (`landed`) or its fetch was let go — settle it in every pull job, re-answer the leaver now and then (about thirty-two answers per pull, plus the last), and retire finished jobs.
     pub(super) fn holdings_pull_settled(&mut self, hash: &[u8; 32], landed: bool) {
         self.attach_fetch_prefer.remove(hash);
@@ -550,7 +544,7 @@ impl PhotonApp {
         let safe = view(self.core.holdings_check.as_ref(), &self.core.contacts).is_some_and(|s| matches!(s.view, HoldingsView::Safe));
         if safe {
             crate::log("HOLDINGS: every item has a second home — sending the departure request");
-            self.set_release_when_copied(false);
+            self.core.set_release_when_copied(false);
             self.request_fleet_departure(1);
         }
         safe
@@ -561,7 +555,7 @@ impl PhotonApp {
     pub(super) fn holdings_copy_then_release_tap(&mut self) {
         if self.core.release_when_copied {
             crate::log("HOLDINGS: copy-then-release cancelled — this device stays");
-            self.set_release_when_copied(false);
+            self.core.set_release_when_copied(false);
             if let Some(c) = self.core.holdings_check.as_mut() {
                 c.pull = None;
             }
@@ -575,31 +569,31 @@ impl PhotonApp {
 
     /// The removal is confirmed with the handle and held: copy what exists only here to the most complete sibling, then release by itself.
     pub(super) fn holdings_copy_then_release_begin(&mut self) {
-        self.set_release_when_copied(true);
+        self.core.set_release_when_copied(true);
         if !self.core.holdings_pull_start() {
             self.holdings_release_if_safe();
-        }
-    }
-
-    /// Persist the copy-then-release flag (device-local: it is THIS device that waits to leave).
-    pub(super) fn set_release_when_copied(&mut self, on: bool) {
-        self.core.release_when_copied = on;
-        if !self.ensure_fleet_settings() {
-            return;
-        }
-        let now = vsf::eagle_time_oscillations();
-        let fs = self.core.fleet_settings.as_mut().unwrap();
-        if fs.linked(RELEASE_WHEN_COPIED) {
-            fs.set_link(RELEASE_WHEN_COPIED, false, now);
-        }
-        if fs.set(RELEASE_WHEN_COPIED, vsf::VsfType::u0(on), now) {
-            self.core.persist_and_push_settings();
         }
     }
 
 }
 
 impl super::app_core::Core {
+    /// Persist the copy-then-release flag (device-local: it is THIS device that waits to leave).
+    pub(super) fn set_release_when_copied(&mut self, on: bool) {
+        self.release_when_copied = on;
+        if !self.ensure_fleet_settings() {
+            return;
+        }
+        let now = vsf::eagle_time_oscillations();
+        let fs = self.fleet_settings.as_mut().unwrap();
+        if fs.linked(RELEASE_WHEN_COPIED) {
+            fs.set_link(RELEASE_WHEN_COPIED, false, now);
+        }
+        if fs.set(RELEASE_WHEN_COPIED, vsf::VsfType::u0(on), now) {
+            self.persist_and_push_settings();
+        }
+    }
+
     /// The flag as stored (absent = off), read where settings apply.
     pub(super) fn load_release_when_copied(&mut self) {
         self.release_when_copied = self

@@ -759,9 +759,9 @@ impl PhotonApp {
                 }
                 Action::NfcServe(salt) => self.depart_nfc_serve = salt.map(|s| crate::network::pairing_nfc::serve_guard(&s)),
                 Action::Persist => self.depart_persist(),
-                Action::RecordDenied { leaver, salt, t } => self.record_depart_denied(&leaver, &salt, t),
+                Action::RecordDenied { leaver, salt, t } => self.core.record_depart_denied(&leaver, &salt, t),
                 Action::RecordReleased { device } => {
-                    self.settings_set(&format!("fleet.released.{}", hex::encode(device)), vsf::VsfType::ke(device.to_vec()));
+                    self.core.settings_set(&format!("fleet.released.{}", hex::encode(device)), vsf::VsfType::ke(device.to_vec()));
                     self.core.fleet_retired.retain(|d| d != &device);
                 }
                 Action::PushChain { to } => self.core.push_own_chain_to(to),
@@ -937,18 +937,14 @@ impl super::app_core::Core {
             .flat_map(|b| Self::decode_depart_denied(&b))
             .collect()
     }
-}
-
-impl PhotonApp {
 
     /// Remember a denied departure request on THIS device's single-writer key, persisted and pushed at once like every setting.
     fn record_depart_denied(&mut self, leaver: &[u8; 32], salt: &[u8; 32], t: i64) {
-        let Some(pk) = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else {
+        let Some(pk) = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else {
             return;
         };
         let key = format!("{DEPART_DENIED_PREFIX}{}", hex::encode(&pk[..8]));
         let mut list: Vec<([u8; 32], [u8; 32], i64)> = self
-            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective(&key))
@@ -964,9 +960,6 @@ impl PhotonApp {
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// A departure request from a sibling arrived, checked and not denied: tell the person. The OS notification (where the platform has one) opens the Fleet page with the request's Approve and Deny ready; the toast covers an attended window.
     pub(super) fn notify_departure_request(&mut self, name: &str, salt: &[u8; 32]) {
         let body = tr(fgtw::text::Msg::DepartureApproval(name)).into_owned();
@@ -1065,7 +1058,7 @@ impl PhotonApp {
                 }
                 // Releasing NOW overrides a pending copy-then-release.
                 if self.core.release_when_copied {
-                    self.set_release_when_copied(false);
+                    self.core.set_release_when_copied(false);
                 }
                 self.release_confirmed_close();
             }
@@ -1094,7 +1087,7 @@ impl PhotonApp {
         if !matches!(self.depart.as_ref().map(|m| m.removal()), Some(fgtw::flow::depart::Removal::Held { .. })) {
             crate::log("SECURITY: no removal confirmed with the handle is held; the departure is not sent");
             if self.core.release_when_copied {
-                self.set_release_when_copied(false);
+                self.core.set_release_when_copied(false);
             }
             return;
         }
@@ -2763,7 +2756,7 @@ impl PhotonApp {
     /// Settings fold first (global newest-wins, device newest-copy-wins), then the roster by its CRDT; when ours holds what the incoming state lacks, the sender gets ours back (a sibling directly, the slot by a backup push).
     pub(super) fn adopt_fleet_state(&mut self, state: fgtw::fstate::FleetState, from: Option<[u8; 32]>) -> bool {
         // Settings layers fold in first (global LWW + device newest-copy-wins); a change persists and takes effect on the next read of each key — a sibling's toggle lands here.
-        if self.ensure_fleet_settings() {
+        if self.core.ensure_fleet_settings() {
             let changed = self
                 .core
                 .fleet_settings
@@ -2922,28 +2915,27 @@ impl super::app_core::Core {
             crate::log_err!(tx.send(result), "the fleet state pull result to the UI thread");
         });
     }
-}
-
-impl PhotonApp {
 
     /// Lazily load the linked-settings cache (needs storage + our device pubkey). Returns whether it's available.
     pub(super) fn ensure_fleet_settings(&mut self) -> bool {
-        if self.core.fleet_settings.is_some() {
+        if self.fleet_settings.is_some() {
             return true;
         }
-        let (Some(storage), Some(kp)) = (self.core.storage.as_ref(), self.core.device_keypair.as_ref())
+        let (Some(storage), Some(kp)) = (self.storage.as_ref(), self.device_keypair.as_ref())
         else {
             return false;
         };
-        self.core.fleet_settings = Some(crate::storage::fleet_settings::load_fleet_settings(
+        self.fleet_settings = Some(crate::storage::fleet_settings::load_fleet_settings(
             storage,
             kp.public.to_bytes(),
         ));
-        self.apply_settings_to_ui(); // also syncs the render-edge dozenal mirror
-        self.publish_profile_name();
-        self.publish_avatar_pin();
+        // The view takes the loaded values into its widgets, and the profile is published, at the app's next drain (CoreEvent::SettingsLoaded).
+        self.events.push(super::app_core::CoreEvent::SettingsLoaded);
         true
     }
+}
+
+impl PhotonApp {
 
     /// The fleet device inventory for the Fleet settings page: this device first, then our other devices (sibling contacts). Each entry is `(device_pubkey, is_self, is_online, name)`. Reuses phase-1's sibling reconcile as the live inventory (`current_members(own_hp)` is the authority; reconcile keeps the sibling set == fleet-minus-this-device) — no synchronous network fetch on render. Name = the canonical `device_name_default` (two voca words from the device PUBLIC key + our identity seed), the SAME function the pairing screen uses, so a device shows the same name here, on its own pairing screen, and on every other device in THIS fleet (a handed-off device gets a fresh name in the new owner's fleet).
     /// Rows for the Fleet page: `(pubkey, is_self, online, retired, name, link)`. Current members first (self, then siblings), then the retired inventory — signed out, brand still ours (`fleet_retired`, refreshed on page entry).
@@ -3041,7 +3033,7 @@ impl PhotonApp {
     /// Refresh the Fleet page's retired rows: chain history minus current members minus the `fleet.released` set (brands the owner already freed). Synchronous fetch, page-entry only — same style as the last-member gate. A fetch failure just hides the rows this visit (release is idempotent; nothing is lost).
     pub(super) fn refresh_fleet_retired(&mut self) {
         // A key move leaves the name on the old key; the hardware's plate carries it to the new one (carry_machine_names_by_plate).
-        self.carry_machine_names_by_plate();
+        self.core.carry_machine_names_by_plate();
         self.fleet_release_armed = None;
         self.fleet_lock_armed = None;
         self.fleet_unlock_armed = None;
@@ -3204,7 +3196,7 @@ impl PhotonApp {
             }
         }
         // Unlock lifecycle: ack our own row-clear + GC fully-acknowledged markers (Nick 2026-09-02) — runs AFTER the clearing above so an ack always means "this device has forgiven".
-        self.ack_unlock_tombstones();
+        self.core.ack_unlock_tombstones();
         // Persisted rows count too: at boot the settings cache may not have loaded yet, but a row flagged in a previous session must keep its refusal from the first tick.
         for c in self
             .core
@@ -3292,7 +3284,7 @@ impl PhotonApp {
     pub(super) fn revoke_device(&mut self, pk: [u8; 32]) {
         // PER-KEY write, never read-union-write on one blob: two devices locking DIFFERENT pubkeys concurrently each unioned old+own into the same LWW key and one lock was DROPPED — a stolen device stayed trusted on part of the fleet until someone re-locked. Distinct keys commute under merge_global_settings, so a lock can no longer lose a race.
         if !self.core.fleet_locked_members().contains(&pk) {
-            self.settings_set(
+            self.core.settings_set(
                 &format!("fleet.locked.{}", hex::encode(pk)),
                 vsf::VsfType::ke(pk.to_vec()),
             );
@@ -3310,7 +3302,7 @@ impl PhotonApp {
     /// Re-admission is a GROW: the compliance rotation mints the next epoch including the freshly-eligible device; no shrink semantics involved.
     pub(super) fn reinstate_fleet_device(&mut self, pk: [u8; 32], name: &str) {
         // Value-level tombstone, honestly typed: u0(false) = "not locked". It never parses as a key, so it drops out of pubkey_set_union, and LWW carries the reversal fleet-wide.
-        self.settings_set(
+        self.core.settings_set(
             &format!("fleet.locked.{}", hex::encode(pk)),
             vsf::VsfType::u0(false),
         );
@@ -3352,21 +3344,18 @@ impl super::app_core::Core {
             }
         });
     }
-}
-
-impl PhotonApp {
 
     /// UNLOCK-MARKER LIFECYCLE (Nick 2026-09-02: "once my whole fleet re-rolls keys and increments to device total, clear the marker"): every device that has (a) processed an unlock tombstone — its persisted locked rows cleared — and (b) holds the re-grown fleet key (implied: fstate writes SEAL under the current key, so writing the ack proves possession) writes a per-device ack `fleet.unlockack.<pk>.<device>`. When every CURRENT member (self + un-retired, un-locked sibling rows) has acked, the tombstone has finished its job — no device can regress — and ANY member may garbage-collect the `fleet.locked.<pk>` marker plus the acks via entry-level tombstones. A member that slept thru the cycle blocks GC until it returns, clears its row, and acks — exactly the safety the persist-forever rule bought, now with an exit.
     pub(super) fn ack_unlock_tombstones(&mut self) {
-        let tombs = self.core.unlocked_tombstones();
+        let tombs = self.unlocked_tombstones();
         if tombs.is_empty() {
             return;
         }
-        let Some(our_dev) = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else {
+        let Some(our_dev) = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else {
             return;
         };
         let mut members: Vec<[u8; 32]> = vec![our_dev];
-        for c in self.core.contacts.iter().filter(|c| c.is_sibling && !c.locked_out) {
+        for c in self.contacts.iter().filter(|c| c.is_sibling && !c.locked_out) {
             if let Some(k) = c.device_key() {
                 if !members.contains(&k) {
                     members.push(k);
@@ -3378,7 +3367,6 @@ impl PhotonApp {
             let pk_hex = hex::encode(pk);
             let our_ack = format!("fleet.unlockack.{}.{}", pk_hex, hex::encode(our_dev));
             let have_ours = self
-                .core
                 .fleet_settings
                 .as_ref()
                 .and_then(|fs| fs.effective(&our_ack))
@@ -3389,7 +3377,6 @@ impl PhotonApp {
             // Count DISTINCT acked devices among current members.
             let prefix = format!("fleet.unlockack.{}.", pk_hex);
             let acked: Vec<[u8; 32]> = self
-                .core
                 .fleet_settings
                 .as_ref()
                 .map(|fs| {
@@ -3402,7 +3389,7 @@ impl PhotonApp {
                 })
                 .unwrap_or_default();
             if members.iter().all(|m| acked.contains(m)) {
-                if let Some(fs) = self.core.fleet_settings.as_mut() {
+                if let Some(fs) = self.fleet_settings.as_mut() {
                     let mut cleared = fs.tombstone_key(&format!("fleet.locked.{pk_hex}"), now);
                     for dev in &acked {
                         cleared |= fs.tombstone_key(
@@ -3416,16 +3403,13 @@ impl PhotonApp {
                             crate::fp(&pk),
                             members.len()
                         );
-                        self.core.persist_and_push_settings();
+                        self.persist_and_push_settings();
                     }
                 }
             }
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// Emptied per-key lock entries — devices the fleet has UNLOCKED (the value-level tombstones `reinstate_fleet_device` writes). The pubkey rides the key's hex suffix since the value is deliberately empty.
     pub(super) fn unlocked_tombstones(&self) -> Vec<[u8; 32]> {
         let Some(fs) = self.fleet_settings.as_ref() else {

@@ -58,9 +58,12 @@ impl PhotonApp {
             .collect()
     }
 
+}
+
+impl super::app_core::Core {
     /// A message's marks at send: the tagged links stashed from the compose box (if this send is the compose send) plus every detected bare URL that does not overlap one, validated against the text.
-    pub(super) fn marks_for_send(&mut self, text: &str) -> Vec<crate::types::MessageMark> {
-        let mut marks = std::mem::take(&mut self.compose_tagged_marks);
+    pub(super) fn marks_for_send(text: &str, tagged: Vec<crate::types::MessageMark>) -> Vec<crate::types::MessageMark> {
+        let mut marks = tagged;
         for m in crate::types::detect_url_marks(text) {
             if marks.iter().any(|t| t.start < m.start + m.len && m.start < t.start + t.len) {
                 continue;
@@ -70,6 +73,9 @@ impl PhotonApp {
         marks.sort_by_key(|m| m.start);
         crate::types::valid_marks(text, &marks)
     }
+}
+
+impl PhotonApp {
 
     pub(super) fn submit_message(&mut self) {
         // ONE COMPOSE BOX for every conversation, any size (docs/conversations.md Phase 2).
@@ -131,8 +137,8 @@ impl PhotonApp {
         // An armed custom reaction takes the typed text (capped short — it's a reaction, not a message) as the glyph.
         if let Some(target) = self.compose_react_to.take() {
             let glyph: String = text.chars().take(8).collect();
-            if self.send_row(id, &glyph, Some((crate::types::RefKind::React, target)), None) {
-                self.stamp_react_used(&glyph);
+            if self.core.send_row(id, &glyph, Some((crate::types::RefKind::React, target)), None, Vec::new()) {
+                self.core.stamp_react_used(&glyph);
             }
             if let Some(tb) = self.message_textbox.as_mut() {
                 tb.clear();
@@ -155,10 +161,9 @@ impl PhotonApp {
                 // A sibling conversation IS the bridge terminal, and a command is marked by TYPE, never sniffed from content (the 2026-08-23 rule): the host runs exactly the rows carrying BridgeCmd.
                 sibling.map(|_| (crate::types::RefKind::BridgeCmd, 0))
             });
-        // Tagged links leave with the text: captured from the box BEFORE it clears, consumed by marks_for_send inside the send below.
-        self.compose_tagged_marks = self.take_compose_tagged_marks();
-        self.send_row(id, &text, reference, None);
-        self.compose_tagged_marks.clear();
+        // Tagged links leave with the text: captured from the box BEFORE it clears and handed to the send as its marks.
+        let tagged = self.take_compose_tagged_marks();
+        self.core.send_row(id, &text, reference, None, tagged);
         if let Some(tb) = self.message_textbox.as_mut() {
             tb.clear();
         }
@@ -166,6 +171,9 @@ impl PhotonApp {
         self.pending_input_reset = true;
     }
 
+}
+
+impl super::app_core::Core {
     /// Encrypt + send + persist one chat message to `contact_idx` over the friendship chain, appending an outgoing bubble only when `!suppress_bubble`. Returns `true` if the message was dispatched to the network (so callers like the chain-weave probe only latch `probe_sent` on an actual send, and retry next cycle if the contact had no address yet). This is the reusable core factored out of the old open-contact send: it works for ANY contact index (not just `active_contact`), so the hidden chain-weave probe can ride the exact same ratchet path with its UI suppressed. Chain math (`prepare_send`, salt/advance) is untouched — the probe is a normal message whose only difference is a reserved marker content and a hidden bubble.
     pub(super) fn send_chain_message(
         &mut self,
@@ -178,18 +186,15 @@ impl PhotonApp {
         let ci = contact_idx;
         // A suppressed send (the hidden chain-weave probe) shows no UI — wire half only.
         if suppress_bubble {
-            return self.core.chain_transmit(ci, text, crate::network::time_base::stamp_osc(), reference, bridge.as_ref());
+            return self.chain_transmit(ci, text, crate::network::time_base::stamp_osc(), reference, bridge.as_ref());
         }
         // The contact's conversation (a pair, our notes, a fleet sibling's), materialized on first touch, then the one send.
-        let Some(id) = self.core.conv_mut_of(ci).map(|v| v.id()) else {
+        let Some(id) = self.conv_mut_of(ci).map(|v| v.id()) else {
             return false;
         };
-        self.send_row(id, text, reference, bridge)
+        self.send_row(id, text, reference, bridge, Vec::new())
     }
 
-}
-
-impl super::app_core::Core {
     /// Our own party in a conversation: the identity party for a roster conversation and for anyone we befriended, the device-derived pid in our own fleet's conversations.
     pub(super) fn our_pid_in(&self, id: crate::types::ConversationId) -> Option<crate::types::conversation::PartyId> {
         if self.roster_id_of(id).is_some() {
@@ -198,36 +203,33 @@ impl super::app_core::Core {
         let ci = self.pair_contact_of(id)?;
         self.our_party_id(&self.contacts[ci])
     }
-}
-
-impl PhotonApp {
 
     /// THE ONE SEND, any size (docs/conversations.md Phase 2): the row lands at once (its bubble shows before anything else happens), and its wire half rides the next frame (`drain_pending_sends`). A conversation with nobody else in it is delivered by its durable write, which is what delivery to an empty set means. `bridge` stamps a fleet terminal row's own wire truth on it.
-    pub(super) fn send_row(&mut self, id: crate::types::ConversationId, text: &str, reference: Option<(crate::types::RefKind, i64)>, bridge: Option<crate::network::message_package::BridgeWire>) -> bool {
+    pub(super) fn send_row(&mut self, id: crate::types::ConversationId, text: &str, reference: Option<(crate::types::RefKind, i64)>, bridge: Option<crate::network::message_package::BridgeWire>, tagged: Vec<crate::types::MessageMark>) -> bool {
         // A derived conversation materializes on its first touch.
-        if self.core.conv_by_id(id).is_none() {
-            if let Some(ci) = self.core.pair_contact_of(id) {
+        if self.conv_by_id(id).is_none() {
+            if let Some(ci) = self.pair_contact_of(id) {
                 // Called for its side effect: materializing the conversation; the borrow it hands back is not needed here.
-                self.core.conv_mut_of(ci);
+                self.conv_mut_of(ci);
             }
         }
-        let Some(us) = self.core.our_pid_in(id) else {
+        let Some(us) = self.our_pid_in(id) else {
             return false;
         };
-        let remotes = self.core.members_of(id).iter().filter(|p| **p != us).count();
+        let remotes = self.members_of(id).iter().filter(|p| **p != us).count();
         // A reaction/edit targets an EXISTING row — inserting its referencing row must not yank the view to the bottom (the target the user is looking at may be far up the stream).
         let quiet = matches!(reference, Some((crate::types::RefKind::Edit | crate::types::RefKind::React, _)));
         // CORRECTED time, not the system clock: this stamp is the row's identity AND its sort key on every device that will ever hold it (see network::time_base).
         let ts = crate::network::time_base::stamp_osc();
         let mut msg = ChatMessage::new_with_timestamp(text.to_string(), true, ts);
-        msg.marks = self.marks_for_send(text);
+        msg.marks = Self::marks_for_send(text, tagged);
         msg.reference = reference;
         // A minted group's rows name their author, as its frames do (MoleculeWire.from).
-        if self.core.roster_id_of(id).is_some() {
+        if self.roster_id_of(id).is_some() {
             msg.author = Some(us);
         }
         // A staged attachment's typed extras land on the row BEFORE the transmit reads it (attach_send_now stages them).
-        if let Some((a, p, f)) = self.core.attach_stage.take() {
+        if let Some((a, p, f)) = self.attach_stage.take() {
             msg.attach = Some(a);
             msg.preview = p;
             msg.file = Some(f);
@@ -237,7 +239,7 @@ impl PhotonApp {
             msg.bridge_seq = bw.seq.unwrap_or(0);
             msg.bridge_exit = bw.exit;
         }
-        let Some(conv) = self.core.conv_by_id_mut(id) else {
+        let Some(conv) = self.conv_by_id_mut(id) else {
             return false;
         };
         conv.insert_message_sorted(msg);
@@ -246,18 +248,15 @@ impl PhotonApp {
         }
         if remotes == 0 {
             // WRITE-CONFIRM-THEN-SEND (2026-08-21 erasure ticket): with nobody else in the conversation the VAULT is the recipient, so the disk write IS the delivery — the row is born faint like every other send and the writer's durable verdict (drain_persist_done) flips it bright and releases the sibling push.
-            self.core.persist_conversation_signalled(id, vec![ts]);
+            self.persist_conversation_signalled(id, vec![ts]);
             return true;
         }
-        self.core.persist_conversation_async(id);
+        self.persist_conversation_async(id);
         // The wire half is DEFERRED to the next tick: the bubble above can only reach the screen when this handler returns, so running the transmit inline — crypto, chains persist, dispatch — held the frame hostage for its whole duration.
-        self.core.pending_sends.push(super::PendingSend { conv: id, text: text.to_string(), ts, reference, bridge, control: None, queued: self.core.tick_serial });
+        self.pending_sends.push(super::PendingSend { conv: id, text: text.to_string(), ts, reference, bridge, control: None, queued: self.tick_serial });
         true
     }
 
-}
-
-impl super::app_core::Core {
     /// Send a hidden CONTROL row (probe, delete, wave, era): no bubble, no row on this side — the wire half only, the control typed on the package. `eagle_time` is the frame's stamp (a wave signal's is its offer_osc).
     pub(super) fn send_control(&mut self, ci: usize, control: crate::types::RowControl, eagle_time: i64) -> bool {
         self.chain_transmit_with(ci, "", eagle_time, None, None, None, None, Some(&control))

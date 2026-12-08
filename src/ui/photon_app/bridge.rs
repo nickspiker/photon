@@ -452,25 +452,25 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// The Shell switch (`bridge.shell`): device-local, default off, flipped from this device's own Security page.
     pub(super) fn set_bridge_shell(&mut self, on: bool) {
-        self.core.bridge_shell = on;
+        self.bridge_shell = on;
         let now = vsf::eagle_time_oscillations();
         if self.ensure_fleet_settings() {
-            let fs = self.core.fleet_settings.as_mut().unwrap();
+            let fs = self.fleet_settings.as_mut().unwrap();
             if fs.linked(BRIDGE_SHELL_KEY) {
                 fs.set_link(BRIDGE_SHELL_KEY, false, now);
             }
             if fs.set(BRIDGE_SHELL_KEY, vsf::VsfType::u0(on), now) {
                 crate::logf!("SETTINGS: {} = {} (device-local)", BRIDGE_SHELL_KEY, on);
-                self.core.persist_and_push_settings();
+                self.persist_and_push_settings();
             }
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// The Shell switch, read at session start: absent = off.
     pub(super) fn load_bridge_shell(&mut self) {
         self.bridge_shell = self
@@ -506,7 +506,7 @@ impl PhotonApp {
                 delta: true,
                 ..Default::default()
             };
-            self.send_chain_message(
+            self.core.send_chain_message(
                 ci,
                 &tr(Msg::StopReceivedIdle),
                 false,
@@ -532,16 +532,19 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// The Stop button (client side, ANY platform — a phone must be able to stop a runaway build too): find the in-flight command, escalate SIGINT → SIGTERM → SIGKILL per press, and send the typed BridgeCtl row targeting it. Hidden control row; the host signals the job's own process group, so the session and its cwd survive.
     pub(super) fn bridge_send_interrupt(&mut self, ci: usize) {
-        let Some(t) = self.core.bridge_inflight_target(ci) else {
+        let Some(t) = self.bridge_inflight_target(ci) else {
             return;
         };
-        let level = match self.core.bridge_int {
+        let level = match self.bridge_int {
             Some((t0, l)) if t0 == t => (l + 1).min(2),
             _ => 0,
         };
-        self.core.bridge_int = Some((t, level));
+        self.bridge_int = Some((t, level));
         let sig = [2u64, 15, 9][level as usize];
         let wire = crate::network::message_package::BridgeWire {
             sig: Some(sig),
@@ -560,7 +563,7 @@ impl PhotonApp {
         );
         // THE OPERATOR'S ESCAPE (field 2026-08-26): the KILL press releases the prompt LOCALLY, depending on nobody. The offline watcher misses a FAST-restarting host (a deploy relaunches photon before the 3-timeout offline verdict), the restarted host knows nothing of the old stream, and an old-build host answers Stop with a log line the client never sees — three presses must always get the terminal back. Edge-triggered (the press), no timer; bridge_seq goes terminal so any straggler final is swallowed, and the notice says the command may well still be running.
         if level == 2 {
-            let Some(conv) = self.core.conv_mut_of(ci) else {
+            let Some(conv) = self.conv_mut_of(ci) else {
                 return;
             };
             let notice = tr(Msg::NoResponseToStop);
@@ -581,15 +584,12 @@ impl PhotonApp {
                 msg.bridge_seq = u64::MAX;
                 conv.insert_message_sorted(msg);
             }
-            self.core.bridge_int = None;
-            self.core.mark_dirty();
+            self.bridge_int = None;
+            self.mark_dirty();
             crate::log("BRIDGE: third Stop press — prompt released locally");
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// CLIENT side, any platform: a command is in flight but its HOST has gone dark — stamp the streamed row closed with a loud notice, once. The deploy case (field 2026-08-26): a self-restarting command kills the host's photon, the bridge worker and its stream die with it (the command itself survives detached), and no final can ever arrive — the client sat frozen on the first seconds of output with a Stop button that no-ops. The offline verdict is the edge; stamping `bridge_exit` ends the in-flight state idempotently (the stamp itself makes the next pass a no-op).
     pub(super) fn bridge_watch_stream_loss(&mut self) {
         let lost: Vec<(usize, i64)> = self
@@ -654,7 +654,7 @@ impl PhotonApp {
     #[cfg(all(unix, not(target_os = "android")))]
     pub(super) fn send_bridge_reset(&mut self, ci: usize) {
         // A minimal payload; the TYPED reference carries the meaning and the row is hidden either way.
-        self.send_chain_message(ci, " ", false, Some((crate::types::RefKind::BridgeReset, 0)), None);
+        self.core.send_chain_message(ci, " ", false, Some((crate::types::RefKind::BridgeReset, 0)), None);
     }
 
     /// Host received a BridgeReset (the peer opened the bridge) → drop that sibling's shell so the next command respawns fresh.
@@ -830,7 +830,7 @@ impl PhotonApp {
             if is_final {
                 // The exit-carrying delta rides the full durable path (host row + retransmit + held-row re-serve) — it is the one frame that must survive.
                 self.core.bridge_partial_inflight.remove(&e.contact);
-                let sent = self.send_chain_message(
+                let sent = self.core.send_chain_message(
                     ci,
                     &body,
                     false,
@@ -951,18 +951,15 @@ impl super::app_core::Core {
             }
         });
     }
-}
-
-impl PhotonApp {
 
     /// CLIENT tick drain: a stored drop → its announcement row, its bar, its outbound record, and the first send of every chunk.
     pub(super) fn drain_pigeon_prepared(&mut self) {
-        while let Ok(p) = self.core.pigeon_prepared_rx.try_recv() {
-            let Some(ci) = self.core.ci_of(&p.contact) else {
+        while let Ok(p) = self.pigeon_prepared_rx.try_recv() {
+            let Some(ci) = self.ci_of(&p.contact) else {
                 crate::log("PIGEON: the sibling was removed before its drop was ready — not sent");
                 continue;
             };
-            let Some(device) = self.core.contacts[ci].device_key() else {
+            let Some(device) = self.contacts[ci].device_key() else {
                 continue;
             };
             let wire = crate::network::message_package::BridgeWire {
@@ -971,16 +968,13 @@ impl PhotonApp {
             };
             self.send_chain_message(ci, &p.name, false, Some((crate::types::RefKind::BridgePigeon, 0)), Some(wire));
             // The row's bar starts empty here and fills from the host's pigeon_ack frames — the host's spool is the only truth about what has landed.
-            self.core.pigeon_progress.insert(p.hash, super::PigeonProgress { device, name: p.name.clone(), got: 0, of: p.chunks.len() as u32, at: std::time::Instant::now() });
+            self.pigeon_progress.insert(p.hash, super::PigeonProgress { device, name: p.name.clone(), got: 0, of: p.chunks.len() as u32, at: std::time::Instant::now() });
             crate::logf!("PIGEON: {} ({} bytes, {} chunk(s)) announced — the copy stays here until the host holds every chunk", p.name, p.size, p.chunks.len());
-            self.core.pigeon_outbound.insert(p.hash, super::PigeonOutbound { name: p.name, size: p.size, chunks: p.chunks, single: p.single, was_held: p.was_held });
-            self.core.dispatch_pigeon_chunks(ci, p.hash, None);
+            self.pigeon_outbound.insert(p.hash, super::PigeonOutbound { name: p.name, size: p.size, chunks: p.chunks, single: p.single, was_held: p.was_held });
+            self.dispatch_pigeon_chunks(ci, p.hash, None);
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// CLIENT: seal and send chunks of a pigeon — all of them (`which` = None, the first send) or exactly the slots a repair ask named. Every frame carries the size and the name sealed under the fleet key, so whichever lands first opens the host's spool. After a restart (no outbound record) the vault's own manifest still serves a repair; the name is then omitted (the host already has its spool).
     pub(super) fn dispatch_pigeon_chunks(&mut self, ci: usize, hash: [u8; 32], which: Option<Vec<u32>>) {
         let Some(seed) = self.messenger_root() else {
@@ -1188,42 +1182,36 @@ impl super::app_core::Core {
             bridge_wake(&wake);
         });
     }
-}
-
-impl PhotonApp {
 
     /// HOST, on the drought cadence: once per session resume every spool a previous run left (and ask for the rest); then ask again for any pigeon that stopped moving, and let go of one that never answered — saying so in its transcript.
     pub(super) fn pigeon_repair_tick(&mut self) {
-        if !self.core.pigeon_rediscovered {
-            if let Some(k) = self.core.fleet_key_cached() {
-                self.core.pigeon_rediscovered = true;
-                for (hash, dev) in self.core.pigeon_rx.rediscover(&pigeon_spool_dir(), k) {
-                    let (got, of) = self.core.pigeon_rx.progress(&hash).unwrap_or((0, 0));
-                    let name = self.core.pigeon_rx.name(&hash).unwrap_or_default().to_string();
+        if !self.pigeon_rediscovered {
+            if let Some(k) = self.fleet_key_cached() {
+                self.pigeon_rediscovered = true;
+                for (hash, dev) in self.pigeon_rx.rediscover(&pigeon_spool_dir(), k) {
+                    let (got, of) = self.pigeon_rx.progress(&hash).unwrap_or((0, 0));
+                    let name = self.pigeon_rx.name(&hash).unwrap_or_default().to_string();
                     crate::logf!("PIGEON: resumed {} from a previous session — {} of {} held, asking {} for the rest", if name.is_empty() { "a nameless spool" } else { name.as_str() }, got, of, crate::fp(&dev));
-                    self.core.pigeon_progress.insert(hash, super::PigeonProgress { device: dev, name, got, of, at: std::time::Instant::now() });
-                    self.core.send_pigeon_want(&hash);
+                    self.pigeon_progress.insert(hash, super::PigeonProgress { device: dev, name, got, of, at: std::time::Instant::now() });
+                    self.send_pigeon_want(&hash);
                 }
             }
         }
-        let (ask, gone) = self.core.pigeon_rx.stalled(std::time::Instant::now());
+        let (ask, gone) = self.pigeon_rx.stalled(std::time::Instant::now());
         for h in ask {
             crate::logf!("PIGEON: {}… stopped moving — asking for what is missing", hex::encode(&h[..4]));
-            self.core.send_pigeon_want(&h);
+            self.send_pigeon_want(&h);
         }
         for (h, name, from) in gone {
             crate::logf!("PIGEON: {} — no answer after {} asks; the spool stays on disk for the next session", name, crate::network::pigeon::MAX_REPAIR_ASKS);
-            self.core.pigeon_progress.remove(&h);
-            if let Some(ci) = self.core.contacts.iter().position(|c| c.is_sibling && c.device_key() == Some(from)) {
+            self.pigeon_progress.remove(&h);
+            if let Some(ci) = self.contacts.iter().position(|c| c.is_sibling && c.device_key() == Some(from)) {
                 let body = tr(Msg::PigeonStalled(&name)).into_owned();
                 self.send_chain_message(ci, &body, false, Some((crate::types::RefKind::BridgeOut, 0)), None);
             }
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// CLIENT: the host's word on a pigeon we dropped. Monotonic — a late or reordered ack never walks the bar back. Only a device this fleet knows may speak. WHOLE = the host holds every slot: the copy kept for repairs is shed (unless the vault held these bytes before the drop).
     pub(super) fn on_pigeon_ack(&mut self, content_hash: [u8; 32], got: u32, of: u32, from: [u8; 32]) {
         if !self.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(from)) {
@@ -1257,19 +1245,16 @@ impl super::app_core::Core {
             }
         }
     }
-}
-
-impl PhotonApp {
 
     /// Tick drain: a landed (or failed) pigeon answers the operator as a BridgeOut row naming where it landed, so the drop is confirmed in the same transcript that ran the commands.
     pub(super) fn drain_pigeon_landed(&mut self) {
         let mut landed = Vec::new();
-        while let Ok(v) = self.core.pigeon_landed_rx.try_recv() {
+        while let Ok(v) = self.pigeon_landed_rx.try_recv() {
             landed.push(v);
         }
         for (contact, res, dir) in landed {
             // The bar has done its job either way — the row that follows says where it landed, or that it did not.
-            self.core.pigeon_progress.retain(|_, pp| pp.got < pp.of);
+            self.pigeon_progress.retain(|_, pp| pp.got < pp.of);
             let body = match res {
                 Some(l) => {
                     crate::logf!("PIGEON: landed {} at {}", l.name, l.path);
@@ -1281,7 +1266,7 @@ impl PhotonApp {
                 }
             };
             // The sibling may have been removed while the pigeon finalized — the log above is then the only record.
-            if let Some(ci) = self.core.ci_of(&contact) {
+            if let Some(ci) = self.ci_of(&contact) {
                 self.send_chain_message(ci, &body, false, Some((crate::types::RefKind::BridgeOut, 0)), None);
             }
         }

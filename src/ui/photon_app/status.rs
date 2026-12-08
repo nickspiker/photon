@@ -42,11 +42,11 @@ impl PhotonApp {
         // One-shot: recover waves a crash left mid-keep (flag-guarded; a bool check per tick after).
         self.core.recover_orphan_waves();
         // A finished audio calibration posts its profile here (rare; empty = one mutex).
-        timed_drain!("audio_cal", self.drain_audio_cal());
+        timed_drain!("audio_cal", self.core.drain_audio_cal());
         timed_drain!("avatar", self.drain_avatar_downloads());
         timed_drain!("attach", self.drain_attach_installed());
-        timed_drain!("pigeon", self.drain_pigeon_landed());
-        timed_drain!("pigeon_prep", self.drain_pigeon_prepared());
+        timed_drain!("pigeon", self.core.drain_pigeon_landed());
+        timed_drain!("pigeon_prep", self.core.drain_pigeon_prepared());
         // Picked files the preparation worker finished (kind, dims, micro preview) → row + blob send.
         timed_drain!("attach_prep", self.drain_attach_prepared());
         // Decoded attachment pictures → the cache; preview wants → decode jobs / fetches.
@@ -6031,7 +6031,7 @@ impl PhotonApp {
         for (kind, nonce, sealed, sender, addr) in holdings_after {
             if kind != crate::network::fgtw::protocol::HoldingsKind::Missing {
                 self.core.holdings_serve(kind, nonce, sealed, sender, addr);
-            } else if self.space_answer(nonce, &sealed, sender) {
+            } else if self.core.space_answer(nonce, &sealed, sender) {
                 changed!();
             } else if self.holdings_answer(nonce, sealed, sender) {
                 self.core.mark_dirty();
