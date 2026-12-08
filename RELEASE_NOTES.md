@@ -6,6 +6,9 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **A conversation whose two sides drifted onto different keys heals itself.** If a friend's device had moved to newer keys that none of your online devices held, each side waited for the other and every photon both ways was silently dropped, even over a direct connection. Photon now re-keys that friendship once it has checked your own devices.
+- **The compose box cursor waves at both ends.** In a conversation it only ever showed its top wave and went dark between; it now alternates like every other text box.
+- **A group with a member who is not answering no longer spins.** Rows waiting behind it were retried every frame, costing CPU and battery; they now wait for the answer that frees a slot.
 - **macOS stops asking for the microphone, camera and local network at every update.** Photon's Mac builds were not carrying their signing certificate, so macOS treated each update as a new app. From this release they do. You will be asked once more, for the last time.
 - **Photon in the background does everything Photon on screen does.** With no window open (a phone in your pocket, or the headless daemon) it now also copies new conversation state to your other devices, publishes its own address when it moves, and runs the history catch-up. These ran only while the app was on screen.
 - **A Mac that grants the microphone for the first time mid-ring is heard.** macOS could hand Photon a dead microphone right after that first permission; Photon now notices within a second, reopens its audio, and if that still fails tells you on the wave screen to quit and reopen.

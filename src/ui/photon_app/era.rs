@@ -45,6 +45,8 @@ pub(crate) struct RepairInput {
     pub peer_era_capable: bool,
     /// A FRIEND on our retired era where a full ceremony moved us on: it cannot catch up by itself (RetiredEra::heavy).
     pub peer_stranded: bool,
+    /// The peer is AHEAD on an era that is not our pending one, and no Init of ours is out: nothing we hold made its era, so nothing minted from ours can be read there.
+    pub peer_beyond_reach: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +78,7 @@ pub(crate) fn friendship_repair(i: &RepairInput) -> RepairVerdict {
                 SiblingVerdict::Unasked => PullFleet,
                 SiblingVerdict::Asked => Hold("era_pull in flight"),
                 SiblingVerdict::NoSiblings | SiblingVerdict::AllMissed => {
-                    if i.we_own { mint(i.peer_era_capable) } else { Hold("not the era owner") }
+                    if !i.we_own { Hold("not the era owner") } else if i.peer_beyond_reach { ConsentFresh } else { mint(i.peer_era_capable) }
                 }
             },
             // A channel we cannot order against ours: ask the fleet FIRST — a sibling may hold the era the peer is on (two ceremonies out of one fleet, the 2026-09-09 phone/desktop split) — and only then is it a stranger's channel for consent.
@@ -91,6 +93,10 @@ pub(crate) fn friendship_repair(i: &RepairInput) -> RepairVerdict {
         // The fleet holds nothing newer. A peer AHEAD of us takes a ratchet from our era; a FOREIGN peer (a channel we cannot order — the same index under a different root) cannot decapsulate anything we mint from ours, so only a fresh channel reaches it (2026-09-10, Esme/Nick: the light ratchet here would have been sealed to an era Esme no longer held).
         RepairTrigger::FleetAllMissed => match i.peer {
             PeerEra::Foreign => {
+                if i.we_own { ConsentFresh } else { Hold("not the era owner") }
+            }
+            // AHEAD ON AN ERA NO DEVICE OF OURS MADE (2026-12-07, the owner's desktop and Brittany's phone): the ratchet's Init goes out on OUR era, and a peer that no longer holds it as retired drops the frame unread, while its own side waits for us as the one behind. Both waited for good and every frame both ways was dropped. The fresh channel is the one thing that reaches it, as for a foreign era.
+            PeerEra::Ahead if i.peer_beyond_reach => {
                 if i.we_own { ConsentFresh } else { Hold("not the era owner") }
             }
             _ => {
@@ -365,6 +371,7 @@ impl PhotonApp {
             _ => self.core.era_peer_seen.get(&token).map(|(_, t)| *t),
         };
         let peer_stranded = peer == PeerEra::Behind && !contact.is_sibling && chains.retired_era().is_some_and(|r| r.heavy && Some(r.tag) == seen_tag);
+        let peer_beyond_reach = peer == PeerEra::Ahead && !contact.is_sibling && chains.pending_era().is_none() && contact.era_ephemeral.is_none();
         let held = chains.era_index;
         let held_tag = chains.era_tag();
         if let RepairTrigger::StaleEraObserved { peer_index, peer_tag } = trigger {
@@ -385,8 +392,8 @@ impl PhotonApp {
         let we_own = contact.ceremony_owner.map_or(true, |o| Some(o) == ours);
         let capable = contact.peer_era_capable;
         let fp = crate::fp(&contact.handle_proof);
-        let verdict = friendship_repair(&RepairInput { trigger, peer, siblings, we_own, peer_era_capable: capable, peer_stranded });
-        let line = format!("{trigger:?} peer={peer:?} stranded={peer_stranded} siblings={siblings:?} own={we_own} capable={capable} → {verdict:?}");
+        let verdict = friendship_repair(&RepairInput { trigger, peer, siblings, we_own, peer_era_capable: capable, peer_stranded, peer_beyond_reach });
+        let line = format!("{trigger:?} peer={peer:?} stranded={peer_stranded} beyond={peer_beyond_reach} siblings={siblings:?} own={we_own} capable={capable} → {verdict:?}");
         crate::logf!("ERA: {} {}", fp, line);
         match verdict {
             RepairVerdict::PullFleet => {
@@ -875,7 +882,7 @@ mod tests {
     use super::*;
 
     fn input(trigger: RepairTrigger, peer: PeerEra, siblings: SiblingVerdict, we_own: bool, capable: bool) -> RepairInput {
-        RepairInput { trigger, peer, siblings, we_own, peer_era_capable: capable, peer_stranded: false }
+        RepairInput { trigger, peer, siblings, we_own, peer_era_capable: capable, peer_stranded: false, peer_beyond_reach: false }
     }
 
     /// A friend stranded on an era a ceremony retired is re-keyed by the owner (fresh), never left holding; a non-owner still holds; a peer merely behind a light ratchet still holds.
@@ -923,6 +930,12 @@ mod tests {
         }
         assert_eq!(friendship_repair(&input(RepairTrigger::FleetAllMissed, PeerEra::Ahead, SiblingVerdict::AllMissed, true, true)), RepairVerdict::LightRatchet);
         assert!(matches!(friendship_repair(&input(RepairTrigger::FleetAllMissed, PeerEra::Ahead, SiblingVerdict::AllMissed, false, true)), RepairVerdict::Hold(_)));
+        // Ahead on an era nothing of ours made: the ratchet cannot be read there, so the owner opens the fresh channel; a non-owner still holds; with no siblings the same on the first sighting.
+        let beyond = |trigger, siblings, we_own| RepairInput { trigger, peer: PeerEra::Ahead, siblings, we_own, peer_era_capable: true, peer_stranded: false, peer_beyond_reach: true };
+        assert_eq!(friendship_repair(&beyond(RepairTrigger::FleetAllMissed, SiblingVerdict::AllMissed, true)), RepairVerdict::ConsentFresh);
+        assert!(matches!(friendship_repair(&beyond(RepairTrigger::FleetAllMissed, SiblingVerdict::AllMissed, false)), RepairVerdict::Hold(_)));
+        assert_eq!(friendship_repair(&beyond(RepairTrigger::StaleEraObserved { peer_index: 2, peer_tag: 7 }, SiblingVerdict::NoSiblings, true)), RepairVerdict::ConsentFresh);
+        assert_eq!(friendship_repair(&beyond(RepairTrigger::StaleEraObserved { peer_index: 2, peer_tag: 7 }, SiblingVerdict::Unasked, true)), RepairVerdict::PullFleet);
         // A foreign peer after the fleet missed: nothing minted from our era can reach it — the fresh channel, owner only.
         assert_eq!(friendship_repair(&input(RepairTrigger::FleetAllMissed, PeerEra::Foreign, SiblingVerdict::AllMissed, true, true)), RepairVerdict::ConsentFresh);
         assert!(matches!(friendship_repair(&input(RepairTrigger::FleetAllMissed, PeerEra::Foreign, SiblingVerdict::AllMissed, false, true)), RepairVerdict::Hold(_)));
