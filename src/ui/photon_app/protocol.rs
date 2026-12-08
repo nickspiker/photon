@@ -282,11 +282,11 @@ impl PhotonApp {
                 { needs_redraw = true; self.core.note_redraw(); }
             }
             // Deferred wire half of sends whose bubbles rendered last frame.
-            if self.drain_pending_sends() {
+            if self.core.drain_pending_sends() {
                 { needs_redraw = true; self.core.note_redraw(); }
             }
             // GROUP posts (docs/molecules.md step 4): chat rows and control rows, same frame fence, fanned to every standing member.
-            if self.drain_molecule_posts() {
+            if self.core.drain_molecule_posts() {
                 { needs_redraw = true; self.core.note_redraw(); }
             }
         }
@@ -773,7 +773,7 @@ impl PhotonApp {
         if let Some((true, checked)) = unattended_toggle {
             // Revert the box to the true current state; the modal owns the real change.
             if let Some(cb) = self.settings_unattended_check.as_mut() {
-                cb.set_checked(Self::unattended_enabled());
+                cb.set_checked(super::app_core::Core::unattended_enabled());
             }
             self.unattended_confirm = Some(checked); // target_on = where the flip wanted to go
             self.unattended_confirm_failed = false;
@@ -1244,7 +1244,7 @@ impl PhotonApp {
             }
             // A fold landed: roster records parked on a fold we did not hold get their verdict again (verify-or-withhold, docs/conversations.md Phase 0).
             if !self.core.molecule_parked.is_empty() {
-                self.remerge_parked_records();
+                self.core.remerge_parked_records();
                 { needs_redraw = true; self.core.note_redraw(); }
             }
         }
@@ -1539,7 +1539,7 @@ impl PhotonApp {
         self.drain_keep();
         // Every friend holds a bond beside its conversation (docs/conversations.md §7): split the missing ones on the edge the registry moved.
         self.core.ensure_bonds();
-        if self.drain_wave_keep() {
+        if self.core.drain_wave_keep() {
             shown = true;
         }
         self.drain_route_reports();

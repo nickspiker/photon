@@ -341,9 +341,6 @@ impl super::app_core::Core {
             .map(|s| crate::network::fgtw::fleet::device_name_default(device, &s.identity_seed))
             .unwrap_or_else(|| tr(fgtw::text::Msg::ADevice).into_owned())
     }
-}
-
-impl PhotonApp {
 
     /// The AddDevice screen's status line from the Add machine's view (the pick, an add under way, the words typed so far, or contention), and whether it names a typo (drawn red).
     /// Takes the view and the identity seed rather than `self`, so the render can call it while it holds the chrome.
@@ -380,6 +377,9 @@ impl PhotonApp {
             _ => (tr(M::TypeWords).into_owned(), false),
         }
     }
+}
+
+impl PhotonApp {
 
     /// What the Add machine says the person should be told.
     fn add_note(&mut self, n: fgtw::flow::Note) {
@@ -880,6 +880,9 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Encode a list of denied departure requests as one TYPED VSF field: (ke leaver, hb salt, e6 consent stamp) per request, the `encode_react_recent` discipline.
     fn encode_depart_denied(list: &[([u8; 32], [u8; 32], i64)]) -> Vec<u8> {
         use vsf::schema::section::FieldValue;
@@ -924,7 +927,7 @@ impl PhotonApp {
 
     /// Every departure request refused anywhere in the fleet: the union of every device's denied list (fleet-synced settings), for the Depart machine.
     pub(super) fn depart_denied_union(&self) -> Vec<([u8; 32], [u8; 32], i64)> {
-        let Some(fs) = self.core.fleet_settings.as_ref() else {
+        let Some(fs) = self.fleet_settings.as_ref() else {
             return Vec::new();
         };
         fs.global
@@ -934,6 +937,9 @@ impl PhotonApp {
             .flat_map(|b| Self::decode_depart_denied(&b))
             .collect()
     }
+}
+
+impl PhotonApp {
 
     /// Remember a denied departure request on THIS device's single-writer key, persisted and pushed at once like every setting.
     fn record_depart_denied(&mut self, leaver: &[u8; 32], salt: &[u8; 32], t: i64) {
@@ -947,13 +953,13 @@ impl PhotonApp {
             .as_ref()
             .and_then(|fs| fs.effective(&key))
             .and_then(crate::storage::fleet_settings::as_bytes)
-            .map(|b| Self::decode_depart_denied(&b))
+            .map(|b| super::app_core::Core::decode_depart_denied(&b))
             .unwrap_or_default();
         if list.iter().any(|(l, s, dt)| l == leaver && s == salt && *dt == t) {
             return;
         }
         list.push((*leaver, *salt, t));
-        if !self.settings_set(&key, vsf::VsfType::hR(Self::encode_depart_denied(&list))) {
+        if !self.settings_set(&key, vsf::VsfType::hR(super::app_core::Core::encode_depart_denied(&list))) {
             crate::logf!("FLEET: the deny of {}'s request {} could not be written to settings", crate::fp(leaver), hex::encode(&salt[..4]));
         }
     }
@@ -3743,10 +3749,10 @@ mod tests {
     #[test]
     fn depart_denied_list_round_trips() {
         let list = vec![([1u8; 32], [2u8; 32], 9_999i64), ([3u8; 32], [4u8; 32], -5i64)];
-        let blob = PhotonApp::encode_depart_denied(&list);
-        assert_eq!(PhotonApp::decode_depart_denied(&blob), list);
-        assert!(PhotonApp::decode_depart_denied(&[]).is_empty());
+        let blob = super::app_core::Core::encode_depart_denied(&list);
+        assert_eq!(super::app_core::Core::decode_depart_denied(&blob), list);
+        assert!(super::app_core::Core::decode_depart_denied(&[]).is_empty());
         let other = vsf::schema::section::FieldValue::new("recent", vec![vsf::VsfType::ke(vec![1u8; 32])]).flatten();
-        assert!(PhotonApp::decode_depart_denied(&other).is_empty());
+        assert!(super::app_core::Core::decode_depart_denied(&other).is_empty());
     }
 }

@@ -36,7 +36,7 @@ impl PhotonApp {
         // The camera worker's answer: a sender to install, or why not (one try_recv while a camera opens, nothing otherwise).
         timed_drain!("beam_open", self.drain_beam_open());
         // Ring-lease heartbeat: caller beats the offer ~1s, the answering side lapses a stale ring ~3s (two atomics + a compare when idle).
-        timed_drain!("wave_ring", self.wave_ring_tick());
+        timed_drain!("wave_ring", self.core.wave_ring_tick());
         // Preview worker finished → flip the Play/Stop pill back (one atomic read when idle).
         self.tick_playback_done();
         // One-shot: recover waves a crash left mid-keep (flag-guarded; a bool check per tick after).
@@ -65,7 +65,7 @@ impl PhotonApp {
         // History pages the decrypt workers finished since last tick — merge before the arm loop so a walk's next request goes out on this tick's sweep, not the next.
         timed_drain!("history_pages", self.drain_history_pages());
         // Chain-sync blobs the open workers finished — adopt before the arm loop so this tick's replication push already carries the adopted heads.
-        timed_drain!("chain_syncs", self.drain_chain_syncs());
+        timed_drain!("chain_syncs", self.core.drain_chain_syncs());
         // Bridge command output the off-thread executor finished — reply over the chain (RefKind::BridgeOut). Zero shell work here; the exec thread did that.
         #[cfg(all(unix, not(target_os = "android")))]
         timed_drain!("bridge_out", self.drain_bridge_output());
@@ -5761,7 +5761,7 @@ impl PhotonApp {
                     break;
                 }
                 let bw = self.core.bridge_wire_for_row(ci, ts);
-                if self.chain_transmit(ci, &content, ts, reference, bw.as_ref()) {
+                if self.core.chain_transmit(ci, &content, ts, reference, bw.as_ref()) {
                     served += 1;
                     self.core.lane_reserved_rows.insert((fid, ts));
                 }
@@ -5834,7 +5834,7 @@ impl PhotonApp {
         for (token, sender_key, held_era, held_tag, ask) in chain_pull_reqs_after {
             // A sibling that does not own the ceremony handed us what it saw (bonds.rs `on_owner_ask`); the serve or miss below answers its pull as before.
             if ask != crate::network::fgtw::protocol::OwnerAsk::default() {
-                self.on_owner_ask(token, sender_key, held_tag, ask);
+                self.core.on_owner_ask(token, sender_key, held_tag, ask);
             }
             // SAME ERA = MISS (2026-09-10): fresh ceremonies all mint index 0, so "era_index >= held" served the asker its OWN era back and the pull never concluded ("era_pull in flight" for the rest of the session on Nick's phone). The asker's tag settles it: same index and same tag is the era it already holds.
             let same_era_as_asker = held_era.is_some_and(|h| {
@@ -5890,19 +5890,19 @@ impl PhotonApp {
         if owner_edge {
             self.core.recompute_ceremony_owners("presence verdict");
             // A sibling that went dark no longer counts toward an open era_pull's quorum: check them again on this edge.
-            self.conclude_era_pulls();
+            self.core.conclude_era_pulls();
         }
         // THE ERA-MISMATCH HEAL first (bonds.rs): a friend's device advertising an era our chains never held is healed by the lower party, no handshake to wait on; what it takes, the ordinary repair below leaves alone.
         let mut healed: Vec<crate::types::friendship::FriendshipId> = Vec::new();
         for (fid, device, tag) in era_heals_after {
             // A GROUP's era advert has its own heal (molecules.rs): the bond heal below only knows a contact's friendship or bond.
             if self.core.friendship_chains.iter().any(|(id, c)| *id == fid && c.molecule) {
-                self.heal_group_era_fork(fid, device, tag);
+                self.core.heal_group_era_fork(fid, device, tag);
                 healed.push(fid);
                 continue;
             }
             let friends_device = self.core.contacts.iter().any(|c| !c.is_sibling && c.knows_device(&device) && (c.friendship_id == Some(fid) || self.core.bond_chains_id(c) == Some(fid)));
-            if friends_device && self.heal_era_mismatch(fid, tag) {
+            if friends_device && self.core.heal_era_mismatch(fid, tag) {
                 healed.push(fid);
             }
         }
@@ -5910,7 +5910,7 @@ impl PhotonApp {
         for (fid, trigger) in era_triggers_after {
             // Era observations name a BOND (docs/conversations.md §7) — a conversation record's era is a mint's business, never the ratchet's.
             if let Some(ci) = self.core.contacts.iter().position(|c| !c.is_sibling && self.core.bond_chains_id(c) == Some(fid)) {
-                self.repair_dispatch(ci, trigger);
+                self.core.repair_dispatch(ci, trigger);
             }
         }
         for (hash, got, of, from) in pigeon_acks_after {
@@ -5925,7 +5925,7 @@ impl PhotonApp {
         for (token, sender_key) in chain_pull_misses_after {
             // A miss answering an era_pull means "no sibling holds a newer era" — a repair-decision input, never the wipe-debris re-key below.
             if self.core.era_pull_sent.contains_key(&token) {
-                self.era_pull_miss_from(token, sender_key);
+                self.core.era_pull_miss_from(token, sender_key);
                 continue;
             }
             // Only meaningful if WE asked (the miss broadcast reaches every sibling; non-askers drop here).
@@ -6175,7 +6175,7 @@ impl PhotonApp {
 
         // Departure frames (deferred): the Depart machine (fgtw::flow) opens each, checks its signer against the fold and the request against the fleet-wide denied list, and asks this person (an OS notification and a toast) only for a request it accepts. Denies first, so a request and its deny landing in one drain end denied.
         if !depart_frames_after.is_empty() {
-            let denied = self.depart_denied_union();
+            let denied = self.core.depart_denied_union();
             self.depart_step(fgtw::flow::Event::DeniedKnown { denied: &denied });
             depart_frames_after.sort_by_key(|(bytes, _)| fgtw::protocol::parse_depart_deny(bytes).is_err());
             for (bytes, from) in depart_frames_after {
@@ -6245,8 +6245,8 @@ impl PhotonApp {
         let came_online_ids = reoffer_after.clone();
         for id in reoffer_after {
             if let Some(ci) = self.core.contacts.iter().position(|c| c.id == id) {
-                self.reoffer_pending_bonds(ci);
-                self.heal_rootless_groups(ci);
+                self.core.reoffer_pending_bonds(ci);
+                self.core.heal_rootless_groups(ci);
             }
         }
         // A friend back online is the edge a lockout re-key waits for (era.rs): one goes, never a storm.
@@ -6302,10 +6302,10 @@ impl PhotonApp {
 
         // Chain-weave probe (deferred past the checker borrow): fire the one hidden probe for any contact that just reached CLUTCH Complete, then seal any contact whose chain is now proven both ways (their probe seen + our TX ACK-advanced). Order: probe first, then seal, so a probe+ACK that both landed in this same drain still seals in the same pass.
         for idx in chain_probe_indices {
-            self.maybe_send_chain_probe(idx);
+            self.core.maybe_send_chain_probe(idx);
         }
         for idx in chain_seal_indices {
-            self.seal_chain_if_ready(idx);
+            self.core.seal_chain_if_ready(idx);
             // ACK-ADVANCE FLUSH: the serial-send gate holds every message behind the one in flight, so the ACK that just advanced the lane is the edge that releases the next held row at the fresh chain position. No-op when nothing is held.
             self.core.resend_held_messages(idx);
         }
@@ -6334,7 +6334,7 @@ impl PhotonApp {
             self.core.relay_group_frames(gid, peer, era, &heads);
         }
         for (fid, party) in molecule_stragglers {
-            self.deliver_era_to_straggler(fid, party);
+            self.core.deliver_era_to_straggler(fid, party);
         }
         // CATCHING UP, DERIVED (settle_catching_up): the devices seen on our era first, then every group this batch touched settles from what it still holds.
         let mut touched = catching_up.clone();
@@ -6355,7 +6355,7 @@ impl PhotonApp {
         }
         // Sibling fork repair (deferred past the checker borrow): apply inbound resets first (each echoes once so the initiator converges), then fire any detector-initiated resets (mint nonce + apply + send).
         for (idx, nonce, echo) in chain_reset_apply {
-            self.apply_sibling_chain_reset(idx, nonce, echo);
+            self.core.apply_sibling_chain_reset(idx, nonce, echo);
             changed!();
         }
         if fleet_sweep_due {
@@ -6451,7 +6451,7 @@ impl PhotonApp {
         }
 
         // Reliability: per-message retransmit with exponential backoff. The came-online loop above only fires on the offline→online EDGE, so a message (or its ACK) dropped while the peer was already online would otherwise never be resent — the exact desync seen live (msg 1 ACKed, msg 2 garbage because the sender's chain never advanced on a lost ACK). This sweep runs every tick and resends any unacked pending whose backoff deadline has passed, until an ACK clears it or it exhausts its attempts.
-        self.retransmit_due_messages();
+        self.core.retransmit_due_messages();
 
         // History recovery: fire the next backfill page request for any contact mid-recovery (newest-first cursor; urgent jumps the trickle interval; in-flight expiry re-requests lost pages).
         self.core.drive_history_recovery();
@@ -6566,8 +6566,8 @@ impl PhotonApp {
             .map(|(i, _)| i)
             .collect();
         for idx in reprobe {
-            self.maybe_send_chain_probe(idx);
-            self.seal_chain_if_ready(idx);
+            self.core.maybe_send_chain_probe(idx);
+            self.core.seal_chain_if_ready(idx);
         }
 
         // Content marks the scene dirty HERE, not via the caller's return: the Android foreground SERVICE also runs this drain headless (nativeServiceTick → advance_protocol) and drops the returned bool — so a presence flip or name/pin adoption that landed while backgrounded painted nothing on resume (the field "online ring is stale until you click thru", 2026-08-08). scene_dirty is app state, so marking it at the mutation site survives the headless window and the first visible frame repaints.

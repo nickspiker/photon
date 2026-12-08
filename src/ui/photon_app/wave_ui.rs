@@ -586,7 +586,7 @@ impl PhotonApp {
             beam_opening: None,
             beam: self.beam_armed,
         });
-        if !self.send_wave_signal(ci, sig, now) {
+        if !self.core.send_wave_signal(ci, sig, now) {
             crate::log("WAVE: offer send failed (no lane) — not dialing");
             self.core.active_wave = None;
             self.core.dialed_wave_ids.remove(&wave_id);
@@ -643,7 +643,7 @@ impl PhotonApp {
         };
         let answer_nonce: [u8; 32] = rand::random();
         let our_device = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
-        if !self.send_wave_signal(ci, WaveSignal::Answer { wave_id, nonce: answer_nonce, device: our_device }, vsf::eagle_time_oscillations()) {
+        if !self.core.send_wave_signal(ci, WaveSignal::Answer { wave_id, nonce: answer_nonce, device: our_device }, vsf::eagle_time_oscillations()) {
             // The reason is already logged by chain_transmit. Field 2026-09-08: a re-CLUTCH with the origin's fleet was mid-ceremony, the friendship had no chain, and the tap silently did nothing while the ring kept going — say so on screen.
             let name = self.core.contacts.get(ci).map(|c| c.display_name()).unwrap_or_default();
             crate::log("WAVE: answer send failed — the friendship can't carry a frame right now (ceremony in progress?)");
@@ -678,15 +678,21 @@ impl PhotonApp {
         // wave_service_void logs its own failure.
         crate::platform::jni_android::wave_service_void("waveWentActive");
         crate::logf!("WAVE: answered (id {})", hex::encode(&wave_id[..4]));
-        Self::stop_ring_alert_platform();
+        super::app_core::Core::stop_ring_alert_platform();
         self.core.mark_dirty();
     }
 
+}
+
+impl super::app_core::Core {
     /// Ring-stop edge, platform half: tear down the Android wave-class notification (it's ongoing — never auto-cancels). Desktop's chirp loop stops via the RingGuard on ActiveWave teardown.
     fn stop_ring_alert_platform() {
         #[cfg(target_os = "android")]
         crate::platform::jni_android::cancel_wave_notification();
     }
+}
+
+impl PhotonApp {
 
     /// Decline the ringing wave.
     pub(super) fn decline_wave(&mut self) {
@@ -703,7 +709,7 @@ impl PhotonApp {
         let (wave_id, peer, offer_osc) = (wave.wave_id, wave.peer_handle_hash, wave.offer_osc);
         if let Some(ci) = self.core.contact_index_by_handle_hash(&peer) {
             // chain_transmit logs why a signal could not go.
-            self.send_wave_signal(ci, WaveSignal::Decline { wave_id }, vsf::eagle_time_oscillations());
+            self.core.send_wave_signal(ci, WaveSignal::Decline { wave_id }, vsf::eagle_time_oscillations());
         }
         self.end_wave(WaveOutcome::Declined, offer_osc);
     }
@@ -737,7 +743,7 @@ impl PhotonApp {
             self.core.rejected_waves.insert(wave_id);
             crate::logf!("WAVE: sibling rejected {} — ring stops here", hex::encode(&wave_id[..4]));
             self.core.active_wave = None;
-            Self::stop_ring_alert_platform();
+            super::app_core::Core::stop_ring_alert_platform();
             self.wave_minimized = false;
             self.core.mark_dirty();
         }
@@ -762,7 +768,7 @@ impl PhotonApp {
         crate::logf!("WAVE: hangup_wave (phase {}, id {})", format!("{:?}", phase), hex::encode(&wave_id[..4]));
         if let Some(ci) = self.core.contact_index_by_handle_hash(&peer) {
             // chain_transmit logs why a signal could not go.
-            self.send_wave_signal(ci, WaveSignal::Hangup { wave_id }, vsf::eagle_time_oscillations());
+            self.core.send_wave_signal(ci, WaveSignal::Hangup { wave_id }, vsf::eagle_time_oscillations());
         }
         let outcome = match phase {
             WavePhase::Outgoing if we_are_origin => WaveOutcome::Missed,
@@ -801,15 +807,12 @@ impl super::app_core::Core {
         // Every beam spool no recovered wave claimed goes, with its register.
         crate::wave::spool::beam_sweep_strays(&claimed);
     }
-}
-
-impl PhotonApp {
 
     /// The ring-lease heartbeat (Nick 2026-09-08). Origin: while Outgoing, re-express the offer every ~1s so every ringing answering device keeps its lease — the beat stops the instant we leave Outgoing (answered by anyone / hung up), which is the universal, loss-proof stop. Answerer: a Ringing wave with no offer beat for ~3s lapses SILENTLY (no row — the origin signs the missed-wave record, never the receiver). Instant stops (Hangup/Decline/sibling-answer) still fire on their edges; this is the backstop for when no edge is ever delivered (the desktop+mac forever-ring, 2026-09-08).
     pub(super) fn wave_ring_tick(&mut self) {
         const OSC: i64 = vsf::OSCILLATIONS_PER_SECOND as i64;
         let now = vsf::eagle_time_oscillations();
-        let Some(wave) = self.core.active_wave.as_ref() else {
+        let Some(wave) = self.active_wave.as_ref() else {
             return;
         };
         match wave.phase {
@@ -822,13 +825,13 @@ impl PhotonApp {
                 let Some(offer_key) = offer_key else {
                     return; // no lane key captured yet — the first express already carries it once committed
                 };
-                let Some(ci) = self.core.contact_index_by_handle_hash(&peer) else {
+                let Some(ci) = self.contact_index_by_handle_hash(&peer) else {
                     return;
                 };
-                let device = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
+                let device = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
                 let sig = WaveSignal::Offer { wave_id, nonce, device };
-                self.core.send_express_signal(ci, &sig, now, Some(offer_key));
-                if let Some(c) = self.core.active_wave.as_mut() {
+                self.send_express_signal(ci, &sig, now, Some(offer_key));
+                if let Some(c) = self.active_wave.as_mut() {
                     c.last_beat_osc = now;
                 }
             }
@@ -842,14 +845,17 @@ impl PhotonApp {
                         wave.express_beats,
                         hex::encode(&wave.wave_id[..4])
                     );
-                    self.core.active_wave = None;
+                    self.active_wave = None;
                     Self::stop_ring_alert_platform();
-                    self.core.mark_dirty();
+                    self.mark_dirty();
                 }
             }
             _ => {}
         }
     }
+}
+
+impl PhotonApp {
 
     /// Media-liveness measurement (edges-not-timers: packet arrival IS the event stream; this is a measurement cadence on it, like the learner tick or PT's RTO — never UI timing). Receive drought past the reconnect line → panel shows reconnecting + anchors fire at the peer's freshest paths; past the drop line → honest teardown with a dropped summary, because a silently-dead Active wave the human must notice and kill is the worse experience. The engine's mute-transmits-zeros contract keeps a muted peer from ever reading as a drought.
     /// THE INTERFACE CHANGED UNDER US (Android's ConnectivityManager, 2026-09-11; on desktop the interface watcher's IPv4 move, 2026-11-26): everything we knew about our own addresses describes a network we have left. Forget the LAN address and the reflexive (the receive loop forgets its copy too), re-arm the reflect bootstrap, sweep presence now so the first pong from any outside peer relearns the public address — that edge pushes it to whoever cannot find us — and if a wave is live, push to its peer on the next tick.
@@ -1213,14 +1219,14 @@ impl PhotonApp {
                         // Busy: only the direct receiver replies (merge is history, and every sibling replying would triplicate it).
                         if !from_merge {
                             // chain_transmit logs why a signal could not go.
-                            self.send_wave_signal(ci, WaveSignal::Busy { wave_id }, vsf::eagle_time_oscillations());
+                            self.core.send_wave_signal(ci, WaveSignal::Busy { wave_id }, vsf::eagle_time_oscillations());
                         }
                     }
                     // In a GROUP wave: busy, exactly as in a pair's.
                     None if self.core.group_wave.is_some() => {
                         if !from_merge {
                             // chain_transmit logs why a signal could not go.
-                            self.send_wave_signal(ci, WaveSignal::Busy { wave_id }, vsf::eagle_time_oscillations());
+                            self.core.send_wave_signal(ci, WaveSignal::Busy { wave_id }, vsf::eagle_time_oscillations());
                         }
                     }
                     None => {
@@ -1311,7 +1317,7 @@ impl PhotonApp {
                     if !from_merge && !row_is_outgoing {
                         if self.core.dialed_wave_ids.contains(&wave_id) {
                             // chain_transmit logs why a signal could not go.
-                            self.send_wave_signal(ci, WaveSignal::Hangup { wave_id }, vsf::eagle_time_oscillations());
+                            self.core.send_wave_signal(ci, WaveSignal::Hangup { wave_id }, vsf::eagle_time_oscillations());
                         } else {
                             crate::logf!(
                                 "WAVE: answer for a wave this device didn't place (id {}) — ignored (sibling's copy)",
@@ -1332,7 +1338,7 @@ impl PhotonApp {
                         self.core.remember_ended_wave(wave_id);
                         self.core.active_wave = None;
                         self.core.fleet_wave_elsewhere = Some((wave_id, device, peer));
-                        Self::stop_ring_alert_platform();
+                        super::app_core::Core::stop_ring_alert_platform();
                         self.core.mark_dirty();
                     }
                     return;
@@ -1388,7 +1394,7 @@ impl PhotonApp {
                         // A second device answered late — first won.
                         if wave.answer_nonce != Some(nonce) && !from_merge {
                             // chain_transmit logs why a signal could not go.
-                            self.send_wave_signal(ci, WaveSignal::Taken { wave_id }, vsf::eagle_time_oscillations());
+                            self.core.send_wave_signal(ci, WaveSignal::Taken { wave_id }, vsf::eagle_time_oscillations());
                         }
                     }
                     // Ringing/Ended: an answer arriving after we've already left the live window is stale — ignore it.
@@ -1406,7 +1412,7 @@ impl PhotonApp {
                     // Our sibling declined for the fleet — ring stops silently here.
                     if wave.phase == WavePhase::Ringing {
                         self.core.active_wave = None;
-                        Self::stop_ring_alert_platform();
+                        super::app_core::Core::stop_ring_alert_platform();
                         self.core.mark_dirty();
                     }
                     return;
@@ -1469,6 +1475,9 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Send one signal on the lane (hidden wire content, probe-pattern) AND store it as a hidden OUTGOING row pushed to our siblings — the fleet's ring/stop fan-out (a sibling seeing our Answer row stops its own ring).
     /// `ts` is the row's stamp, passed in rather than read here: the OFFER must be stamped with the origin's `offer_osc` — every device that lives the wave mints its wave row at offer_osc+1, and the fold-by-shared-stamp dedup only works when the dialing device's local offer_osc IS the row's stamp. A second clock read here gave the dialer a private stamp and every wave showed twice on a multi-device fleet.
     fn send_wave_signal(&mut self, ci: usize, sig: WaveSignal, ts: i64) -> bool {
@@ -1477,22 +1486,19 @@ impl PhotonApp {
         if sent {
             let mut row = ChatMessage::control(ctl, true, ts);
             row.notified = true;
-            if let Some(conv) = self.core.conv_mut_of(ci) {
+            if let Some(conv) = self.conv_mut_of(ci) {
                 conv.insert_message_sorted(row.clone());
             }
-            self.core.persist_messages_async(ci);
-            self.core.push_rows_to_siblings(ci, std::slice::from_ref(&row), None);
+            self.persist_messages_async(ci);
+            self.push_rows_to_siblings(ci, std::slice::from_ref(&row), None);
             // EXPRESS copy for everything except the offer — the offer must wait for its lane-key capture at the send commit (messaging.rs), because the express payload carries the doomed egg.
             if !matches!(sig, WaveSignal::Offer { .. }) {
-                self.core.send_express_signal(ci, &sig, ts, None);
+                self.send_express_signal(ci, &sig, ts, None);
             }
         }
         sent
     }
 
-}
-
-impl super::app_core::Core {
     /// Fire the EXPRESS out-of-band copy of a signal (signal.rs) at the peer's freshest direct paths: the address their last express signal arrived from (the answer rides back the offer's path), then the contact's punch-validated path. Fire-and-forget — the ordered lane row remains the canonical, retransmitted copy; this one just beats it past any chain gap. `lane_key` rides on offers only (the answering side's basket egg).
     pub(super) fn send_express_signal(
         &self,
@@ -1920,7 +1926,7 @@ impl PhotonApp {
         // The beam video spool stops taking frames; its ticket rides the keep (or the file goes).
         crate::wave::spool::beam_disarm();
         let mut beam = self.core.beam_ticket.take();
-        Self::stop_ring_alert_platform();
+        super::app_core::Core::stop_ring_alert_platform();
         // Whether the person was LOOKING at the wave: the recording lands them in its conversation only then. Minimised, they may be writing to someone else (the owner, 2026-12-02: navigate to other people and send pigeons during a wave), and an ending wave must not pull them off that screen.
         let shown = !self.wave_minimized;
         self.wave_minimized = false;
@@ -2150,11 +2156,14 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Drain finished keep-transcodes and mint the fleet-internal `wave.audio` attachment row on the UI thread (the mint needs `&mut self`, so results are collected before the row work — same borrow dance as `drain_update_events`). Called from `tick`.
     pub(super) fn drain_wave_keep(&mut self) -> bool {
         let mut pending: Vec<WaveKeepResult> = Vec::new();
         {
-            let Some(rx) = self.core.wave_keep_rx.as_ref() else {
+            let Some(rx) = self.wave_keep_rx.as_ref() else {
                 return false;
             };
             while let Ok(ev) = rx.try_recv() {
@@ -2165,19 +2174,19 @@ impl PhotonApp {
             return false;
         }
         for r in pending {
-            self.core.pending_keep_hold = -1; // the keep finished, one way or the other — Kotlin drops the wake lock
+            self.pending_keep_hold = -1; // the keep finished, one way or the other — Kotlin drops the wake lock
             if let Some(gid) = r.group {
-                self.core.land_group_keep(gid, r.offer_osc, r.result, r.parties, r.video);
+                self.land_group_keep(gid, r.offer_osc, r.result, r.parties, r.video);
                 continue;
             }
             match r.result {
                 Some(kept) => {
                     // Keep completed (blob stored) → the durable spool register has done its job; a crash from here on has nothing to recover.
                     crate::wave::spool::drop_register(&r.wave_id8);
-                    if let Some(ci) = self.core.contact_index_by_handle_hash(&r.peer) {
+                    if let Some(ci) = self.contact_index_by_handle_hash(&r.peer) {
                         // "wave.audio" (a beam will mint "beam.video") — no POTS in Photon, so nothing here is a "phone call": see docs/waves.md on why that word is retired. The row REFERENCES the wave row (offer_osc+1) and carries the envelope thumbnail, so every sibling folds it into the card and draws the shape before it holds the blob.
                         // Channel 0 is ours, channel 1 theirs — named so the replay screen shows each voice as its person.
-                        let us = self.core.own_party_id();
+                        let us = self.own_party_id();
                         let parties = us.map(|u| vec![u, r.peer]).unwrap_or_default();
                         let file = crate::types::AttachRef { hash: kept.hash, name: String::new(), size: kept.size, role: crate::types::AttachRole::WaveAudio, head: None, wrap: None, parties };
                         let mut row = ChatMessage::attachment(file, true, r.offer_osc + 2)
@@ -2192,7 +2201,7 @@ impl PhotonApp {
                             let ets = r.offer_osc + 3;
                             // The env row lands locally FIRST so the transmit reads its typed file identity off the row (the attachment pattern).
                             let erow_pre = ChatMessage::attachment(efile.clone(), true, ets).with_reference(crate::types::RefKind::Wave, r.offer_osc + 1);
-                            if let Some(conv) = self.core.conv_mut_of(ci) {
+                            if let Some(conv) = self.conv_mut_of(ci) {
                                 conv.insert_message_sorted(erow_pre);
                             }
                             if self.chain_transmit(ci, "", ets, Some((crate::types::RefKind::Wave, r.offer_osc + 1)), None) {
@@ -2200,10 +2209,10 @@ impl PhotonApp {
                                 erow.notified = true;
                                 erow.delivered = true;
                                 pushed.push(erow.clone());
-                                if let Some(conv) = self.core.conv_mut_of(ci) {
+                                if let Some(conv) = self.conv_mut_of(ci) {
                                     conv.insert_message_sorted(erow);
                                 }
-                                self.core.send_attach_blob(ci, &eh, None);
+                                self.send_attach_blob(ci, &eh, None);
                             }
                         }
                         // THE BEAM'S VIDEO (saved only when the user turned it on, wave/beam_keep.rs): its own fleet-internal row at +4 against the wave row, each track named by its person — like the audio, never sent to the friend.
@@ -2213,11 +2222,11 @@ impl PhotonApp {
                             vrow.notified = true;
                             vrow.delivered = true;
                             pushed.push(vrow.clone());
-                            if let Some(conv) = self.core.conv_mut_of(ci) {
+                            if let Some(conv) = self.conv_mut_of(ci) {
                                 conv.insert_message_sorted(vrow);
                             }
                         }
-                        if let Some(conv) = self.core.conv_mut_of(ci) {
+                        if let Some(conv) = self.conv_mut_of(ci) {
                             conv.insert_message_sorted(row.clone());
                             if let Some(w) = conv.messages.iter_mut().find(|m| m.timestamp == r.offer_osc + 1 && m.wave.is_some()) {
                                 let before = w.wave;
@@ -2227,16 +2236,16 @@ impl PhotonApp {
                                 }
                             }
                         }
-                        self.core.persist_messages_async(ci);
-                        self.core.push_rows_to_siblings(ci, &pushed, None);
+                        self.persist_messages_async(ci);
+                        self.push_rows_to_siblings(ci, &pushed, None);
                         crate::logf!(
                             "WAVE: recording kept — {} bytes as blob {}…, {} s",
                             kept.size,
                             hex::encode(&kept.hash[..4]),
                             kept.secs
                         );
-                        self.core.space_check("a recording kept");
-                        self.core.keep_trim("a recording kept");
+                        self.space_check("a recording kept");
+                        self.keep_trim("a recording kept");
                     }
                 }
                 None => {
@@ -2245,9 +2254,12 @@ impl PhotonApp {
                 }
             }
         }
-        self.core.mark_dirty();
+        self.mark_dirty();
         true
     }
+}
+
+impl PhotonApp {
 
     /// Spin up the media engine for an Active wave. None (the wave stays signaling-only + silent) when the basket never completed or the contact has no direct address — media-over-the-relay-pipe is explicitly deferred (docs/waves.md), and the transport dot already tells the human they're on relay.
     /// The Beam button on an active wave: start sending this device's camera, or stop. Receiving is always up (it started with the engine), so the peer's picture needs no action here.
@@ -2437,9 +2449,6 @@ impl super::app_core::Core {
         crate::platform::audio::set_picks(get("audio.mic"), get("audio.speaker"));
         crate::wave::beam_session::set_desktop_camera_pick(get("beam.camera"));
     }
-}
-
-impl PhotonApp {
 
     /// A picker's label: the picked device's name, or "Auto · <what Auto opened>" ("—" when nothing opened).
     pub(super) fn device_label(icon: &str, pick: Option<String>, opened: Option<String>) -> String {
@@ -2463,6 +2472,9 @@ impl PhotonApp {
             None => raw,
         })
     }
+}
+
+impl PhotonApp {
 
     fn spawn_wave_engine(
         &self,

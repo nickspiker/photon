@@ -350,22 +350,25 @@ impl PhotonApp {
         self.send_row(id, body, reference, None)
     }
 
+}
+
+impl super::app_core::Core {
     /// Send a hidden control row (a delete marker) in ANY conversation: it lands as our own hidden row first (re-ACK durability), then rides to every other member.
     pub(super) fn send_control_in_conversation(&mut self, id: crate::types::ConversationId, control: crate::types::RowControl, eagle_time: i64) -> bool {
-        if let Some(gid) = self.core.roster_id_of(id) {
-            let Some(our_pid) = self.core.own_party_id() else {
+        if let Some(gid) = self.roster_id_of(id) {
+            let Some(our_pid) = self.own_party_id() else {
                 return false;
             };
             let mut row = crate::types::ChatMessage::control(control.clone(), true, eagle_time);
             row.author = Some(our_pid);
-            if let Some(conv) = self.core.conv_by_id_mut(id) {
+            if let Some(conv) = self.conv_by_id_mut(id) {
                 conv.insert_message_sorted(row);
             }
-            self.core.persist_conversation_async(id);
+            self.persist_conversation_async(id);
             let wire = crate::network::message_package::MoleculeWire { from: our_pid, woven_authors: Vec::new(), blob: None, wrap: None, deliver: None, answer: None };
             return self.molecule_transmit(gid, "", eagle_time, None, None, Some(&wire), Some(&control));
         }
-        match self.core.pair_contact_of(id) {
+        match self.pair_contact_of(id) {
             Some(ci) => self.send_control(ci, control, eagle_time),
             None => false,
         }
@@ -373,26 +376,23 @@ impl PhotonApp {
 
     /// Re-fire one of our own rows on the wire at its ORIGINAL stamp, in any conversation (identity preserved — every member dedups and re-ACKs, so this is always safe). Returns whether it went out.
     pub(super) fn retransmit_row(&mut self, id: crate::types::ConversationId, ts: i64) -> bool {
-        let Some(row) = self.core.conv_by_id(id).and_then(|v| v.messages.iter().find(|m| m.is_outgoing && m.timestamp == ts).cloned()) else {
+        let Some(row) = self.conv_by_id(id).and_then(|v| v.messages.iter().find(|m| m.is_outgoing && m.timestamp == ts).cloned()) else {
             return false;
         };
-        if let Some(gid) = self.core.roster_id_of(id) {
-            let Some(our_pid) = self.core.own_party_id() else {
+        if let Some(gid) = self.roster_id_of(id) {
+            let Some(our_pid) = self.own_party_id() else {
                 return false;
             };
             let wire = crate::network::message_package::MoleculeWire { from: our_pid, woven_authors: Vec::new(), blob: None, wrap: None, deliver: None, answer: None };
             return self.molecule_transmit(gid, &row.content, ts, row.reference, None, Some(&wire), row.control.as_ref());
         }
-        let Some(ci) = self.core.pair_contact_of(id) else {
+        let Some(ci) = self.pair_contact_of(id) else {
             return false;
         };
-        let bw = self.core.bridge_wire_for_row(ci, ts);
+        let bw = self.bridge_wire_for_row(ci, ts);
         self.chain_transmit(ci, &row.content, ts, row.reference, bw.as_ref())
     }
 
-}
-
-impl super::app_core::Core {
     /// One local edit to rows already held (a star, a fetch hint, a tombstone): persist the conversation and carry the rows to our siblings.
     pub(super) fn persist_and_push_rows(&mut self, id: crate::types::ConversationId, rows: &[crate::types::ChatMessage]) {
         self.persist_conversation_async(id);
@@ -1419,6 +1419,9 @@ impl PhotonApp {
         Some(newest)
     }
 
+}
+
+impl super::app_core::Core {
     /// The contacts box read as a handle (Nick 2026-11-09: "if you typed their handle in and if it's an exact match it shows up in your people list"): the party id the typed text derives to, byte-exact as handles are.
     /// A contact whose name does not contain the text still answers to its handle; the handle itself is never stored, only compared through the party id it derives to.
     /// One BLAKE3 and one Ed25519 key derivation per call: no proof, no network.
@@ -1429,9 +1432,6 @@ impl PhotonApp {
         Some(crate::crypto::clutch::identity_party_id(&crate::storage::contacts::derive_identity_seed(text)))
     }
 
-}
-
-impl super::app_core::Core {
     pub(super) fn clear_unread(&mut self, ci: usize) {
         if let Some(id) = self.conv_mut_of(ci).map(|v| v.id()) {
             self.clear_unread_of(id);
@@ -2740,14 +2740,14 @@ impl PhotonApp {
                 let lowest = self.core.molecule_rosters.iter().find(|(g, _)| *g == gid).and_then(|(_, r)| r.standing().first().copied());
                 if us.is_some() && us == lowest && self.core.fleet_device_acts(None) {
                     crate::logf!("MOLECULE: cadence reached in {} — minting the next era", hex::encode(&gid.0[..4]));
-                    self.mint_molecule_era(gid, None);
+                    self.core.mint_molecule_era(gid, None);
                 }
             } else if let Some(ci) = ci.filter(|&ci| is_bond || self.core.contacts.get(ci).is_some_and(|c| c.is_sibling)) {
                 // A BOND (a sibling's chains included) ratchets itself (era.rs).
-                self.repair_dispatch(ci, super::era::RepairTrigger::CadenceReached);
+                self.core.repair_dispatch(ci, super::era::RepairTrigger::CadenceReached);
             } else if us.is_some_and(|us| ci.and_then(|ci| self.core.contacts.get(ci)).is_some_and(|c| us < c.handle_hash)) {
                 // A two-member CONVERSATION's next era is minted and delivered over the bond (docs/conversations.md §0) — by the lower party, so the two sides never race.
-                self.mint_pair_era(fid, "cadence");
+                self.core.mint_pair_era(fid, "cadence");
             }
         }
         if let Some((snapshot, req)) = ack_enqueue {
@@ -2789,15 +2789,15 @@ impl PhotonApp {
             }
         }
         if let Some(idx) = recv_seal_idx {
-            self.seal_chain_if_ready(idx);
+            self.core.seal_chain_if_ready(idx);
             // ACK-ADVANCE FLUSH, receive-edge twin: a commit can free a window slot (dedup) and always proves the pipeline moves — release any held row now. No-op when nothing is held.
             self.core.resend_held_messages(idx);
         }
         if let Some(idx) = fork_sibling_reset {
-            self.initiate_sibling_chain_reset(idx);
+            self.core.initiate_sibling_chain_reset(idx);
         }
         if let Some(conv) = fork_conversation {
-            self.redeliver_pair_era(conv, "garbage decrypts");
+            self.core.redeliver_pair_era(conv, "garbage decrypts");
         }
         if let Some(fid) = fork_ask_owner {
             // The fleet first, as before (a stale era here is caught up by chain-sync), and the owner hears the garbage.
@@ -2846,16 +2846,18 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Adopt sibling chain_sync blobs the open workers finished — the commit half of the ChainSyncReceived arm. The sender gate re-runs here: a lockout landing while the worker ran must still block the adopt.
     pub(super) fn drain_chain_syncs(&mut self) {
-        while let Ok(opened) = self.core.chain_sync_opened_rx.try_recv() {
+        while let Ok(opened) = self.chain_sync_opened_rx.try_recv() {
             let ChainSyncOpened {
                 conversation_token,
                 sender_pubkey,
                 incoming,
             } = opened;
             if !self
-                .core
                 .contacts
                 .iter()
                 .any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key))
@@ -2868,7 +2870,6 @@ impl PhotonApp {
             let fid = incoming.friendship_id;
             // Pre-adopt lane positions — the echo kill below stamps only what the ADOPT moved.
             let pre_positions: crate::linear_map::LinearMap<[u8; 32], u64> = self
-                .core
                 .friendship_chains
                 .iter()
                 .find(|(id, _)| *id == fid)
@@ -2888,16 +2889,16 @@ impl PhotonApp {
             // A GROUP blob carries its roster (docs/molecules.md step 6) — merged after the adopt, whatever the lane math decides.
             let molecule_roster: Option<Vec<u8>> = incoming.molecule.then(|| incoming.molecule_roster().to_vec());
             // A friendship with someone we booted is never re-adopted from a sibling that has not yet applied the boot (checked here, before the chains borrow).
-            let left_group = incoming.molecule && self.core.molecule_is_left(&crate::types::molecule::MoleculeId(*fid.as_bytes()));
-            let booted_orphan = incoming.participants().iter().any(|p| self.core.is_booted_party(p))
-                && !self.core.contacts.iter().any(|c| c.friendship_id == Some(fid));
+            let left_group = incoming.molecule && self.molecule_is_left(&crate::types::molecule::MoleculeId(*fid.as_bytes()));
+            let booted_orphan = incoming.participants().iter().any(|p| self.is_booted_party(p))
+                && !self.contacts.iter().any(|c| c.friendship_id == Some(fid));
             // THE FRIEND DECIDES WHICH ERA IS LIVE (2026-11-01, Nick's fleet and Emma): the eras the friend's own devices last advertised for this friendship (peer_era_seen, from their pongs) — read before the chains borrow.
             let friend_tags: Vec<u32> = if incoming.molecule {
                 Vec::new()
             } else {
-                self.core.peer_era_seen.iter().filter(|((f, dev), _)| *f == fid && self.core.contacts.iter().any(|c| !c.is_sibling && c.knows_device(dev))).map(|(_, (_, tag))| *tag).collect()
+                self.peer_era_seen.iter().filter(|((f, dev), _)| *f == fid && self.contacts.iter().any(|c| !c.is_sibling && c.knows_device(dev))).map(|(_, (_, tag))| *tag).collect()
             };
-            let adopted = match self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
+            let adopted = match self.friendship_chains.iter_mut().find(|(id, _)| *id == fid) {
                 // AN ERA THE FRIEND IS NOT ON NEVER REPLACES ONE THEY ARE ON (2026-11-01): a stale-booted phone completed a ceremony the friend never confirmed, pushed it, and the desktop and Mac adopted it by genesis order — discarding the era the friend was actually using; every frame both ways was dropped from then on.
                 // The friend's advertisement outranks the order: seen on the incoming era and not on ours, it is adopted whatever its genesis (a stale device catching up to the live era); seen on ours and not on the incoming, it is refused. With no evidence either way the order below decides, as before.
                 Some((_, local)) if local.differs_in_era_from(&incoming) && friend_era_verdict(local.era_tag(), incoming.era_tag(), &friend_tags) == Some(false) => {
@@ -2950,15 +2951,15 @@ impl PhotonApp {
                 }
                 None => {
                     incoming.sanitize_replicated();
-                    self.core.friendship_chains.push((fid, incoming));
+                    self.friendship_chains.push((fid, incoming));
                     true
                 }
             };
             // THE SERVE IS THE ANSWER (2026-09-10): while our era_pull for this token is open, a sibling's push either moved our era (the pull is answered — clear it) or did not (that sibling holds nothing newer for us — it counts as its miss). Without this a sibling that served our own era back left the pull "in flight" for the rest of the session.
-            if self.core.era_pull_sent.contains_key(&conversation_token) {
+            if self.era_pull_sent.contains_key(&conversation_token) {
                 if era_moved {
-                    self.core.era_pull_sent.remove(&conversation_token);
-                    self.core.chain_pull_misses.remove(&conversation_token);
+                    self.era_pull_sent.remove(&conversation_token);
+                    self.chain_pull_misses.remove(&conversation_token);
                     crate::log("ERA: era_pull answered — a sibling's push moved our era");
                 } else {
                     self.era_pull_miss_from(conversation_token, sender_pubkey.key);
@@ -2970,26 +2971,24 @@ impl PhotonApp {
                 // A sibling's group blob may carry a roster edge with no lane movement; the roster merge above is the whole adopt in that case.
                 // Chains that landed or moved are the edge a frame held for them waits on (it beat the sync, or named an era this push brought).
                 if adopted {
-                    self.core.release_molecule_frames(gid);
+                    self.release_molecule_frames(gid);
                 }
             }
             if !adopted {
                 continue;
             }
             // A replicated BOND (docs/conversations.md §7) completes the friend's ceremony on this device too, but never names their conversation: friendship_id stays the conversation's.
-            let adopted_bond = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).is_some_and(|(_, c)| c.bond);
+            let adopted_bond = self.friendship_chains.iter().find(|(id, _)| *id == fid).is_some_and(|(_, c)| c.bond);
             // WIRE THE CONTACT AT THE CHAINS (per-device lanes): the adopt used to leave contact.friendship_id unset on every non-owner device — the chains sat adopted in RAM while chain_transmit bailed at "no friendship chain" and boot never re-loaded them (the vault load walks contact-referenced fids only). With the id wired and persisted, this device is transmit-capable on its own lane from the first replicated frame.
-            if let Some(our_pid) = self.core.own_party_id()
+            if let Some(our_pid) = self.own_party_id()
             {
                 let other = self
-                    .core
                     .friendship_chains
                     .iter()
                     .find(|(id, _)| *id == fid)
                     .and_then(|(_, c)| c.participants().iter().find(|p| **p != our_pid).copied());
                 if let Some(other) = other {
                     if let Some(c) = self
-                        .core
                         .contacts
                         .iter_mut()
                         .find(|c| !c.is_sibling && c.handle_hash == other)
@@ -2997,7 +2996,7 @@ impl PhotonApp {
                         if c.friendship_id.is_none() && !adopted_bond {
                             c.friendship_id = Some(fid);
                             crate::logf!("CHAIN-SYNC: wired {} to its replicated chains — this device transmits on its own lane now", crate::fp(&c.handle_proof).as_str());
-                            if let Some(storage) = self.core.storage.as_ref() {
+                            if let Some(storage) = self.storage.as_ref() {
                                 crate::log_err!(crate::storage::contacts::save_contact(c, storage), "the contact save after wiring replicated chains");
                             }
                         }
@@ -3007,7 +3006,6 @@ impl PhotonApp {
             // ECHO KILL (the chain_pushed_osc field doc promised this): a lane the ADOPT moved is already fleet-known — the ORIGIN pushed it at every sibling itself (relay copies cover the offline ones) — so stamp it pushed at its adopted position. Without the stamp the next replication sweep read "position > pushed" and re-broadcast every adopted lane, one redundant fleet-wide push per adopt. Lanes the adopt did NOT move keep their stamps, so a local advance that raced the adopt still pushes — and the coarse mutated_osc stamp is deliberately NOT recorded here for the same reason (the sweep's empty-changed pass records it safely once nothing per-lane is due).
             let fid_bytes = *fid.as_bytes();
             let post_positions: Vec<([u8; 32], u64)> = self
-                .core
                 .friendship_chains
                 .iter()
                 .find(|(id, _)| *id == fid)
@@ -3018,14 +3016,14 @@ impl PhotonApp {
                     let mut key = [0u8; 64];
                     key[..32].copy_from_slice(&fid_bytes);
                     key[32..].copy_from_slice(&label);
-                    self.core.lane_pushed_pos.insert(key, pos);
+                    self.lane_pushed_pos.insert(key, pos);
                 }
             }
             // Persist the adopted lanes off-thread (coalesced): a chain-sync adopt is idempotent — a delayed/lost write just re-adopts from the sibling's next push, never a fork, so it is not a commit point.
-            self.core.persist_chains_async(&fid);
+            self.persist_chains_async(&fid);
             // Wire the contact: a device that never ran this ceremony gains the chain here — flip it sendable (Complete + woven; the owner proved the ratchet end-to-end before the state ever replicated).
-            if let Some(ci) = self.core.contact_idx_for_conversation_token(&conversation_token) {
-                let contact = &mut self.core.contacts[ci];
+            if let Some(ci) = self.contact_idx_for_conversation_token(&conversation_token) {
+                let contact = &mut self.contacts[ci];
                 // A RE-KEY ROUND IS OPEN on this device (field 2026-09-10, the desktop vs Esme): a sibling's push of the era we ALREADY hold used to flip the contact Complete mid-round, and the round's completion then refused to land ("already produced its eggs") — the peer completed alone and moved era, we never followed. Same-era replication changes nothing about the round: leave it Pending. A push that MOVED our era is the fleet finishing the same re-key: our round is redundant, discard it and take the result.
                 // era_prior_claim: the heavy-weave pickup has reset the contact Pending and is waiting on keygen (fleet-first holds friend keygens until every sibling is probed) — a flip here loses the weave before it starts (desktop 03:07/03:13, 2026-09-10).
                 let round_open = contact.clutch_state != crate::types::ClutchState::Complete
@@ -3036,7 +3034,7 @@ impl PhotonApp {
                     }
                     crate::logf!(
                         "CHAIN-SYNC: caught up chain for {} — a re-key round is open here and the era did not move; the round stays Pending so its completion lands",
-                        crate::fp(&self.core.contacts[ci].handle_proof)
+                        crate::fp(&self.contacts[ci].handle_proof)
                     );
                     continue;
                 }
@@ -3057,25 +3055,28 @@ impl PhotonApp {
                     contact.chain_woven = true;
                     // A completion adopted by replication is the other instance winning — the yield served its purpose.
                     contact.clutch_yielded = false;
-                    if let Some(storage) = self.core.storage.as_ref() {
-                        crate::log_err!(crate::storage::contacts::save_contact(&self.core.contacts[ci], storage), "the contact save after adopting a replicated chain");
+                    if let Some(storage) = self.storage.as_ref() {
+                        crate::log_err!(crate::storage::contacts::save_contact(&self.contacts[ci], storage), "the contact save after adopting a replicated chain");
                     }
                     crate::logf!(
                         "CHAIN-SYNC: adopted chain for {} — this device can now transmit directly",
-                        crate::fp(&self.core.contacts[ci].handle_proof)
+                        crate::fp(&self.contacts[ci].handle_proof)
                     );
                 } else {
                     crate::logf!(
                         "CHAIN-SYNC: caught up chain for {} (sibling was ahead)",
-                        crate::fp(&self.core.contacts[ci].handle_proof)
+                        crate::fp(&self.contacts[ci].handle_proof)
                     );
                 }
             } else {
                 crate::log("CHAIN-SYNC: adopted chain state for a conversation with no matching contact yet (roster lag) — chain parked under its fid");
             }
-            self.core.mark_dirty();
+            self.mark_dirty();
         }
     }
+}
+
+impl PhotonApp {
 
     /// Merge history pages the decrypt workers finished — the commit half of the HistoryPageReceived arm. Runs with full &mut self (no checker borrow pinning it), so the deferral vecs the in-loop arm needed become direct calls. ALL trust/rid gating happens here against CURRENT state: contact indexes, sibling trust, and the in-flight cursor can shift between dispatch and the worker finishing, so nothing decided at dispatch time is trusted for the merge.
     pub(super) fn drain_history_pages(&mut self) {
@@ -3115,7 +3116,7 @@ impl PhotonApp {
                         if let Some(gid) = group.filter(|_| from_sibling) {
                             let records: Vec<Vec<u8>> = page.rows.iter().filter(|r| !r.gpl.is_empty() && matches!(r.control, Some(crate::types::RowControl::Molecule(crate::types::molecule::MoleculeSignal::Records)))).map(|r| r.gpl.clone()).collect();
                             for blob in records {
-                                self.adopt_replicated_molecule(gid, &blob);
+                                self.core.adopt_replicated_molecule(gid, &blob);
                             }
                         }
                         let conv_pos = match self.core.conversations.iter().position(|v| v.id() == fid) {
@@ -3133,7 +3134,7 @@ impl PhotonApp {
                         }
                         // A wave row our fleet minted (a decline, a reject, a wave lived on another device) ends this device's ring for the same offer.
                         for ts in page.rows.iter().filter(|r| group.is_some() && from_sibling && r.wave.is_some()).map(|r| r.timestamp) {
-                            self.on_group_wave_row_merged(ts);
+                            self.core.on_group_wave_row_merged(ts);
                         }
                         let fresh = self.core.merge_molecule_page_rows(conv_pos, &page.rows, member_from.map(|m| (our_pid, m)));
                         // The catch-up summary, any size: a sibling batch nobody flagged alerts once, a finished walk flushes its batch.
@@ -3249,11 +3250,11 @@ impl PhotonApp {
             if from_sibling {
                 let invites: Vec<(crate::types::molecule::MoleculeId, i64, bool)> = page.rows.iter().filter_map(super::molecules::invite_of_row).collect();
                 for (gid, ts, ended) in invites {
-                    self.adopt_fleet_invite(idx, gid, ts, ended);
+                    self.core.adopt_fleet_invite(idx, gid, ts, ended);
                 }
                 let offers: Vec<(i64, Vec<u8>)> = page.rows.iter().filter(|r| !r.sender_outgoing && !r.gpl.is_empty() && matches!(r.control, Some(crate::types::RowControl::Molecule(crate::types::molecule::MoleculeSignal::Offer)))).map(|r| (r.timestamp, r.gpl.clone())).collect();
                 for (ts, blob) in offers {
-                    self.park_fleet_offer(idx, blob, ts);
+                    self.core.park_fleet_offer(idx, blob, ts);
                 }
             }
             let conv_pos = {
@@ -3402,7 +3403,7 @@ impl PhotonApp {
                     .collect();
                 for (text, ts, re_ref) in fwd {
                     let bw = self.core.bridge_wire_for_row(idx, ts);
-                    if self.chain_transmit(idx, &text, ts, re_ref, bw.as_ref()) {
+                    if self.core.chain_transmit(idx, &text, ts, re_ref, bw.as_ref()) {
                         crate::log("CHAT: fleet-forwarded row transmitted on the local chain");
                         // A row sent from here shows its sending state.
                         drawn.push(ts);
@@ -3586,7 +3587,7 @@ impl PhotonApp {
                             .and_then(crate::storage::fleet_settings::as_text)
                             .map_or(true, |n| n.is_empty());
                         // A signed record of our name in the fleet settings is newer testimony than the wall blob's unsigned slot: the blob only heals a fleet that holds neither.
-                        let signed = self.core.fleet_settings.as_ref().and_then(|fs| fs.effective(Self::own_record_key(fgtw::profile::Field::Name))).is_some();
+                        let signed = self.core.fleet_settings.as_ref().and_then(|fs| fs.effective(super::app_core::Core::own_record_key(fgtw::profile::Field::Name))).is_some();
                         if blank && !signed {
                             crate::logf!("Avatar: preferred name recovered from the wall blob (\"{}\") — restoring into fstate", name);
                             self.settings_set("profile.name", vsf::VsfType::x(name));

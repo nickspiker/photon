@@ -2627,7 +2627,7 @@ impl PhotonApp {
             unattended_verify: None,
             wave_export_choosing: None,
             wave_export_rx: None,
-            unattended_on: Self::unattended_enabled(),
+            unattended_on: app_core::Core::unattended_enabled(),
             chrome: None,
             hit_counter: 0,
             zoom_saved_ru: 1.0,
@@ -5174,9 +5174,9 @@ mod compose_codec_tests {
             ("\u{1F44D}".to_string(), 9_000_000_000i64),
             ("Z".to_string(), 42),
         ];
-        let blob = super::PhotonApp::encode_react_recent(&stamps);
-        assert_eq!(super::PhotonApp::decode_react_recent(&blob), stamps);
-        assert!(super::PhotonApp::decode_react_recent(b"not a field").is_empty());
+        let blob = super::app_core::Core::encode_react_recent(&stamps);
+        assert_eq!(super::app_core::Core::decode_react_recent(&blob), stamps);
+        assert!(super::app_core::Core::decode_react_recent(b"not a field").is_empty());
     }
 }
 

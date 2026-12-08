@@ -202,7 +202,7 @@ impl PhotonApp {
         });
         self.core.dialed_wave_ids.insert(wave_id);
         let sig = WaveSignal::Offer { wave_id, nonce, device: Some(device) };
-        if !self.send_group_wave_signal(gid, sig, now) {
+        if !self.core.send_group_wave_signal(gid, sig, now) {
             crate::log("WAVE: group offer send failed (no group keys) — not dialing");
             self.core.group_wave = None;
             self.core.dialed_wave_ids.remove(&wave_id);
@@ -212,6 +212,9 @@ impl PhotonApp {
         self.core.mark_dirty();
     }
 
+}
+
+impl super::app_core::Core {
     /// One signal on the group's lane, kept as our own hidden row (the fleet's ring/stop fan-out reads it from the sibling push).
     fn send_group_wave_signal(&mut self, gid: MoleculeId, sig: WaveSignal, ts: i64) -> bool {
         let id = crate::types::FriendshipId::from_bytes(gid.0);
@@ -221,18 +224,15 @@ impl PhotonApp {
         }
         // A join or a leave also goes express (an offer waits for its egg: capture_group_offer_key).
         if !matches!(sig, WaveSignal::Offer { .. }) {
-            self.core.send_group_express(gid, &sig, ts, None, None);
+            self.send_group_express(gid, &sig, ts, None, None);
         }
-        let row = self.core.conv_by_id(id).and_then(|v| v.messages.iter().find(|m| m.is_outgoing && m.timestamp == ts && m.control.as_ref() == Some(&ctl)).cloned());
+        let row = self.conv_by_id(id).and_then(|v| v.messages.iter().find(|m| m.is_outgoing && m.timestamp == ts && m.control.as_ref() == Some(&ctl)).cloned());
         if let Some(row) = row {
-            self.core.push_conversation_rows_to_siblings(id, std::slice::from_ref(&row), None);
+            self.push_conversation_rows_to_siblings(id, std::slice::from_ref(&row), None);
         }
         true
     }
 
-}
-
-impl super::app_core::Core {
     /// THE GROUP EXPRESS COPY (docs/group-waves.md): the same signal as a sealed datagram under the group's express key, signed by our device, to every other member's devices — straight to each device's addresses and over the relay, so a ring, a join or a leave beats the group's lane as a pair's does. Every signal also seals under the retired era (a member one cutover behind still opens it).
     /// `to` names one device instead of every member's: the roll call answers only the newcomer.
     pub(super) fn send_group_express(&self, gid: MoleculeId, sig: &WaveSignal, ts: i64, lane_key: Option<[u8; 32]>, to: Option<[u8; 32]>) {
@@ -444,7 +444,7 @@ impl PhotonApp {
         };
         self.core.fold_molecule_members("joining a group wave");
         let nonce: [u8; 32] = rand::random();
-        if !self.send_group_wave_signal(gid, WaveSignal::Answer { wave_id, nonce, device: Some(device) }, vsf::eagle_time_oscillations()) {
+        if !self.core.send_group_wave_signal(gid, WaveSignal::Answer { wave_id, nonce, device: Some(device) }, vsf::eagle_time_oscillations()) {
             crate::log("WAVE: group join send failed — the group can't carry a frame right now");
             return;
         }
@@ -456,7 +456,7 @@ impl PhotonApp {
             w.our_nonce = Some(nonce);
             w.ring = None;
         }
-        Self::stop_group_ring_platform();
+        super::app_core::Core::stop_group_ring_platform();
         // MUTED COMING IN FROM THE THIRD (Nick 2026-11-01: "First and second person in, unmuted, 3 and up, mute coming in"): two or more other people already in makes us the third or later, and we join muted — the Mute pill shows Unmute, every link starts silent (group_link_up applies wave_muted).
         let us = self.core.own_party_id();
         let mut parties: Vec<[u8; 32]> = Vec::new();
@@ -547,7 +547,7 @@ impl PhotonApp {
         self.core.ended_waves.remove(&l.wave_id);
         self.core.rejected_waves.remove(&l.wave_id);
         self.freshen_clock_for_wave();
-        let mut w = Self::ringing_group_wave(gid, l.wave_id, l.offer_osc, l.key, origin);
+        let mut w = super::app_core::Core::ringing_group_wave(gid, l.wave_id, l.offer_osc, l.key, origin);
         w.joined = others;
         crate::logf!("WAVE: joining the running group wave {} in {} — {} device(s) in", hex::encode(&l.wave_id[..4]), hex::encode(&gid.0[..4]), w.joined.len());
         self.core.group_wave = Some(w);
@@ -571,7 +571,7 @@ impl PhotonApp {
             self.decline_group_wave();
             return;
         }
-        self.send_group_wave_signal(gid, WaveSignal::Hangup { wave_id }, vsf::eagle_time_oscillations());
+        self.core.send_group_wave_signal(gid, WaveSignal::Hangup { wave_id }, vsf::eagle_time_oscillations());
         let outcome = if links > 0 || self.core.group_wave.as_ref().is_some_and(|w| !w.joined.is_empty()) { WaveOutcome::Answered } else { WaveOutcome::Missed };
         self.end_group_wave(outcome);
     }
@@ -612,9 +612,9 @@ impl PhotonApp {
                             let Some(key) = rx_lane_key else { return };
                             let ours = w.wave_id;
                             crate::logf!("WAVE: group glare — folding our {} into joining {}", hex::encode(&ours[..4]), hex::encode(&wave_id[..4]));
-                            self.send_group_wave_signal(gid, WaveSignal::Hangup { wave_id: ours }, vsf::eagle_time_oscillations());
+                            self.core.send_group_wave_signal(gid, WaveSignal::Hangup { wave_id: ours }, vsf::eagle_time_oscillations());
                             self.core.ended_waves.insert(ours);
-                            self.core.group_wave = Some(Self::ringing_group_wave(gid, wave_id, row_ts, key, GroupMember { device, party, nonce, at: row_ts }));
+                            self.core.group_wave = Some(super::app_core::Core::ringing_group_wave(gid, wave_id, row_ts, key, GroupMember { device, party, nonce, at: row_ts }));
                             self.join_group_wave();
                         }
                     }
@@ -633,7 +633,7 @@ impl PhotonApp {
                         self.freshen_clock_for_wave();
                         // The members we never friended fold while we ring, so their joins can be named and linked by the time we answer.
                         self.core.fold_molecule_members("group wave ringing");
-                        self.core.group_wave = Some(Self::ringing_group_wave(gid, wave_id, row_ts, key, GroupMember { device, party, nonce, at: row_ts }));
+                        self.core.group_wave = Some(super::app_core::Core::ringing_group_wave(gid, wave_id, row_ts, key, GroupMember { device, party, nonce, at: row_ts }));
                         let guard = match ci {
                             Some(ci) => self.core.ring_alert_guard(ci),
                             None => {
@@ -732,7 +732,7 @@ impl PhotonApp {
                 crate::log("WAVE: a sibling joined the group wave — ring stops here");
                 self.core.ended_waves.insert(wave_id);
                 self.core.group_wave = None;
-                Self::stop_group_ring_platform();
+                super::app_core::Core::stop_group_ring_platform();
                 self.core.mark_dirty();
                 return;
             }
@@ -755,17 +755,23 @@ impl PhotonApp {
         self.leave_group_wave();
     }
 
+}
+
+impl super::app_core::Core {
     /// A wave ROW from our own fleet for the offer we are ringing for (stamped offer_osc + 1): another of our devices declined it, or lived it — the ring stops here too, silently.
     pub(super) fn on_group_wave_row_merged(&mut self, row_ts: i64) {
-        let ringing = self.core.group_wave.as_ref().filter(|w| w.phase == GroupPhase::Ringing && w.offer_osc + 1 == row_ts).map(|w| w.wave_id);
+        let ringing = self.group_wave.as_ref().filter(|w| w.phase == GroupPhase::Ringing && w.offer_osc + 1 == row_ts).map(|w| w.wave_id);
         if let Some(wave_id) = ringing {
             crate::log("WAVE: our fleet answered the group ring elsewhere — ring stops here");
-            self.core.ended_waves.insert(wave_id);
-            self.core.group_wave = None;
+            self.ended_waves.insert(wave_id);
+            self.group_wave = None;
             Self::stop_group_ring_platform();
-            self.core.mark_dirty();
+            self.mark_dirty();
         }
     }
+}
+
+impl PhotonApp {
 
     /// The presence plane's offline verdict for a device (status.rs): while we RING, a waving device that went away is out of the wave, and a ring with nobody left waving ends missed — the group ring's lease, on an edge. A linked device is left to its link (its drought heal), since a busy media path can starve presence pings.
     pub(super) fn on_group_wave_device_offline(&mut self, device: [u8; 32]) {
@@ -782,6 +788,9 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     fn ringing_group_wave(gid: MoleculeId, wave_id: [u8; 16], offer_osc: i64, key: [u8; 32], origin: GroupMember) -> GroupWave {
         GroupWave {
             gid,
@@ -804,6 +813,9 @@ impl PhotonApp {
             tx: std::sync::Arc::new(crate::wave::engine::GroupTx::new()),
         }
     }
+}
+
+impl PhotonApp {
 
     /// Bring up the media link to one joined device: its secret from the offer egg and both join nonces, a far slot of its own, the session opened on the first link.
     fn group_link_up(&mut self, device: [u8; 32]) {
@@ -986,7 +998,7 @@ impl PhotonApp {
         self.wave_grant_note = None;
         crate::wave::beam_session::fan_clear();
         w.ring = None;
-        Self::stop_group_ring_platform();
+        super::app_core::Core::stop_group_ring_platform();
         if w.session.is_some() {
             crate::wave::live::stop();
             crate::platform::audio::stop();
@@ -1359,18 +1371,12 @@ impl super::app_core::Core {
         self.keep_trim("a group recording kept");
         self.mark_dirty();
     }
-}
-
-impl PhotonApp {
 
     fn stop_group_ring_platform() {
         #[cfg(target_os = "android")]
         crate::platform::jni_android::cancel_wave_notification();
     }
 
-}
-
-impl super::app_core::Core {
     /// The wave screen's name for a group wave: the molecule's title.
     pub(super) fn group_wave_title(&self) -> Option<String> {
         let w = self.group_wave.as_ref()?;

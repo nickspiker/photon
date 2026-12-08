@@ -428,7 +428,7 @@ impl PhotonApp {
             1.,
             1.,
             12.,
-            Self::unattended_enabled(),
+            super::app_core::Core::unattended_enabled(),
         ));
         self.settings_note_textbox = Some(Textbox::with_depth(&mut self.hit_counter, 0., 0., 1., 1., 12.));
         self.octopus_search_textbox = Some(Textbox::with_depth(&mut self.hit_counter, 0., 0., 1., 1., 12.));
@@ -1389,9 +1389,9 @@ impl FluorApp<Px> for PhotonApp {
             let k = (hit_id - self.invite_hit_base) as usize;
             if let Some(gid) = self.core.bond_offers.get(k / 2).filter(|o| !o.accepted).map(|o| o.molecule_id) {
                 if k % 2 == 0 {
-                    self.bind_offer(gid);
+                    self.core.bind_offer(gid);
                 } else {
-                    self.decline_offer(gid);
+                    self.core.decline_offer(gid);
                 }
             }
             self.core.mark_dirty();
@@ -1478,7 +1478,7 @@ impl FluorApp<Px> for PhotonApp {
                 );
                 // Everywhere else a contact row IS the conversation of exactly the two of you: open it, founding it over the bond when there is none yet.
                 if self.core.contacts[ci].friendship_id.is_none() {
-                    self.found_pair_conversation(ci);
+                    self.core.found_pair_conversation(ci);
                 }
                 self.enter_pair_conversation(ci);
                 ctx.window.request_redraw();
@@ -1663,7 +1663,7 @@ impl FluorApp<Px> for PhotonApp {
                                 if alone {
                                     self.core.persist_conversation_signalled(sci, vec![ts]);
                                     self.ready_toast = Some(tr(Msg::RewritingVault).into_owned());
-                                } else if self.retransmit_row(sci, ts) {
+                                } else if self.core.retransmit_row(sci, ts) {
                                     self.ready_toast = Some(tr(Msg::ResentOnChain).into_owned());
                                 } else {
                                     self.core.push_conversation_rows_to_siblings(sci, std::slice::from_ref(&row), None);
@@ -1697,7 +1697,7 @@ impl FluorApp<Px> for PhotonApp {
                                     // Playing this one: the pill is Stop. Otherwise Play opens the replayed wave screen (replay.rs) and starts it.
                                     if self.wave_playback_hash == Some(hash) { self.toggle_recording_playback(hash); } else { self.open_replay(hash); }
                                 } else {
-                                    match self.attach_save(&name, &hash) {
+                                    match self.core.attach_save(&name, &hash) {
                                         Ok(dest) => {
                                             self.ready_toast = Some(tr(Msg::SavedTo(&dest)).into_owned());
                                             crate::logf!("attach: saved to {}", dest);
@@ -3363,7 +3363,7 @@ impl FluorApp<Px> for PhotonApp {
                 if has_remote && !is_sib && !row.is_outgoing {
                     crate::log("msg-details: their row (or a shared record) — fleet tombstone only, the friend keeps their copy");
                 } else if has_remote && !is_sib && row.wave.is_none() {
-                    if self.send_control_in_conversation(sci, crate::types::RowControl::Delete { target: ts }, crate::network::time_base::stamp_osc()) {
+                    if self.core.send_control_in_conversation(sci, crate::types::RowControl::Delete { target: ts }, crate::network::time_base::stamp_osc()) {
                         crate::log(
                             "msg-details: delete marker sent to the friend (delete-for-everyone)",
                         );

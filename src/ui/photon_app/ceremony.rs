@@ -1232,9 +1232,9 @@ impl PhotonApp {
             if let Some(idx) = self.core.contacts.iter().position(|c| c.id == result.contact_id) {
                 // A friend's bond just landed (docs/conversations.md §7): its hidden conversation, and the pair's own conversation founded over it when there is none yet.
                 if chains_for_writer_is_bond {
-                    self.bond_completed(idx);
+                    self.core.bond_completed(idx);
                 }
-                self.maybe_send_chain_probe(idx);
+                self.core.maybe_send_chain_probe(idx);
             }
         }
 

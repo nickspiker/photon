@@ -256,7 +256,7 @@ impl PhotonApp {
                 && self.core.bridge_inflight_target(ci).is_some()
         });
         // The ranked reaction strip, same pre-chrome discipline (reads fleet settings thru &self). Cheap: a prefix scan of the settings map.
-        let ranked_reactions = self.ranked_reactions();
+        let ranked_reactions = self.core.ranked_reactions();
         // Title-bar text by screen, computed BEFORE the chrome borrow (peer count reads `self.core.handle_query` / `self.core.session`). Launch/attest shows the "← Network" affordance; once attested (Ready) it shows the peer count — distinct identities in the store EXCLUDING our own: peers are PEOPLE, so the FGTW seed is not a peer (the old `+1` when online) and neither are our own fleet siblings (their records ride the same store for direct routing). `set_title` only re-rasterizes chrome when the string actually changes, so this is cheap to recompute each frame.
         let title_text: String = if crate::ui::safe_circle().is_some() {
             // A safe circle's orb (ferros) hangs at the top centre with the console's circles either side: no title beside it, and each screen names itself under the orb.
@@ -293,7 +293,7 @@ impl PhotonApp {
                 .map(|t| t.chars.iter().collect::<String>().to_lowercase())
                 .unwrap_or_default();
             // A handle typed exactly matches its contact too (typed_handle_party); the render pass below filters the same way.
-            let typed_party = Self::typed_handle_party(&self.contacts_textbox.as_ref().map(|t| t.chars.iter().collect::<String>()).unwrap_or_default());
+            let typed_party = super::app_core::Core::typed_handle_party(&self.contacts_textbox.as_ref().map(|t| t.chars.iter().collect::<String>()).unwrap_or_default());
             // Wrap every listed contact's name at the row's text width (measured at the hover weight, so a hovered row never re-wraps) and sum the resulting row heights — one line = the layout row, each extra line adds a line step. The row walk below reads the same lines.
             let avatar_r = rl.contact_avatar_diameter as f32 * 0.5;
             let text_x = rl.rows.x0 as f32 + avatar_r * 3.0;
@@ -1334,8 +1334,8 @@ impl PhotonApp {
                                 b.set_hover_fill(Some(*theme::WAVE_ACCEPT_HOVER));
                                 b.set_held_fill(Some(*theme::WAVE_ACCEPT_HOVER));
                             }
-                            1 => b.set_label(Self::device_label("🔊", out_pick.clone(), out_open.clone())),
-                            2 => b.set_label(Self::device_label("🎤", mic_pick.clone(), mic_open.clone())),
+                            1 => b.set_label(super::app_core::Core::device_label("🔊", out_pick.clone(), out_open.clone())),
+                            2 => b.set_label(super::app_core::Core::device_label("🎤", mic_pick.clone(), mic_open.clone())),
                             3 => {
                                 let sending = crate::wave::beam_session::android_sending();
                                 b.set_label(tr(if sending { Msg::CameraOff } else { Msg::BeamStart }));
@@ -1388,7 +1388,7 @@ impl PhotonApp {
                             }
                         }
                         // The camera's name inside the inset's foot (Nick 2026-10-17: "enumerate the names"), painted before the inset so it sits on it.
-                        if let Some(name) = Self::camera_label() {
+                        if let Some(name) = super::app_core::Core::camera_label() {
                             let cap = TextStyle::new(s as f32 / 9.0, *theme::STATUS_TEXT_COLOUR).font("Oxanium");
                             ctx.text.draw_text_center(&mut canvas, &name, (ix + s / 2) as f32, (iy + s) as f32 - s as f32 / 8.0, &cap, None, None);
                         }
@@ -2300,7 +2300,7 @@ impl PhotonApp {
             // NEW ATOM mode: the box holds a title, not a search — the list stays whole.
             let filter = if self.atom_naming { String::new() } else { filter };
             // The box also answers to a handle typed exactly: the contact it derives to shows whatever its name (typed_handle_party).
-            let typed_party = if self.atom_naming { None } else { Self::typed_handle_party(&self.contacts_textbox.as_ref().map(|t| t.chars.iter().collect::<String>()).unwrap_or_default()) };
+            let typed_party = if self.atom_naming { None } else { super::app_core::Core::typed_handle_party(&self.contacts_textbox.as_ref().map(|t| t.chars.iter().collect::<String>()).unwrap_or_default()) };
             // …and it is the member picker: us, then the people (the pre-pass sized exactly these).
             let rf = if self.atom_naming { ReadyFilter::People } else { self.ready_filter };
             let us_pid = own_pid.unwrap_or([0u8; 32]);
@@ -5556,7 +5556,7 @@ impl PhotonApp {
                 y += gap;
             }
             // Status row, from the machine's view.
-            let (status, typo) = Self::add_status_line(add_view.as_ref(), self.core.session.as_ref().map(|s| s.identity_seed));
+            let (status, typo) = super::app_core::Core::add_status_line(add_view.as_ref(), self.core.session.as_ref().map(|s| s.identity_seed));
             {
                 let status_colour = if typo {
                     *theme::ERROR_TEXT_COLOUR // live matcher hit: names the diverging word in red
@@ -6900,8 +6900,8 @@ impl PhotonApp {
                         let (mic_pick, out_pick) = crate::platform::audio::picks();
                         let (mic_open, out_open) = crate::platform::audio::opened();
                         let test_label = tr(if self.mic_test { Msg::WaveTestStop } else { Msg::WaveTestStart }).into_owned();
-                        let mic_label = Self::device_label("\u{1F3A4}", mic_pick, mic_open);
-                        let out_label = Self::device_label("\u{1F50A}", out_pick, out_open);
+                        let mic_label = super::app_core::Core::device_label("\u{1F3A4}", mic_pick, mic_open);
+                        let out_label = super::app_core::Core::device_label("\u{1F50A}", out_pick, out_open);
                         let green = |on: bool| if on { Some(*theme::PILL_GREEN) } else { None };
                         let mut row: Vec<(&str, HitId, bool, Option<(u32, u32)>)> = vec![(test_label.as_str(), btn_base + 20, true, green(self.mic_test)), (mic_label.as_str(), btn_base + 21, true, None)];
                         // A phone's output is its route (the wave screen's route pill), not a named device.
@@ -7304,7 +7304,7 @@ impl PhotonApp {
                     let gripe_row = |kind: &str, state: &str, version: &str, id: &[u8; 32]| format!("{}{} · {} · {}", tr(Msg::IdeaState(state)), if version.is_empty() { String::new() } else { format!(" {}", version) }, kind, hex::encode(&id[..4]));
                     let typing = self.ideas_textbox.as_ref().is_some_and(|tb| !tb.chars.is_empty());
                     let typed_now: String = self.ideas_textbox.as_ref().map(|tb| tb.chars.iter().collect()).unwrap_or_default();
-                    let everyone: Vec<(String, String, String)> = Self::ranked_public_gripes(&self.public_gripes, &typed_now).into_iter().map(|g| (gripe_row(&g.kind, &g.state, &g.version, &g.id), g.text.clone(), g.note.clone())).collect();
+                    let everyone: Vec<(String, String, String)> = super::app_core::Core::ranked_public_gripes(&self.public_gripes, &typed_now).into_iter().map(|g| (gripe_row(&g.kind, &g.state, &g.version, &g.id), g.text.clone(), g.note.clone())).collect();
                     let list_rows = |flow: &mut Flow, canvas: &mut Canvas, text: &mut fluor::text::TextRenderer, rows: &[(String, String, String)]| {
                         for (head, body, note) in rows {
                             flow.gap(hspan2 * 0.3);

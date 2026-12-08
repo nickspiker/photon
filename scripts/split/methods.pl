@@ -44,7 +44,7 @@ for my $n (keys %m) {
         $b =~ s{//[^\n]*}{}g;
         $b =~ s{"(?:[^"\\]|\\.)*"}{""}g;
         my @why;
-        push @why, "no self receiver" unless $d->{sig} =~ /fn \w+(?:<[^>]*>)?\(\s*&?\s*(?:mut\s+)?self\b/;
+        $d->{assoc} = 1 unless $d->{sig} =~ /fn \w+(?:<[^>]*>)?\(\s*&?\s*(?:mut\s+)?self\b/;
         my $rest = $b; $rest =~ s/fn \w+(?:<[^>]*>)?\(\s*&?\s*(?:mut\s+)?self\b//;
         while ($rest =~ /\bself\b(?!\s*\.)/g) { push @why, "self used whole"; last; }
         while ($rest =~ /\bself\s*\.\s*(\w+)\s*(\(|::<)?/g) {
@@ -54,7 +54,11 @@ for my $n (keys %m) {
         }
         while ($rest =~ /\bself\s*\.\s*core\b(?!\s*\.)/g) { push @why, "self.core used whole"; last; }
         push @why, "forwards to the core's own $n" if $rest =~ /\bself\s*\.\s*core\s*\.\s*\Q$n\E\s*\(/;
-        push @why, "names Self::" if $rest =~ /\bSelf\b/;
+        # An associated function of the app named thru Self is a call like any other; any other use of Self (a constant, a constructor, the type) holds the method back.
+        my $selfless = $rest;
+        while ($selfless =~ s/\bSelf::(\w+)\b//) { my $x = $1; if ($m{$x} && $x =~ /^[a-z]/) { push @{$calls{$n}}, $x; } else { push @why, "names Self::$x"; } }
+        push @why, "names Self" if $selfless =~ /\bSelf\b/;
+        push @why, "a view function by its name" if $n =~ /^(draw|render|paint|layout|hit)_/;
         push @why, "names PhotonApp" if $rest =~ /\bPhotonApp\b/;
         push @why, "in an attributed impl block" if $d->{attr};
         push @why, "carries a cfg" if $d->{head} =~ /#\[cfg/;
@@ -102,6 +106,7 @@ for my $f (@files) {
     for my $i (0 .. $#l) {
         next if $moved_line{$i};
         $l[$i] =~ s/\bself\.($alt)(\s*\(|::<)/self.core.$1$2/g;
+        $l[$i] =~ s/\bSelf::($alt)\b/$core\::$1/g;
     }
     for my $d (@mine) {
         $l[$d->{end}] .= "}\n\nimpl PhotonApp {\n";

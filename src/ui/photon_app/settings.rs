@@ -507,7 +507,7 @@ impl PhotonApp {
     /// Push our avatar pin into the status thread's pong slot, so friends receive the friend-gated avatar capability on their next ping cycle. Called on avatar set, on settings load, and when a sibling's merged edit lands.
     pub(super) fn publish_avatar_pin(&mut self) {
         // READONLY, deliberately: publishing must never mint. The minting variant ran inside ensure_fleet_settings' lazy load — 4ms BEFORE the fstate merge delivered the slot's real pin, which then lost LWW to the mint it had just enabled. Every wiped boot re-minted, the wall copy stayed one pin behind, and the avatar never recovered (caught by the FSTATE fingerprints, 2026-08-02). A pin now exists ONLY when an avatar set rotates one in — a pin with no image behind it was never worth announcing.
-        self.publish_profile_records();
+        self.core.publish_profile_records();
         if let Some(pin) = self.core.ensure_avatar_pin_readonly() {
             crate::network::status::set_avatar_pin(&pin);
             // A new pin is a new avatar: every contact hears it now, not at its next ping (docs/phonebook-web.md "Changes travel to the people who care").
@@ -597,18 +597,21 @@ impl PhotonApp {
             .and_then(crate::storage::fleet_settings::as_text)
             .unwrap_or_default();
         crate::network::status::set_profile_name(&name);
-        self.publish_profile_records();
+        self.core.publish_profile_records();
         if self.core.published_name.replace(name.clone()).is_some_and(|old| old != name) {
             self.announce_profile();
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Our own name and avatar pin as owner-signed records (fgtw FLOWS.md "Profile" P1), kept in step with the fleet settings and handed to the status thread, whose pongs carry them beside the bare fields.
     /// Called wherever the name or pin is published: on settings load, on our own edits, and when a sibling's merged settings land.
     pub(super) fn publish_profile_records(&mut self) {
         use fgtw::profile::Field;
         let value_of = |fs: &crate::storage::fleet_settings::FleetSettings, key: &str| fs.effective(key).cloned();
-        let Some((name, pin)) = self.core.fleet_settings.as_ref().map(|fs| (value_of(fs, "profile.name"), value_of(fs, "profile.avatar_pin"))) else {
+        let Some((name, pin)) = self.fleet_settings.as_ref().map(|fs| (value_of(fs, "profile.name"), value_of(fs, "profile.avatar_pin"))) else {
             return;
         };
         let mut records = Vec::new();
@@ -621,17 +624,14 @@ impl PhotonApp {
         }
         crate::network::status::set_profile_records(records);
         // SELF owed: one of our own fields is newer here than what the identity space last said (an edit on this device, a sibling's merged edit, a fresh load), so a settle carries it there. A field SELF never held is owed only when it says something; an empty one would ask a settle that changes nothing.
-        if !self.core.alias_alone() {
-            if self_owed_by(&self.core.own_profile_stamped(), &self.core.self_settled) {
-                self.core.self_owed = true;
-                self.core.spawn_alias_settle("our profile changed");
+        if !self.alias_alone() {
+            if self_owed_by(&self.own_profile_stamped(), &self.self_settled) {
+                self.self_owed = true;
+                self.spawn_alias_settle("our profile changed");
             }
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// Our own name and avatar pin as the fleet settings hold them, each with the stamp it was set at: what a settle offers the identity space's SELF (network/fgtw/alias.rs settle).
     pub(super) fn own_profile_stamped(&self) -> Vec<(fgtw::profile::Field, Vec<u8>, i64)> {
         use crate::storage::fleet_settings::{as_bytes, as_text};
@@ -703,6 +703,9 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// The fleet-settings key our own record for `field` lives under, beside the bare value, so every device of ours carries the one signed copy, revision and all.
     pub(super) fn own_record_key(field: fgtw::profile::Field) -> &'static str {
         match field {
@@ -716,10 +719,10 @@ impl PhotonApp {
     /// None while there is no identity or value yet.
     fn ensure_own_record(&mut self, field: fgtw::profile::Field, value_key: &str, value: Vec<u8>) -> Option<fgtw::profile::ProfileRecord> {
         use fgtw::profile::ProfileRecord;
-        let hp = self.core.our_handle_proof()?;
-        let identity_seed = self.core.session.as_ref().map(|s| s.identity_seed)?;
+        let hp = self.our_handle_proof()?;
+        let identity_seed = self.session.as_ref().map(|s| s.identity_seed)?;
         let key = Self::own_record_key(field);
-        let fs = self.core.fleet_settings.as_ref()?;
+        let fs = self.fleet_settings.as_ref()?;
         let set_at = fs.effective_stamp(value_key)?;
         let held = fs.effective(key).and_then(|v| ProfileRecord::from_value(v).ok()).filter(|r| r.subject == hp && r.field == field);
         if let Some(h) = held.filter(|h| h.value == value || h.rev >= set_at) {
@@ -728,11 +731,14 @@ impl PhotonApp {
         // Signed by OUR IDENTITY (fgtw sign_as_identity), not this device: the record then stays valid for every contact through any device rotation or ownership change (owner, 2026-11-26) — a device-signed one lapsed the moment this device's root rotated, which is what made the fleet forget names. Envelope tier (Ed25519 + Falcon, ~730 bytes) so it still rides a pong in one datagram; SPHINCS+ stays off the wire. A contact on a build that predates the identity-accept rule falls back to the pong's bare name slot, still sent, so nothing regresses there.
         let rec = ProfileRecord::sign_as_identity(&identity_seed, &hp, field, value, set_at);
         crate::logf!("PROFILE: own {} record signed at revision {}", field.label(), set_at);
-        if self.core.fleet_settings.as_mut()?.set(key, rec.to_value(), set_at) {
-            self.core.persist_and_push_settings();
+        if self.fleet_settings.as_mut()?.set(key, rec.to_value(), set_at) {
+            self.persist_and_push_settings();
         }
         Some(rec)
     }
+}
+
+impl PhotonApp {
 
     /// A profile change (avatar or name) goes to every contact now: each contact device is owed one announce pong, the unsolicited pong whose sealed tail carries the name and the avatar pin, and a ping round goes out at once to deliver it.
     pub(super) fn announce_profile(&mut self) {
@@ -1434,6 +1440,9 @@ impl PhotonApp {
         true
     }
 
+}
+
+impl super::app_core::Core {
     /// Encode a device's reaction-recency list as a TYPED VSF field — alternating x{glyph} e6{last_used_osc} value pairs, the same tagged-value discipline as the wire reference field. Never a separator-joined string with decimal stamps (the settings-value cousin of the forbidden `s{idx}_` shape).
     pub(super) fn encode_react_recent(stamps: &[(String, i64)]) -> Vec<u8> {
         use vsf::schema::section::FieldValue;
@@ -1473,7 +1482,7 @@ impl PhotonApp {
     /// Fleet-wide reaction RECENCY: each device keeps `glyph → last_used_osc` in its own single-writer key (`react.recent.<device>` — per-device because the settings layer is LWW per key: one shared key would drop concurrent stamps across devices, the `fleet.locked` race shape). The fleet view is the max stamp per glyph across keys. Recency, not tally, ON PURPOSE: all-time counts ossify (an old habit needs to be out-used to dethrone), while most-recent-first keeps the strip current and reshuffles the moment a new codepoint is used — the contacts list's float-to-top, derived from stamps because two devices' bare orders can't merge. Values are typed VSF (see encode_react_recent).
     pub(super) fn react_recency(&self) -> crate::linear_map::LinearMap<String, i64> {
         let mut out: crate::linear_map::LinearMap<String, i64> = crate::linear_map::LinearMap::new();
-        let Some(fs) = self.core.fleet_settings.as_ref() else {
+        let Some(fs) = self.fleet_settings.as_ref() else {
             return out;
         };
         for e in fs
@@ -1491,6 +1500,9 @@ impl PhotonApp {
         }
         out
     }
+}
+
+impl PhotonApp {
 
     /// Stamp a just-used reaction NOW on OUR device's recency key (single-writer; see react_recency), pruning to the newest 24 so the blob stays bounded — an old one-off falls off the end instead of living forever. Rides the ordinary settings persist+push, so the order follows the fleet.
     pub(super) fn stamp_react_used(&mut self, glyph: &str) {
@@ -1504,7 +1516,7 @@ impl PhotonApp {
             .as_ref()
             .and_then(|fs| fs.effective(&key))
             .and_then(crate::storage::fleet_settings::as_bytes)
-            .map(|b| Self::decode_react_recent(&b))
+            .map(|b| super::app_core::Core::decode_react_recent(&b))
             .unwrap_or_default();
         let now = vsf::eagle_time_oscillations();
         match stamps.iter_mut().find(|(g, _)| g == glyph) {
@@ -1513,10 +1525,13 @@ impl PhotonApp {
         }
         stamps.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
         stamps.truncate(24);
-        let blob = Self::encode_react_recent(&stamps);
+        let blob = super::app_core::Core::encode_react_recent(&stamps);
         self.settings_set(&key, vsf::VsfType::hR(blob));
     }
 
+}
+
+impl super::app_core::Core {
     /// The reaction strip, most-recent-first: defaults seeded at stamp zero (so unused ones hold the tail in default order — the sort is stable), every used glyph floats by its fleet-wide newest stamp, custom glyphs join the pool in sorted order for determinism.
     pub(super) fn ranked_reactions(&self) -> Vec<String> {
         let recency = self.react_recency();
@@ -1531,6 +1546,9 @@ impl PhotonApp {
         pool.sort_by_key(|g| std::cmp::Reverse(recency.get(g).copied().unwrap_or(0)));
         pool
     }
+}
+
+impl PhotonApp {
 
     /// Flip a key's link on this device (unlink = set locally from now on; relink = follow the fleet). Persists + pushes on change.
     /// Not yet wired to a UI (the per-key link toggle is a designed settings-page control that hasn't landed) — kept as the API half so the storage layer's `set_link` has its app-side entry point.

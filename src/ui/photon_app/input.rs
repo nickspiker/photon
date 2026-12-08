@@ -241,7 +241,7 @@ impl PhotonApp {
             // The friends picked while naming are invited as it is founded (Nick 2026-10-27: "so that way they can invite people when they create, not just on the settings screen after") — each joins by their own consent, as from the Bonds page.
             for party in std::mem::take(&mut self.atom_picks) {
                 if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == party && !c.is_sibling) {
-                    self.send_bond_offer(gid, ci);
+                    self.core.send_bond_offer(gid, ci);
                 }
             }
             self.atom_naming = false;
@@ -891,6 +891,9 @@ impl PhotonApp {
             && key_held(self.chord_rb_press, self.chord_rb_release, now)
     }
 
+}
+
+impl super::app_core::Core {
     /// SCORCHED EARTH: delete the ENTIRE Photon app dirs — vault rings, parked `.legacy` backups, orphan blobs, markers, every stray — both casings, config + data. A `*.vsf` filter used to leave blobs/ and strays standing after a "nuke everything" (field, 2026-08-20). The device vault goes first thru kete (retired, then discarded); the rest is swept. Returns the count of the device vault plus the top-level entries removed. Shared by the Security-page wipe and the `[]n` (nuke, keep running) and `[]x` (nuke + exit) chords; `tag` prefixes the log lines. Does NOT touch the tohu session or any in-memory state beyond the retired vault engine — callers handle that.
     pub(super) fn dev_wipe_vault_files(tag: &str) -> usize {
         let mut count = 0usize;
@@ -956,9 +959,6 @@ impl PhotonApp {
         count
     }
 
-}
-
-impl super::app_core::Core {
     /// Delete this identity's contacts-backup blobs from FGTW — both the fleet-keyed v1 slot and the device-keyed v0 slot this device may have left behind before the re-key.
     /// Runs on a detached thread: two HTTPS round trips must not stall a wipe the user just confirmed, and the outcome changes nothing locally. Every failure is logged and swallowed.
     /// `done_tx` is dropped when the thread is done, which is bounded because each request carries its own 30 s deadline; the process ends only after every such sender is gone (see `wipe_exit_tick`), or the v0 blob would be stranded.
@@ -1030,9 +1030,6 @@ impl super::app_core::Core {
             }
         }
     }
-}
-
-impl PhotonApp {
 
     /// The wipe's disk half, on the device-wipe worker: the binding cleared on the live vault (an open after the retire would found a fresh vault just to clear it), then the engine retired and its files discarded thru kete, then the strays.
     fn wipe_device_disk() {
@@ -1040,6 +1037,9 @@ impl PhotonApp {
         let count = Self::dev_wipe_vault_files("clean");
         crate::logf!("CLEAN: wiped {} vault file(s); the device is a blank slate", count);
     }
+}
+
+impl PhotonApp {
 
     /// Fully clean this device for a new owner / a fresh identity: retire and discard the device vault (contacts, chains, keypairs, the cached fleet key) AND clear the tohu session (identity_seed + vault_seed + handle_proof), drop all in-memory state, and end the process (Android) or start it again (desktop) once the contacts backup sweep is done. The device KEY is fingerprint-derived (not stored) so it survives — but with no identity bound and an empty vault the device is a blank slate: a new owner types their handle to attest fresh, or JOINs another fleet. This is `[]n` + `[]u` combined, exposed as a real (non-dev-chord) action for the Security page + the removed-device "start fresh" path.
     pub(super) fn clean_device_for_reuse(&mut self) {
@@ -1055,7 +1055,7 @@ impl PhotonApp {
         let wake = self.core.event_proxy.clone();
         let disk_tx = done_tx.clone();
         let spawned = std::thread::Builder::new().name("device-wipe".into()).spawn(move || {
-            Self::wipe_device_disk();
+            super::app_core::Core::wipe_device_disk();
             drop(disk_tx);
             if let Some(w) = wake {
                 super::wake_ui(&w);
@@ -1063,7 +1063,7 @@ impl PhotonApp {
         });
         if let Err(e) = spawned {
             crate::logf!("CLEAN: the device-wipe thread did not start ({}); wiping on this thread", e);
-            Self::wipe_device_disk();
+            super::app_core::Core::wipe_device_disk();
         }
         drop(done_tx);
         tohu::clear_session();
@@ -1397,7 +1397,7 @@ impl PhotonApp {
             }
             'n' => {
                 // Nuke the local VAULT only — wipes every .vsf in the Photon app dirs (contacts, CLUTCH slots, ephemeral keypairs, friendship chains; also catches old-path strays and derivation-change orphans). Deliberately does NOT touch the tohu session: the identity_seed/vault_seed/handle_proof stay in memory + cache, so you remain attested on Ready with a freshly-empty vault. To clear the identity itself, use []u (de-attest). Only fires in development builds.
-                let count = Self::dev_wipe_vault_files("[]n");
+                let count = super::app_core::Core::dev_wipe_vault_files("[]n");
                 // Drop the in-memory vault state so the UI reflects the wipe immediately. Keep the session: the old engine is retired, so the session gets a fresh vault under the same identity and the app stays usable without a relaunch.
                 self.core.storage = match (self.core.session.as_ref(), self.core.device_keypair.as_ref()) {
                     (Some(s), Some(kp)) => crate::storage::open_session_vault(s.identity_seed, crate::storage::session_key_root(s), *kp.secret.as_bytes())
@@ -1436,7 +1436,7 @@ impl PhotonApp {
                 // Clear the device-identity BINDING marker too, or the next launch sees a still-bound device and shows "this device already carries an identity — type its handle to resume" (device_binding.vsf lives in the config dir, OUTSIDE the vault the wipe above walks, so it survives a vault nuke). []x means TRULY fresh; the proper Security-page shred (clean_device_for_reuse) already clears it, and this dev chord must match.
                 // On the live vault, before the wipe retires it: an open after the retire would found a fresh vault just to clear it.
                 crate::storage::device_binding::clear();
-                let count = Self::dev_wipe_vault_files("[]x");
+                let count = super::app_core::Core::dev_wipe_vault_files("[]x");
                 tohu::clear_session();
                 crate::clear_log(); // wipe photon.log.vsf too — a clean relaunch leaves no trace
                 eprintln!(

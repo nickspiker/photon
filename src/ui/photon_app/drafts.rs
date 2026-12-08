@@ -91,14 +91,14 @@ impl PhotonApp {
         self.sync_drafts_to_fleet();
     }
 
+}
+
+impl super::app_core::Core {
     /// The fleet-state key of a conversation's draft.
     fn draft_key(conv: &crate::types::ConversationId) -> String {
         format!("{}{}", DRAFT_KEY_PREFIX, hex::encode(conv.as_bytes()))
     }
 
-}
-
-impl super::app_core::Core {
     /// Conversations that exist only between two of our own devices (sibling chats): their ids mean nothing elsewhere, so their drafts stay on this device.
     fn device_pair_conversations(&self) -> crate::linear_map::SortedSet<[u8; 32]> {
         self.contacts.iter().filter(|c| c.is_sibling).filter_map(|c| c.friendship_id.map(|f| *f.as_bytes())).collect()
@@ -121,7 +121,7 @@ impl PhotonApp {
             if local_only.contains(conv.as_bytes()) {
                 continue;
             }
-            let key = Self::draft_key(conv);
+            let key = super::app_core::Core::draft_key(conv);
             // The fleet already holds this edit or a newer one (or a newer tombstone — a send elsewhere after this edit): nothing to say.
             if fs.global.iter().any(|e| e.key == key && e.updated >= d.updated) {
                 continue;
@@ -136,7 +136,7 @@ impl PhotonApp {
             .global
             .iter()
             .filter(|e| e.key.starts_with(DRAFT_KEY_PREFIX) && !e.tombstone && e.updated < now)
-            .filter(|e| !drafts.iter().any(|(c, _)| Self::draft_key(c) == e.key))
+            .filter(|e| !drafts.iter().any(|(c, _)| super::app_core::Core::draft_key(c) == e.key))
             .map(|e| e.key.clone())
             .collect();
         for key in gone {

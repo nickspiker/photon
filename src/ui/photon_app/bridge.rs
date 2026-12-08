@@ -423,10 +423,16 @@ impl PhotonApp {
     /// Device-scope vault entry holding the unattended reboot capsule (was the `<config>/reboot_capsule` loose file). The device vault opens pre-attest, so the boot path reads it before any UI.
     pub(super) const REBOOT_CAPSULE_ENTRY: &'static str = "capsule/reboot";
 
+}
+
+impl super::app_core::Core {
     /// Whether unattended auto-attest-on-reboot is enabled (default OFF — flag absent). Device-scope vault flag (was the `<config>/unattended_reboot` marker file).
     pub(super) fn unattended_enabled() -> bool {
         crate::storage::device_flag("flags/unattended_reboot")
     }
+}
+
+impl PhotonApp {
 
     /// HOST role, chat transport: a NEW command arrived as an ordinary chat message in the sibling `ci`'s conversation — dispatch it to the OFF-THREAD bridge executor, which runs it in that sibling's PERSISTENT shell and posts the raw output back for `drain_bridge_output` to reply with (typed RefKind::BridgeOut so it renders but never re-runs). Running the shell inline froze the host's event loop for the command's whole duration, stalling the ACK it owes the operator (field 2026-08-22). ONE shell per sibling, spawned on first command and reused after so `cd`/env/state persist like a real session; the executor thread OWNS the shells so nothing blocks the UI.
     /// With the host's Shell switch off (the default) the command is never run: the executor answers the row with the refusal text instead, so the operator reads WHY at the terminal rather than waiting on silence.
@@ -838,7 +844,7 @@ impl PhotonApp {
             } else {
                 // Mid-command deltas ride chain_transmit directly with an eagle_time minted HERE so the own-ACK gate can watch this exact frame leave pending. A refused send (window full, no address yet) puts the spool back intact — the transcript never loses a byte to flow control.
                 let et = vsf::eagle_time_oscillations();
-                if self.chain_transmit(ci, &body, et, Some((crate::types::RefKind::BridgeOut, e.target)), Some(&wire)) {
+                if self.core.chain_transmit(ci, &body, et, Some((crate::types::RefKind::BridgeOut, e.target)), Some(&wire)) {
                     self.core.bridge_partial_inflight.insert(e.contact, et);
                     self.core.bridge_partial_sent.insert(e.contact, std::time::Instant::now());
                 } else {
@@ -877,7 +883,7 @@ impl PhotonApp {
         let Some(vault) = crate::storage::device_vault() else {
             return;
         };
-        if Self::unattended_enabled() {
+        if super::app_core::Core::unattended_enabled() {
             if let Some(session) = self.core.session.as_ref() {
                 let stored = tohu::seal_reboot_capsule(session)
                     .map_err(|e| e.to_string())

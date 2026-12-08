@@ -229,7 +229,7 @@ impl PhotonApp {
                     self.person_return = PersonReturn::Conversation;
                     self.disarm_conversation_panel();
                     if self.core.contacts[ci].friendship_id.is_none() {
-                        self.found_pair_conversation(ci);
+                        self.core.found_pair_conversation(ci);
                     }
                     self.enter_pair_conversation(ci);
                 }

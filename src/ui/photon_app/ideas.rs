@@ -259,6 +259,9 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Everyone's gripes as the Ideas page lists them: with the box empty, newest first; with words in it, only the gripes sharing a word with it, the most shared first — so a sender sees whether their idea is already in the bucket before sending it.
     /// A free function over what it reads, so the render can call it while it holds the chrome mutably.
     pub(super) fn ranked_public_gripes<'a>(public: &'a [crate::network::fgtw::PublicGripe], typed: &str) -> Vec<&'a crate::network::fgtw::PublicGripe> {
@@ -274,6 +277,9 @@ impl PhotonApp {
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.received_osc.cmp(&a.1.received_osc)));
         scored.into_iter().map(|(_, g)| g).collect()
     }
+}
+
+impl PhotonApp {
 
     /// The tick's drain: acks and statuses from the threads.
     pub(super) fn drain_gripe_events(&mut self) -> bool {
@@ -334,14 +340,14 @@ mod tests {
     #[test]
     fn an_empty_box_lists_everything_newest_first() {
         let all = [gripe(1, "older", 10), gripe(2, "newer", 20)];
-        let ranked = PhotonApp::ranked_public_gripes(&all, "");
+        let ranked = super::super::app_core::Core::ranked_public_gripes(&all, "");
         assert_eq!(ranked.iter().map(|g| g.id[0]).collect::<Vec<_>>(), vec![2, 1]);
     }
 
     #[test]
     fn typing_keeps_only_shared_words_most_shared_first() {
         let all = [gripe(1, "a dark mode toggle", 10), gripe(2, "dark theme", 30), gripe(3, "faster startup", 40)];
-        let ranked = PhotonApp::ranked_public_gripes(&all, "dark mode please");
+        let ranked = super::super::app_core::Core::ranked_public_gripes(&all, "dark mode please");
         assert_eq!(ranked.iter().map(|g| g.id[0]).collect::<Vec<_>>(), vec![1, 2], "two shared words outrank one; nothing shared is left out");
     }
 }

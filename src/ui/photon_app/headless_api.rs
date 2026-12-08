@@ -270,7 +270,7 @@ impl PhotonApp {
         }
         // A new friend has only the bond (docs/conversations.md D8, "adding a friend creates the bond only"): the pair conversation is founded when someone taps Message. A send IS that tap — without it the row stays held forever for lack of a conversation chain. Founding waits for the bond itself if the key exchange is still running (found_when_bonded).
         if self.core.contacts[ci].friendship_id.is_none() && !self.core.contacts[ci].is_sibling {
-            self.found_pair_conversation(ci);
+            self.core.found_pair_conversation(ci);
         }
         let Some(id) = self.core.our_party_id(&self.core.contacts[ci]).map(|us| self.core.contacts[ci].conversation(&us).id()) else {
             return refuse("not attested yet");

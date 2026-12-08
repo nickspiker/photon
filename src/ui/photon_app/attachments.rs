@@ -1063,9 +1063,12 @@ impl PhotonApp {
         true
     }
 
+}
+
+impl super::app_core::Core {
     /// Save a held blob to the user's Downloads dir under its own name, replacing an earlier save of that name. Returns the destination on success.
     pub(super) fn attach_save(&mut self, name: &str, content_hash: &[u8; 32]) -> Result<String, SaveMiss> {
-        let seed = self.core.messenger_root().ok_or(SaveMiss::Failed)?;
+        let seed = self.messenger_root().ok_or(SaveMiss::Failed)?;
         // Android: stage in the app's private dir, then hand the file to the PUBLIC Downloads/Photon (MediaStore) — the private dir was invisible to the user and every other app (Nick 2026-09-28: "somewhere sane and shared").
         #[cfg(target_os = "android")]
         let base = crate::storage::photon_config_dir().map_err(|_| SaveMiss::Failed)?.join("staging");
@@ -1112,6 +1115,9 @@ impl PhotonApp {
         let head = crate::storage::blob_load(seed, content_hash).unwrap_or_default();
         format!("photon-{}.{}", hex::encode(&content_hash[..8]), crate::types::sniff_ext(&head))
     }
+}
+
+impl PhotonApp {
 
     /// Drain completed peer-avatar downloads: colour-convert the VSF-RGB pixels to the display buffer (same path as the self avatar) and install them on the matching contact, invalidating its scaled cache so the next render rebuilds + shows it. A `None` result (no avatar / fetch failed) just leaves the placeholder.
     /// Drain attachment blobs a worker verified + stored off-thread: send the attach_have confirm (needs the keypair + checker, which is why it can't run in the worker) so the pusher's pill flips to delivered, then clear the compose wrap and repaint.
@@ -1377,7 +1383,7 @@ impl PhotonApp {
     pub(super) fn start_file_drag(&mut self) -> Option<fluor::host::EventResponse> {
         let (hash, name, _, _) = self.file_drag_from.take()?;
         let seed = self.core.messenger_root()?;
-        let name = Self::attach_file_name(&seed, &name, &hash);
+        let name = super::app_core::Core::attach_file_name(&seed, &name, &hash);
         // The press is the OS's now: its release never reaches us, so nothing of ours may wait on it.
         self.press_held = false;
         crate::logf!("attach: {}… dragged out of the window as {}", hex::encode(&hash[..4]), name);
