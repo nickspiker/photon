@@ -16,7 +16,8 @@ static LISTENER: std::sync::Mutex<Option<ControlListener>> = std::sync::Mutex::n
 
 #[cfg(unix)]
 fn socket_path(data_dir: &std::path::Path) -> std::path::PathBuf {
-    crate::storage::runtime_artifact(data_dir, "sock")
+    // The name is fgtw's rule, the one a bridge on this computer finds the socket by.
+    fgtw::bridge::socket_at(&crate::storage::runtime_dir(), data_dir)
 }
 
 /// Resident side, unix: bind the control socket. Call ONLY while holding the single-instance flock — that guarantee is what makes unlinking a leftover socket path safe (the previous owner is dead; the kernel freed its flock).
@@ -284,5 +285,12 @@ mod tests {
         let ours = unsafe { libc::geteuid() };
         assert_eq!(super::peer_uid(&a), Some(ours));
         assert!(super::peer_is_us(&b));
+    }
+
+    /// The shared rule names the file this build's lock is keyed by, so a resident of the build before and a second launch of this one still meet.
+    #[test]
+    fn the_shared_rule_names_the_path_the_lock_is_keyed_by() {
+        let dir = std::path::Path::new("/home/someone/.config/photon");
+        assert_eq!(super::socket_path(dir), crate::storage::runtime_artifact(dir, "sock"));
     }
 }
