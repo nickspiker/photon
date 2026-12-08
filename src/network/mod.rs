@@ -32,3 +32,10 @@ pub use clutch_jobs::{
 pub use handle_query::{HandleQuery, QueryResult};
 pub use pt::PTManager;
 pub use status::{StatusChecker, StatusUpdate};
+
+/// The time Photon hands Photon Transport: how long this process has been up, on the OS's monotonic clock.
+/// The origin is the first call and never moves.
+pub fn pt_now() -> pt::Moment {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
+}

@@ -6,7 +6,8 @@ use super::buffer::{ReceiveBuffer, SendBuffer};
 use super::packets::*;
 use super::window::{FlightTracker, RTTEstimator};
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use core::time::Duration;
+use super::Moment;
 
 /// Transfer direction
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,10 +66,10 @@ pub struct OutboundTransfer {
     pub complete_received: bool,
     pub retries: u32,
     pub retransmits: u32, // Count of retransmitted packets
-    pub last_activity: Instant,
-    pub created_at: Instant,
+    pub last_activity: Moment,
+    pub created_at: Moment,
     /// SPEC retry tracking (millisecond ladder 200ms→6.4s — see mark_spec_sent for why the handshake can't self-tune on RTT)
-    pub spec_last_sent: Instant,
+    pub spec_last_sent: Moment,
     pub spec_retry_count: u32,
     pub spec_next_delay: Duration,
     /// Whether to use TCP fallback for SPEC
@@ -90,7 +91,7 @@ impl OutboundTransfer {
     pub const SPEC_RELAY_RETRIES_SMALL: u32 = 2;
 
     /// Create new outbound transfer with assigned stream_id and transfer_id
-    pub fn new(peer_addr: SocketAddr, data: Vec<u8>, stream_id: u8, transfer_id: usize) -> Self {
+    pub fn new(peer_addr: SocketAddr, data: Vec<u8>, stream_id: u8, transfer_id: usize, now: Moment) -> Self {
         // Store original payload for relay fallback (before sharding)
         let original_payload = Some(data.clone());
         Self {
@@ -108,9 +109,9 @@ impl OutboundTransfer {
             complete_received: false,
             retries: 0,
             retransmits: 0,
-            last_activity: Instant::now(),
-            created_at: Instant::now(),
-            spec_last_sent: Instant::now(),
+            last_activity: now,
+            created_at: now,
+            spec_last_sent: now,
             spec_retry_count: 0,
             spec_next_delay: Duration::from_millis(200),
             spec_tcp_fallback: false,
@@ -127,14 +128,14 @@ impl OutboundTransfer {
     }
 
     /// Check if SPEC needs retry (exponential backoff)
-    pub fn spec_needs_retry(&self) -> bool {
-        !self.spec_acked && self.spec_sent && self.spec_last_sent.elapsed() >= self.spec_next_delay
+    pub fn spec_needs_retry(&self, now: Moment) -> bool {
+        !self.spec_acked && self.spec_sent && super::since(now, self.spec_last_sent) >= self.spec_next_delay
     }
 
     /// Mark SPEC as sent and update backoff
-    pub fn mark_spec_sent(&mut self) {
+    pub fn mark_spec_sent(&mut self, now: Moment) {
         self.spec_sent = true;
-        self.spec_last_sent = Instant::now();
+        self.spec_last_sent = now;
         self.spec_retry_count += 1;
 
         // MILLISECOND ladder (Nick 2026-09-02, LAN-latency tune): 200ms → 400 → 800 → 1.6s → 3.2s (capped 6.4s), JITTERED 50–100% so peers riding out a shared outage don't sync into a retransmit storm. The SPEC handshake is the ONE PT timer that couldn't self-tune — a SPEC retry fires only while UN-acked, so no RTT sample exists yet (the SPEC-ACK would be the first), forcing a fixed ladder. The old 1s→32s floor was WAN-conservative: a dropped SPEC on a <1ms LAN waited a full second to recover. 200ms is ~10× snappier on LAN loss, still ≥1× a typical WAN RTT (a premature retry is one cheap dedup'd SPEC packet), and it pulls the relay fallback (SPEC_MAX_RETRIES) in to ~6s — exactly the earlier-is-better trigger the asymmetric-reachability peers needed. The DATA path already self-tunes on measured RTO; this brings the handshake in line.
@@ -145,8 +146,8 @@ impl OutboundTransfer {
     }
 
     /// Check if TCP should be used in parallel (after 1s) Returns true when transfer is old enough that TCP should be tried alongside UDP
-    pub fn tcp_eligible(&self) -> bool {
-        self.created_at.elapsed() >= Duration::from_secs(1)
+    pub fn tcp_eligible(&self, now: Moment) -> bool {
+        super::since(now, self.created_at) >= Duration::from_secs(1)
     }
 
     /// Check if we should fall back to relay (UDP + TCP tried, no ACK). Trigger at SPEC_MAX_RETRIES (~6s now the SPEC ladder is 200ms→3.2s; was ~31s on the 1s→16s ladder), NOT later: the old ~90s / 10-retry threshold was never reached because a re-firing CLUTCH ceremony supersedes the transfer first (field logs topped out at attempt 7), so relay NEVER engaged for the peers that needed it most (asymmetric reachability, no direct path). The faster ladder pulls this in further, which is strictly the direction that comment always wanted — the relayed copy is redundant if a direct path ACKs in the meantime, so an earlier trigger only costs one best-effort store on fgtw.org.
@@ -177,24 +178,24 @@ impl OutboundTransfer {
     }
 
     /// The next never-sent DATA packet, now in flight, or None when every packet has gone out once. The manager calls it only while the path's [`super::window::PathPace`] admits one more.
-    pub fn next_packet(&mut self) -> Option<PTData> {
+    pub fn next_packet(&mut self, now: Moment) -> Option<PTData> {
         let seq = self.send_buffer.next_to_send()?;
         let payload = self.send_buffer.get_packet(seq)?.to_vec();
-        self.flight.sent(seq);
+        self.flight.sent(seq, now);
         Some(PTData { stream_id: self.stream_id, sequence: seq, payload })
     }
 
     /// Handle ACK received Note: chunk_hash verification is done in PTManager::handle_ack() during transfer matching (`ack_names_chunk`)
     /// Returns the ACK's RTT sample for the path's pace: None for a packet sent more than once, or one no longer in flight.
-    pub fn handle_ack(&mut self, ack: &PTAck) -> Option<Duration> {
-        let sample = self.flight.acked(ack.sequence);
+    pub fn handle_ack(&mut self, ack: &PTAck, now: Moment) -> Option<Duration> {
+        let sample = self.flight.acked(ack.sequence, now);
         if let Some(rtt_sample) = sample {
             self.rtt.update(rtt_sample);
         }
 
         // Mark as ACK'd
         if self.send_buffer.mark_acked(ack.sequence) {
-            self.last_activity = Instant::now();
+            self.last_activity = now;
             // `retries` counts CONSECUTIVE no-progress timeout rounds, not lifetime losses — so any real progress refunds the whole stale budget. Without this, a blast into a path whose RTT hovers near the RTO (cellular: every tick finds SOME packet older than the ACK-recomputed RTO) bumps `retries` past the `is_stale` cap in under a second and kills a transfer that is actively ACKing (observed: both sides of a multi-hundred-packet offer exchange self-killed about a second after locking a working path).
             self.retries = 0;
         }
@@ -206,15 +207,15 @@ impl OutboundTransfer {
             // The chunk that finished the set stays in flight as the probe: the DATA retransmit ladder (RTO, doubling, until `is_stale`) re-sends it, and a receiver that already answered this transfer answers the probe with its COMPLETE again (`PTManager::handle_data`).
             // Nothing else is in flight once every chunk is ACK'd, so the probe is the only thing the ladder carries.
             self.flight.clear();
-            self.flight.sent(ack.sequence);
+            self.flight.sent(ack.sequence, now);
         }
 
         sample
     }
 
     /// Handle NAK received - queue retransmits (the manager halves the path's pace)
-    pub fn handle_nak(&mut self, nak: &PTNak) -> Vec<PTData> {
-        self.last_activity = Instant::now();
+    pub fn handle_nak(&mut self, nak: &PTNak, now: Moment) -> Vec<PTData> {
+        self.last_activity = now;
 
         let mut packets = Vec::new();
         for &seq in &nak.missing_sequences {
@@ -224,7 +225,7 @@ impl OutboundTransfer {
                     sequence: seq,
                     payload: payload.to_vec(),
                 });
-                self.flight.resent(seq);
+                self.flight.resent(seq, now);
                 self.retransmits += 1;
             }
         }
@@ -232,8 +233,8 @@ impl OutboundTransfer {
     }
 
     /// Handle COMPLETE received
-    pub fn handle_complete(&mut self, complete: &PTComplete) -> bool {
-        self.last_activity = Instant::now();
+    pub fn handle_complete(&mut self, complete: &PTComplete, now: Moment) -> bool {
+        self.last_activity = now;
 
         if complete.success && complete.final_hash == self.send_buffer.data_hash() {
             self.state = TransferState::Complete;
@@ -247,8 +248,8 @@ impl OutboundTransfer {
     }
 
     /// Get transfer statistics Returns: (total_packets, bytes, retransmits, duration_ms, rtt_ms, packet_size)
-    pub fn stats(&self) -> (u32, u32, u32, u64, u64, u16) {
-        let duration_ms = self.created_at.elapsed().as_millis() as u64;
+    pub fn stats(&self, now: Moment) -> (u32, u32, u32, u64, u64, u16) {
+        let duration_ms = super::since(now, self.created_at).as_millis() as u64;
         let rtt_ms = self.rtt.srtt().as_millis() as u64;
         (
             self.send_buffer.total_packets(),
@@ -261,8 +262,8 @@ impl OutboundTransfer {
     }
 
     /// Check for timed out packets: re-sent untimed, counted as retransmits (a non-empty result is a loss the manager halves the path's pace for).
-    pub fn check_timeouts(&mut self) -> Vec<PTData> {
-        let timed_out = self.flight.timed_out(self.rtt.rto());
+    pub fn check_timeouts(&mut self, now: Moment) -> Vec<PTData> {
+        let timed_out = self.flight.timed_out(self.rtt.rto(), now);
 
         if !timed_out.is_empty() {
             self.rtt.backoff();
@@ -277,7 +278,7 @@ impl OutboundTransfer {
                     sequence: seq,
                     payload: payload.to_vec(),
                 });
-                self.flight.resent(seq);
+                self.flight.resent(seq, now);
                 self.retransmits += 1;
             }
         }
@@ -285,8 +286,8 @@ impl OutboundTransfer {
     }
 
     /// Check if transfer has totally timed out
-    pub fn is_stale(&self, timeout: Duration) -> bool {
-        self.last_activity.elapsed() > timeout || self.retries > 10
+    pub fn is_stale(&self, timeout: Duration, now: Moment) -> bool {
+        super::since(now, self.last_activity) > timeout || self.retries > 10
     }
 }
 
@@ -307,7 +308,7 @@ pub struct OutboundPacket {
     /// Only one packet per peer is `in_flight` at a time.
     pub in_flight: bool,
     /// When the head was last (re)transmitted; `None` until it first goes in flight.
-    pub last_sent: Option<Instant>,
+    pub last_sent: Option<Moment>,
     /// Current backoff delay before the next retransmit (1s → 2s → … → 60s cap).
     pub next_delay: Duration,
     pub retry_count: u32,
@@ -338,15 +339,15 @@ impl OutboundPacket {
     }
 
     /// Record the initial transmission of this packet (becomes the in-flight head). The first retransmit then waits `next_delay` = 1s; each retransmit doubles it via `mark_retransmit`.
-    pub fn mark_sent(&mut self) {
+    pub fn mark_sent(&mut self, now: Moment) {
         self.in_flight = true;
-        self.last_sent = Some(Instant::now());
+        self.last_sent = Some(now);
     }
 
     /// Record a retransmit and back off toward the 60s cap (2 → 4 → … → 60s), JITTERED to 50–100%.
     /// The exponential is recomputed from `retry_count` (not the previous jittered delay) so the randomness never compounds; jitter decorrelates peers retransmitting after a shared outage.
-    pub fn mark_retransmit(&mut self) {
-        self.last_sent = Some(Instant::now());
+    pub fn mark_retransmit(&mut self, now: Moment) {
+        self.last_sent = Some(now);
         self.retry_count += 1;
         let base = std::cmp::min(
             Duration::from_secs(1 << self.retry_count.min(6)),
@@ -356,9 +357,9 @@ impl OutboundPacket {
     }
 
     /// True when the in-flight head's backoff has elapsed and it should be retransmitted.
-    pub fn needs_retransmit(&self) -> bool {
+    pub fn needs_retransmit(&self, now: Moment) -> bool {
         match self.last_sent {
-            Some(t) => self.in_flight && t.elapsed() >= self.next_delay,
+            Some(t) => self.in_flight && super::since(now, t) >= self.next_delay,
             None => false,
         }
     }
@@ -373,8 +374,8 @@ pub struct InboundTransfer {
     pub duplicates: u32, // Count of duplicate packets received
     /// How many duplicates had arrived when a DATA ACK last went out thru the relay as well: a duplicate is the sender retransmitting, which is our ACKs not reaching it over the path (the relay leg, 2026-12-02).
     pub dups_relayed: u32,
-    pub last_activity: Instant,
-    pub created_at: Instant,
+    pub last_activity: Moment,
+    pub created_at: Moment,
     /// The device that signed the SPEC, when it was signed. Stream letters are each sender's own a..z, so two devices of one friend hold the same letter at once; this, not the letter, says whose transfer it is.
     pub sender: Option<[u8; 32]>,
     /// Every address that has declared this exact SPEC (same stream, same hash) or carried its DATA under a proven identity. DATA from any of them routes here without adoption guesswork.
@@ -383,7 +384,7 @@ pub struct InboundTransfer {
 
 impl InboundTransfer {
     /// Create from received SPEC
-    pub fn new(peer_addr: SocketAddr, spec: &PTSpec) -> Self {
+    pub fn new(peer_addr: SocketAddr, spec: &PTSpec, now: Moment) -> Self {
         Self {
             peer_addr,
             stream_id: spec.stream_id,
@@ -396,16 +397,16 @@ impl InboundTransfer {
             ),
             duplicates: 0,
             dups_relayed: 0,
-            last_activity: Instant::now(),
-            created_at: Instant::now(),
+            last_activity: now,
+            created_at: now,
             sender: None,
             paths: vec![peer_addr],
         }
     }
 
     /// Handle DATA packet received, returns ACK to send
-    pub fn handle_data(&mut self, data: &PTData) -> Option<PTAck> {
-        self.last_activity = Instant::now();
+    pub fn handle_data(&mut self, data: &PTData, now: Moment) -> Option<PTAck> {
+        self.last_activity = now;
 
         if self.receive_buffer.insert(data.sequence, &data.payload) {
             // New packet - send ACK with stream_id for routing
@@ -459,8 +460,8 @@ impl InboundTransfer {
     }
 
     /// Check if transfer has stalled
-    pub fn is_stale(&self, timeout: Duration) -> bool {
-        self.last_activity.elapsed() > timeout
+    pub fn is_stale(&self, timeout: Duration, now: Moment) -> bool {
+        super::since(now, self.last_activity) > timeout
     }
 
     /// Get progress
@@ -469,8 +470,8 @@ impl InboundTransfer {
     }
 
     /// Get transfer statistics Returns: (total_packets, total_bytes, duplicates, duration_ms)
-    pub fn stats(&self) -> (u32, u32, u32, u64) {
-        let duration_ms = self.created_at.elapsed().as_millis() as u64;
+    pub fn stats(&self, now: Moment) -> (u32, u32, u32, u64) {
+        let duration_ms = super::since(now, self.created_at).as_millis() as u64;
         (
             self.receive_buffer.total_packets(),
             self.receive_buffer.total_size(),
@@ -482,6 +483,8 @@ impl InboundTransfer {
 
 #[cfg(test)]
 mod tests {
+    /// The one moment every test call is made at: no time passes inside a test unless the test moves it.
+    const NOW: super::Moment = super::Moment::from_secs(1 << 10);
     use super::*;
 
     #[test]
@@ -489,7 +492,7 @@ mod tests {
         let data = vec![0xAB; 3072]; // 3 packets of 1024 bytes
         let peer = "127.0.0.1:12345".parse().unwrap();
 
-        let transfer = OutboundTransfer::new(peer, data.clone(), b'a', 0);
+        let transfer = OutboundTransfer::new(peer, data.clone(), b'a', 0, NOW);
 
         assert_eq!(transfer.state, TransferState::AwaitingSpec);
         assert_eq!(transfer.stream_id, b'a');
@@ -517,7 +520,7 @@ mod tests {
             data_hash: hash,
         };
 
-        let mut transfer = InboundTransfer::new(peer, &spec);
+        let mut transfer = InboundTransfer::new(peer, &spec, NOW);
 
         assert_eq!(transfer.state, TransferState::Transferring);
         assert_eq!(transfer.stream_id, b'b');
@@ -527,7 +530,7 @@ mod tests {
             stream_id: b'b',
             sequence: 0,
             payload: data[0..1024].to_vec(),
-        });
+        }, NOW);
         assert!(ack0.is_some());
         assert_eq!(ack0.unwrap().stream_id, b'b');
 
@@ -535,7 +538,7 @@ mod tests {
             stream_id: b'b',
             sequence: 1,
             payload: data[1024..2048].to_vec(),
-        });
+        }, NOW);
         assert!(ack1.is_some());
 
         assert!(!transfer.is_complete());
@@ -544,7 +547,7 @@ mod tests {
             stream_id: b'b',
             sequence: 2,
             payload: data[2048..2560].to_vec(),
-        });
+        }, NOW);
         assert!(ack2.is_some());
 
         assert!(transfer.is_complete());
@@ -553,5 +556,19 @@ mod tests {
         let complete = transfer.build_complete();
         assert!(complete.success);
         assert_eq!(complete.final_hash, hash);
+    }
+    #[test]
+    fn a_spec_retries_when_the_given_time_passes_its_delay_and_not_before() {
+        let peer = "127.0.0.1:12345".parse().unwrap();
+        let mut transfer = OutboundTransfer::new(peer, vec![0xAB; 3072], b'a', 0, NOW);
+        transfer.mark_spec_sent(NOW);
+        assert!(!transfer.spec_needs_retry(NOW), "no time has passed");
+        // The first delay is 200 ms, jittered down to no less than half of it.
+        assert!(!transfer.spec_needs_retry(NOW + Duration::from_millis(99)));
+        assert!(transfer.spec_needs_retry(NOW + Duration::from_millis(200)));
+        assert!(!transfer.tcp_eligible(NOW + Duration::from_millis(999)));
+        assert!(transfer.tcp_eligible(NOW + Duration::from_secs(1)));
+        // A time read before a stored moment counts as no time passed: it never panics and never retries early.
+        assert!(!transfer.spec_needs_retry(NOW - Duration::from_secs(1)));
     }
 }

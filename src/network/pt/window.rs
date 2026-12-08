@@ -3,7 +3,8 @@
 //! - One send window per path ([`PathPace`]), shared by every large transfer on it and steered by queueing delay: it settles where the path's queue holds [`PACE_TARGET`], halves on loss, and yields to a queue anyone else builds.
 //! - RTT samples follow Karn's rule: a retransmitted packet's ACK is never timed, since it cannot say which copy it answers.
 
-use std::time::{Duration, Instant};
+use core::time::Duration;
+use super::Moment;
 
 /// RTT Estimator using TCP-style exponential moving average
 ///
@@ -167,7 +168,7 @@ impl Default for PathPace {
 /// Tracks in-flight packets for timeout detection, and times their ACKs.
 pub struct FlightTracker {
     /// Packets currently in flight: (sequence, send time, sent more than once).
-    in_flight: Vec<(u32, Instant, bool)>,
+    in_flight: Vec<(u32, Moment, bool)>,
 }
 
 impl FlightTracker {
@@ -176,28 +177,27 @@ impl FlightTracker {
     }
 
     /// Record a packet's first send.
-    pub fn sent(&mut self, sequence: u32) {
-        self.in_flight.push((sequence, Instant::now(), false));
+    pub fn sent(&mut self, sequence: u32, now: Moment) {
+        self.in_flight.push((sequence, now, false));
     }
 
     /// Record a retransmit: in flight again, but its ACK is never timed (Karn's rule — an ACK for a packet sent twice may answer either copy, and timing it from the second send under-reads the RTT, which would drag the path's base RTT below the truth for good).
-    pub fn resent(&mut self, sequence: u32) {
-        self.in_flight.push((sequence, Instant::now(), true));
+    pub fn resent(&mut self, sequence: u32, now: Moment) {
+        self.in_flight.push((sequence, now, true));
     }
 
     /// Record an ACK: the RTT sample when the packet was in flight and sent once, None otherwise.
-    pub fn acked(&mut self, sequence: u32) -> Option<Duration> {
+    pub fn acked(&mut self, sequence: u32, now: Moment) -> Option<Duration> {
         let pos = self.in_flight.iter().position(|(s, _, _)| *s == sequence)?;
         let (_, send_time, resent) = self.in_flight.remove(pos);
-        (!resent).then(|| send_time.elapsed())
+        (!resent).then(|| super::since(now, send_time))
     }
 
     /// Take the sequences whose send is older than `timeout` out of flight.
-    pub fn timed_out(&mut self, timeout: Duration) -> Vec<u32> {
-        let now = Instant::now();
+    pub fn timed_out(&mut self, timeout: Duration, now: Moment) -> Vec<u32> {
         let mut timed_out = Vec::new();
         self.in_flight.retain(|(seq, send_time, _)| {
-            if now.duration_since(*send_time) >= timeout {
+            if super::since(now, *send_time) >= timeout {
                 timed_out.push(*seq);
                 false
             } else {
@@ -226,6 +226,8 @@ impl Default for FlightTracker {
 
 #[cfg(test)]
 mod tests {
+    /// The one moment every test call is made at: no time passes inside a test unless the test moves it.
+    const NOW: super::Moment = super::Moment::from_secs(1 << 10);
     use super::*;
 
     #[test]
@@ -318,21 +320,21 @@ mod tests {
     #[test]
     fn test_flight_tracker() {
         let mut tracker = FlightTracker::new();
-        tracker.sent(0);
-        tracker.sent(1);
-        tracker.sent(2);
+        tracker.sent(0, NOW);
+        tracker.sent(1, NOW);
+        tracker.sent(2, NOW);
         assert_eq!(tracker.count(), 3);
-        assert!(tracker.acked(1).is_some());
+        assert!(tracker.acked(1, NOW).is_some());
         assert_eq!(tracker.count(), 2);
-        assert!(tracker.acked(99).is_none());
+        assert!(tracker.acked(99, NOW).is_none());
     }
 
     /// A retransmitted packet leaves flight on its ACK but gives no RTT sample.
     #[test]
     fn a_resent_packet_is_never_timed() {
         let mut tracker = FlightTracker::new();
-        tracker.resent(4);
-        assert!(tracker.acked(4).is_none());
+        tracker.resent(4, NOW);
+        assert!(tracker.acked(4, NOW).is_none());
         assert_eq!(tracker.count(), 0);
     }
 }

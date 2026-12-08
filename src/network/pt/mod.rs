@@ -31,7 +31,19 @@ pub use window::*;
 
 use crate::network::fgtw::Keypair;
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use core::time::Duration;
+
+/// A point on the host's monotonic clock: the time since an origin the host picks once and never moves.
+/// PT reads no clock of its own: every call that needs the time is handed it, so the same state machine runs where there is no `std::time` (ferros's identity service) and a test can set the time it likes.
+pub type Moment = Duration;
+
+/// How long ago `then` was, as seen at `now`.
+/// WHY the subtraction saturates: two threads each read the host clock and then take the manager's lock, and the one that read first can get the lock second, so it hands in a `now` a little older than a moment already stored.
+/// PROOF: a plain `now - then` on a `Duration` panics on that order; `Instant::elapsed`, which this replaces, has answered zero for it since Rust 1.60.
+/// Zero is the true answer to within the race: the event was not in this caller's past, so no time has passed since it.
+pub(crate) fn since(now: Moment, then: Moment) -> Duration {
+    now.saturating_sub(then)
+}
 
 /// Canonical form of a socket address for matching, collapsing an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) to its plain IPv4 form. The OS hands the same peer back in different representations on different code paths — a transfer started to `a.b.c.d:port` gets its SPEC-ACK back from `[::ffff:a.b.c.d]:port`, and a raw `SocketAddr ==` treats those as different peers, so the ACK lands as "unknown stream" and the transfer never starts. Compare canonical forms everywhere a packet is routed to its transfer so the LAN/WAN race + lock-on actually works regardless of which representation the OS reports.
 fn canon_addr(a: SocketAddr) -> SocketAddr {
@@ -243,7 +255,7 @@ impl PTManager {
     /// Send new DATA on one path while its pace admits it, oldest transfer first so the earliest chunk finishes first.
     /// THE RANK (network::rank): interactive transfers (chat rows) go first and take the whole window; bulk may hold only its allowance, the whole window normally and a sixteenth of it while a wave or beam is live on this device.
     /// A path left with nothing in flight has nothing left to send, so it has gone idle and its pace closes.
-    fn pump(&mut self, addr: SocketAddr) -> Vec<Vec<u8>> {
+    fn pump(&mut self, addr: SocketAddr, now: Moment) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         loop {
             let in_flight = self.path_in_flight(addr);
@@ -257,13 +269,13 @@ impl PTManager {
                 .outbound
                 .iter_mut()
                 .filter(|t| t.state == TransferState::Transferring && same_addr(t.peer_addr, addr) && !crate::network::rank::is_bulk(t.send_buffer.total_size()))
-                .find_map(|t| t.next_packet());
+                .find_map(|t| t.next_packet(now));
             if next.is_none() && bulk_open {
                 next = self
                     .outbound
                     .iter_mut()
                     .filter(|t| t.state == TransferState::Transferring && same_addr(t.peer_addr, addr))
-                    .find_map(|t| t.next_packet());
+                    .find_map(|t| t.next_packet(now));
             }
             let Some(data) = next else {
                 break;
@@ -341,8 +353,8 @@ impl PTManager {
     /// - Retries, TCP fallback, relay fallback - all automatic via tick()
     ///
     /// Returns bytes to send immediately (the payload itself or SPEC for large transfers)
-    pub fn send(&mut self, peer_addr: SocketAddr, data: Vec<u8>) -> Vec<u8> {
-        self.send_with_pubkey(peer_addr, data, None)
+    pub fn send(&mut self, peer_addr: SocketAddr, data: Vec<u8>, now: Moment) -> Vec<u8> {
+        self.send_with_pubkey(peer_addr, data, None, now)
     }
 
     /// Queue data for reliable delivery with recipient pubkey for relay fallback
@@ -353,8 +365,9 @@ impl PTManager {
         peer_addr: SocketAddr,
         data: Vec<u8>,
         recipient_pubkey: Option<[u8; 32]>,
+        now: Moment,
     ) -> Vec<u8> {
-        self.send_with_pubkey_and_alt(peer_addr, None, data, recipient_pubkey)
+        self.send_with_pubkey_and_alt(peer_addr, None, data, recipient_pubkey, now)
     }
 
     /// Same as [`send_with_pubkey`](Self::send_with_pubkey), but races the SPEC against an alternate address. FGTW reports both a public (WAN) and a same-LAN address per device; when the primary path is unreachable (e.g. WAN IPv6 returns "No route to host" between two peers behind the same router), the SPEC retries hit `alt_addr` too and the transfer locks onto whichever path ACKs first. Caller should pass the LAN address as `peer_addr` (preferred) and the WAN address as `alt_addr`.
@@ -364,8 +377,9 @@ impl PTManager {
         alt_addr: Option<SocketAddr>,
         data: Vec<u8>,
         recipient_pubkey: Option<[u8; 32]>,
+        now: Moment,
     ) -> Vec<u8> {
-        self.send_tagged(peer_addr, alt_addr, data, recipient_pubkey, None)
+        self.send_tagged(peer_addr, alt_addr, data, recipient_pubkey, None, now)
     }
 
     /// [`send_with_pubkey_and_alt`](Self::send_with_pubkey_and_alt) with a caller's `tag` naming what the payload carries — reported back by [`transfer_progress`](Self::transfer_progress) so the UI can attribute a sharded transfer to one blob.
@@ -376,6 +390,7 @@ impl PTManager {
         data: Vec<u8>,
         recipient_pubkey: Option<[u8; 32]>,
         tag: Option<[u8; 32]>,
+        now: Moment,
     ) -> Vec<u8> {
         // NEVER accept the unspecified sentinel (`0.0.0.0:0` / `[::]:0` — `status::RELAY_ADDR`). Callers hand it deliberately for a relay-only peer, meaning "there is no direct address; the relay_to fan-out delivers this".
         // A fire-and-forget path (presence ping) can shrug that off — one datagram to nowhere costs nothing. A RELIABLE queue cannot: the packet can never be ACKed (nothing listens at the zero address), so it burns the full 1→3→5→10→29s retry ladder and, because the queue is stop-and-wait PER PEER, it HEAD-OF-LINE-BLOCKS every real message queued behind it — the "messages stick" failure the give-up sweep in `tick()` was added to paper over.
@@ -409,7 +424,7 @@ impl PTManager {
                 self.outbound_packets.push(pkt);
                 return Vec::new();
             } else {
-                pkt.mark_sent();
+                pkt.mark_sent(now);
                 let bytes = pkt.payload.clone();
                 self.outbound_packets.push(pkt);
                 return bytes;
@@ -425,7 +440,7 @@ impl PTManager {
             self.pending_outbound.push_back(PendingOutbound { peer_addr, alt_addr, data, recipient_pubkey, tag });
             return Vec::new();
         }
-        self.start_transfer(peer_addr, alt_addr, data, recipient_pubkey, tag)
+        self.start_transfer(peer_addr, alt_addr, data, recipient_pubkey, tag, now)
     }
 
     /// Open a large transfer now (the window has room): allocate the peer's next stream id, build and mark the SPEC, track it. Returns the SPEC bytes.
@@ -436,12 +451,13 @@ impl PTManager {
         data: Vec<u8>,
         recipient_pubkey: Option<[u8; 32]>,
         tag: Option<[u8; 32]>,
+        now: Moment,
     ) -> Vec<u8> {
         let stream_id = self.allocate_stream_id(peer_key(recipient_pubkey, peer_addr));
         let transfer_id = self.next_transfer_id;
         self.next_transfer_id += 1;
 
-        let mut transfer = OutboundTransfer::new(peer_addr, data, stream_id, transfer_id);
+        let mut transfer = OutboundTransfer::new(peer_addr, data, stream_id, transfer_id, now);
         // Don't race against the same address twice (caller may pass equal LAN/WAN).
         transfer.alt_addr = alt_addr.filter(|a| *a != peer_addr);
         transfer.tag = tag;
@@ -455,7 +471,7 @@ impl PTManager {
         let spec_bytes = spec.to_vsf_bytes(&self.keypair);
 
         // Mark SPEC as sent for retry tracking
-        transfer.mark_spec_sent();
+        transfer.mark_spec_sent(now);
 
         crate::logf!(
             "PT: Starting outbound transfer #{} to {} ({} bytes, stream '{}', relay={})",
@@ -547,7 +563,7 @@ impl PTManager {
     }
 
     /// `sender` is the device key that signed the SPEC (None only in tests and for unsigned callers): it owns the transfer, not the address it arrived on.
-    pub fn handle_spec(&mut self, peer_addr: SocketAddr, spec: PTSpec, sender: Option<[u8; 32]>) -> Vec<u8> {
+    pub fn handle_spec(&mut self, peer_addr: SocketAddr, spec: PTSpec, sender: Option<[u8; 32]>, now: Moment) -> Vec<u8> {
         crate::logf!(
             "PT: Received SPEC from {} - stream '{}', {} packets, {} bytes, hash {}",
             peer_addr,
@@ -579,7 +595,7 @@ impl PTManager {
             !(same_sender && a.stream_id == stream_id && a.complete.final_hash != spec.data_hash)
         });
 
-        let mut transfer = InboundTransfer::new(peer_addr, &spec);
+        let mut transfer = InboundTransfer::new(peer_addr, &spec, now);
         transfer.sender = sender;
         self.inbound.push(transfer);
 
@@ -598,6 +614,7 @@ impl PTManager {
         peer_addr: SocketAddr,
         stream_id: u8,
         data_hash: [u8; 32],
+        now: Moment,
     ) -> Vec<(SocketAddr, Vec<u8>)> {
         let mut packets = Vec::new();
 
@@ -638,7 +655,7 @@ impl PTManager {
             transfer.alt_addr = None;
             transfer.spec_acked = true;
             transfer.state = TransferState::Transferring;
-            transfer.last_activity = Instant::now();
+            transfer.last_activity = now;
             // Fresh stale budget for the just-proven path: whatever was burned before the lock (SPEC rounds against a dead primary can run 10+ seconds) must not bill the DATA phase.
             transfer.retries = 0;
 
@@ -650,7 +667,7 @@ impl PTManager {
 
             // The first DATA goes out as the path's pace admits it, shared with every other transfer on the path. Each packet carries the path it is for: a relayed ACK's source is the sentinel, and DATA sent there went nowhere (review 2026-12-02).
             let path = transfer.peer_addr;
-            packets.extend(self.pump(path).into_iter().map(|b| (path, b)));
+            packets.extend(self.pump(path, now).into_iter().map(|b| (path, b)));
         } else {
             crate::logf!(
                 "PT: SPEC ACK from {} for unknown stream '{}' (hash {})",
@@ -680,7 +697,7 @@ impl PTManager {
 
     /// Sender side: a packet delivery-ack arrived. Mark the matching in-flight packet delivered, drop it, and return the next queued packet's bytes for that peer to send now (stop-and-wait advance). Empty if no match or nothing queued.
     /// Returns the next queued packet for that peer with the address it is for (never the ACK's source: a relayed ACK's source is the RELAY_ADDR sentinel).
-    pub fn handle_packet_ack(&mut self, _ack_src: SocketAddr, packet_hash: [u8; 32]) -> Option<(SocketAddr, Vec<u8>)> {
+    pub fn handle_packet_ack(&mut self, _ack_src: SocketAddr, packet_hash: [u8; 32], now: Moment) -> Option<(SocketAddr, Vec<u8>)> {
         // Match by packet_hash ALONE — never by source address. The ack comes back from whatever address the receiver saw us on (IPv4-mapped `::ffff:` form, or the LAN vs WAN we raced), which routinely differs from the peer_addr we queued under. packet_hash = BLAKE3(payload) is globally unique, so it identifies the packet unambiguously. (Matching on peer_addr too was the bug: acks never matched, packets retransmitted forever and blocked the queue.)
         let Some(pos) = self
             .outbound_packets
@@ -705,12 +722,12 @@ impl PTManager {
             .outbound_packets
             .iter_mut()
             .find(|p| same_addr(p.peer_addr, peer_addr) && !p.in_flight)?;
-        next.mark_sent();
+        next.mark_sent(now);
         Some((peer_addr, next.payload.clone()))
     }
 
     /// Handle received DATA packet Routes by (peer_addr, stream_id) to support concurrent transfers
-    pub fn handle_data(&mut self, peer_addr: SocketAddr, data: PTData) -> Option<Vec<u8>> {
+    pub fn handle_data(&mut self, peer_addr: SocketAddr, data: PTData, now: Moment) -> Option<Vec<u8>> {
         // Find the inbound transfer by stream_id and a path that declared it (its SPEC's source, or any address that sent the same SPEC hash).
         // Falling back to a UNIQUE stream match with address adoption: a multi-homed sender's SPEC can arrive via one path (the v6 GUA) and its DATA via another (the v4 LAN), and keyed strictly by source address the DATA matched nothing and dropped as "unknown bytes" FOREVER while the sender retransmitted — the 2026-09-02 field wedge.
         // Adoption is by IDENTITY, never by letter alone: stream letters are each sender's own a..z, so several devices of one friend hold the same letter at once, and a letter-only adoption spliced one device's straggler DATA into another device's fresh transfer (2026-10-21 Emma: 79 adoptions bouncing transfers between .156 and .161, 2958 "Hash mismatch" lines, 66 inbound timeouts, 432 attachment re-asks).
@@ -745,7 +762,7 @@ impl PTManager {
             }
             // The live address is where completion is looked up and answered (`check_inbound_complete`, `take_inbound_data`).
             transfer.peer_addr = peer_addr;
-            if let Some(ack) = transfer.handle_data(&data) {
+            if let Some(ack) = transfer.handle_data(&data, now) {
                 // A duplicate chunk is the sender retransmitting what we acknowledged: our ACKs are not reaching it over the path, so this one goes by the relay too, on the first duplicate and then on every doubling of their count (the 1st, 2nd, 4th, 8th...): a jittery path's spurious retransmits cost a POST per doubling, not one each (review 2026-12-02).
                 let relay_copy = if transfer.dups_relayed == 0 || transfer.duplicates >= transfer.dups_relayed << 1 {
                     transfer.dups_relayed = transfer.duplicates;
@@ -800,18 +817,18 @@ impl PTManager {
 
     /// Handle received ACK Routes by (peer_addr, stream_id) to support concurrent transfers
     /// Every packet to send next, each with the address it goes to (the transfer's path, never the ACK's source).
-    pub fn handle_ack(&mut self, peer_addr: SocketAddr, ack: PTAck) -> Vec<(SocketAddr, Vec<u8>)> {
+    pub fn handle_ack(&mut self, peer_addr: SocketAddr, ack: PTAck, now: Moment) -> Vec<(SocketAddr, Vec<u8>)> {
         let mut packets = Vec::new();
 
         // Small-packet delivery ack (sentinel stream_id) — advance the per-peer stop-and-wait queue.
         if ack.stream_id == Self::PACKET_ACK_STREAM_ID {
-            packets.extend(self.handle_packet_ack(peer_addr, ack.chunk_hash));
+            packets.extend(self.handle_packet_ack(peer_addr, ack.chunk_hash, now));
             return packets;
         }
 
         // Check for SPEC ACK (seq = MAX)
         if ack.sequence == u32::MAX {
-            return self.handle_spec_ack(peer_addr, ack.stream_id, ack.chunk_hash);
+            return self.handle_spec_ack(peer_addr, ack.stream_id, ack.chunk_hash, now);
         }
 
         // Find outbound transfer by peer AND stream_id — with the same unique-stream fallback as handle_data: an ACK returning from an address we never sent to (the receiver's egress differs from its ingress — the multi-homed v4/v6 asymmetry) must lock the transfer onto the path that is demonstrably ALIVE, not be dropped.
@@ -843,7 +860,7 @@ impl PTManager {
                 transfer.peer_addr = peer_addr;
                 transfer.alt_addr = None;
             }
-            let sample = transfer.handle_ack(&ack);
+            let sample = transfer.handle_ack(&ack, now);
 
             // Only log progress at milestones (every 100 packets or completion) Avoids spamming logs with per-ACK updates
             let (acked, total) = transfer.send_buffer.progress();
@@ -871,14 +888,14 @@ impl PTManager {
                 let n = self.path_in_flight(path) + 1;
                 Self::pace_of(&mut self.paces, path).on_rtt(s, n);
             }
-            packets.extend(self.pump(path).into_iter().map(|b| (path, b)));
+            packets.extend(self.pump(path, now).into_iter().map(|b| (path, b)));
         }
 
         packets
     }
 
     /// Handle received NAK
-    pub fn handle_nak(&mut self, peer_addr: SocketAddr, nak: PTNak) -> Vec<Vec<u8>> {
+    pub fn handle_nak(&mut self, peer_addr: SocketAddr, nak: PTNak, now: Moment) -> Vec<Vec<u8>> {
         let mut packets = Vec::new();
 
         if let Some(transfer) = self
@@ -892,7 +909,7 @@ impl PTManager {
                 nak.missing_sequences.len()
             );
 
-            for data in transfer.handle_nak(&nak) {
+            for data in transfer.handle_nak(&nak, now) {
                 packets.push(data.to_bytes());
             }
             Self::pace_of(&mut self.paces, peer_addr).on_loss();
@@ -927,7 +944,7 @@ impl PTManager {
     }
 
     /// Handle received COMPLETE
-    pub fn handle_complete(&mut self, peer_addr: SocketAddr, complete: PTComplete) {
+    pub fn handle_complete(&mut self, peer_addr: SocketAddr, complete: PTComplete, now: Moment) {
         // Find transfer by peer and final_hash; one already settled ignores a repeat (a probe and a straggler can each draw the same COMPLETE).
         // A COMPLETE off the relay names no path: it settles the one live transfer with that hash, and none when two (the same bytes to two devices) could be meant.
         let live = |t: &OutboundTransfer| t.send_buffer.data_hash() == complete.final_hash && !matches!(t.state, TransferState::Complete | TransferState::Failed);
@@ -942,8 +959,8 @@ impl PTManager {
         };
         if let Some(transfer) = idx.map(|i| &mut self.outbound[i]) {
             let (packets, bytes, retransmits, duration_ms, rtt_ms, packet_size) =
-                transfer.stats();
-            transfer.handle_complete(&complete);
+                transfer.stats(now);
+            transfer.handle_complete(&complete, now);
 
             if complete.success {
                 // Calculate utilization metrics
@@ -1031,11 +1048,11 @@ impl PTManager {
     }
 
     /// Get inbound transfer stats (before taking data) Returns: (total_packets, total_bytes, duplicates, duration_ms)
-    pub fn inbound_stats(&self, peer_addr: &SocketAddr) -> Option<(u32, u32, u32, u64)> {
+    pub fn inbound_stats(&self, peer_addr: &SocketAddr, now: Moment) -> Option<(u32, u32, u32, u64)> {
         self.inbound
             .iter()
             .find(|t| t.peer_addr == *peer_addr)
-            .map(|t| t.stats())
+            .map(|t| t.stats(now))
     }
 
     /// Take a SPECIFIC completed inbound transfer's data (consumes it). Stream-scoped — see `check_inbound_complete`: draining by peer alone confuses concurrent transfers from the same peer (e.g. a CLUTCH offer + KEM response), dropping one and deadlocking the ceremony.
@@ -1121,7 +1138,7 @@ impl PTManager {
         out
     }
 
-    pub fn tick(&mut self) -> Vec<TickSend> {
+    pub fn tick(&mut self, now: Moment) -> Vec<TickSend> {
         let mut to_send = Vec::new();
 
         // Check outbound transfers
@@ -1134,7 +1151,7 @@ impl PTManager {
             // This state used to be skipped outright, so a lost COMPLETE held a window slot forever (2026-10-21).
             // When the ladder runs out unanswered the receiver has forgotten the transfer (restarted, or its memory moved on): every chunk was ACK'd, so the transfer retires quietly instead of logging a timeout, and the higher layer's re-ask is the retry, as for any failure.
             if transfer.state == TransferState::AwaitingComplete {
-                if transfer.is_stale(self.stale_timeout) {
+                if transfer.is_stale(self.stale_timeout, now) {
                     crate::logf!(
                         "PT: stream '{}' to {} — every chunk ACK'd but no COMPLETE answered {} probe(s); retiring it unconfirmed",
                         transfer.stream_id as char,
@@ -1144,21 +1161,21 @@ impl PTManager {
                     transfer.state = TransferState::Failed;
                     continue;
                 }
-                for data in transfer.check_timeouts() {
+                for data in transfer.check_timeouts(now) {
                     to_send.push(TickSend { peer_addr: transfer.peer_addr, wire_bytes: data.to_bytes(), tcp_payload: None, relay: None });
                 }
                 continue;
             }
-            if transfer.is_stale(self.stale_timeout) {
+            if transfer.is_stale(self.stale_timeout, now) {
                 crate::logf!("PT: Outbound transfer to {} timed out", transfer.peer_addr);
                 transfer.state = TransferState::Failed;
                 continue;
             }
 
             // SPEC retry with exponential backoff
-            if transfer.spec_needs_retry() {
+            if transfer.spec_needs_retry(now) {
                 // After 1s, also try TCP in parallel — but send the WHOLE VSF over TCP exactly once (not the SPEC shard, and not every retry). TCP is the reliable fallback; UDP sharding stays preferred and keeps going in parallel until one path ACKs.
-                let tcp_eligible = transfer.tcp_eligible();
+                let tcp_eligible = transfer.tcp_eligible(now);
                 let tcp_payload = if tcp_eligible && !transfer.tcp_sent {
                     transfer.set_spec_tcp_fallback();
                     transfer.tcp_sent = true;
@@ -1174,7 +1191,7 @@ impl PTManager {
                     transfer.relay_sent = true;
                 }
 
-                transfer.mark_spec_sent();
+                transfer.mark_spec_sent(now);
                 let spec = transfer.build_spec();
                 let spec_bytes = spec.to_vsf_bytes(&self.keypair);
 
@@ -1235,7 +1252,7 @@ impl PTManager {
 
             // Check for DATA packet timeouts (only during transfer phase). DATA retransmits are a UDP concern — the whole payload already went over TCP once (if eligible) during the SPEC phase, so no per-DATA TCP send here.
             if transfer.state == TransferState::Transferring {
-                let resent = transfer.check_timeouts();
+                let resent = transfer.check_timeouts(now);
                 // A timed-out round is a loss on the path: its pace halves (once, until an ACK comes back).
                 if !resent.is_empty() {
                     Self::pace_of(&mut self.paces, transfer.peer_addr).on_loss();
@@ -1324,7 +1341,7 @@ impl PTManager {
                 .iter_mut()
                 .find(|p| same_addr(p.peer_addr, peer) && !p.in_flight)
             {
-                next.mark_sent();
+                next.mark_sent(now);
                 let (paddr, payload, alt) = (next.peer_addr, next.payload.clone(), next.alt_addr);
                 to_send.push(TickSend {
                     peer_addr: paddr,
@@ -1345,8 +1362,8 @@ impl PTManager {
 
         // Retransmit reliable small packets whose backoff has elapsed (stop-and-wait per peer: only in-flight heads retransmit; queued packets wait for their head to be acked). Raced LAN/WAN like streams. No TCP/relay here — a 60s-capped UDP retry is the reliability for small packets; if a peer is truly unreachable, nothing flows anyway.
         for pkt in self.outbound_packets.iter_mut() {
-            if pkt.in_flight && pkt.needs_retransmit() {
-                pkt.mark_retransmit();
+            if pkt.in_flight && pkt.needs_retransmit(now) {
+                pkt.mark_retransmit(now);
                 crate::logf!(
                     "PT: Retransmitting packet to {} (attempt {}, next backoff {}s)",
                     pkt.peer_addr,
@@ -1372,7 +1389,7 @@ impl PTManager {
 
         // Check inbound timeouts
         for transfer in &mut self.inbound {
-            if transfer.is_stale(self.stale_timeout) {
+            if transfer.is_stale(self.stale_timeout, now) {
                 crate::logf!("PT: Inbound transfer from {} timed out", transfer.peer_addr);
                 transfer.state = TransferState::Failed;
             }
@@ -1390,7 +1407,7 @@ impl PTManager {
                 kept.push_back(p);
                 continue;
             }
-            let spec_bytes = self.start_transfer(p.peer_addr, p.alt_addr, p.data, p.recipient_pubkey, p.tag);
+            let spec_bytes = self.start_transfer(p.peer_addr, p.alt_addr, p.data, p.recipient_pubkey, p.tag, now);
             if let Some(alt) = p.alt_addr.filter(|a| !same_addr(*a, p.peer_addr)) {
                 to_send.push(TickSend { peer_addr: alt, wire_bytes: spec_bytes.clone(), tcp_payload: None, relay: None });
             }
@@ -1413,7 +1430,7 @@ impl PTManager {
             }
         }
         for path in paths {
-            for wire_bytes in self.pump(path) {
+            for wire_bytes in self.pump(path, now) {
                 to_send.push(TickSend { peer_addr: path, wire_bytes, tcp_payload: None, relay: None });
             }
         }
@@ -1453,6 +1470,8 @@ pub fn is_pt_data(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// The one moment every test call is made at: no time passes inside a test unless the test moves it.
+    const NOW: super::Moment = super::Moment::from_secs(1 << 10);
     use super::*;
     use ed25519_dalek::SigningKey;
 
@@ -1471,7 +1490,7 @@ mod tests {
             let bogus: SocketAddr = addr.parse().unwrap();
             for len in [64usize, 8000] {
                 assert!(
-                    mgr.send(bogus, vec![0xCD; len]).is_empty(),
+                    mgr.send(bogus, vec![0xCD; len], NOW).is_empty(),
                     "{addr} ({len}B) must yield no wire bytes"
                 );
             }
@@ -1484,7 +1503,7 @@ mod tests {
         // A real address still works — the guard must not be a blanket refusal.
         let real: SocketAddr = "127.0.0.1:12345".parse().unwrap();
         assert!(
-            !mgr.send(real, vec![0xCD; 64]).is_empty(),
+            !mgr.send(real, vec![0xCD; 64], NOW).is_empty(),
             "a routable address must still send"
         );
     }
@@ -1497,15 +1516,15 @@ mod tests {
         let fresh: SocketAddr = "192.168.1.161:4383".parse().unwrap();
         let pk = [0x77u8; 32];
         // Small packet + large transfer, both aimed at the stale address.
-        mgr.send_with_pubkey(stale, vec![1; 64], Some(pk));
-        mgr.send_with_pubkey(stale, vec![2; 8000], Some(pk));
+        mgr.send_with_pubkey(stale, vec![1; 64], Some(pk), NOW);
+        mgr.send_with_pubkey(stale, vec![2; 8000], Some(pk), NOW);
         // A second transfer for the SAME pubkey that already locked its path.
-        mgr.send_with_pubkey(stale, vec![3; 8000], Some(pk));
+        mgr.send_with_pubkey(stale, vec![3; 8000], Some(pk), NOW);
         let locked_stream = mgr.outbound[1].stream_id;
         mgr.outbound[1].spec_acked = true;
         // A different peer's packet must not move.
         let other: SocketAddr = "10.0.0.9:4383".parse().unwrap();
-        mgr.send_with_pubkey(other, vec![4; 64], Some([0x88u8; 32]));
+        mgr.send_with_pubkey(other, vec![4; 64], Some([0x88u8; 32]), NOW);
 
         mgr.retarget_peer(&pk, fresh, None);
 
@@ -1530,15 +1549,15 @@ mod tests {
         let v6_path: SocketAddr = "[2600:100f::1]:4383".parse().unwrap();
         let v4_path: SocketAddr = "192.168.1.156:4383".parse().unwrap();
 
-        let spec_bytes = sender.send(v6_path, vec![0xAB; 1500]);
+        let spec_bytes = sender.send(v6_path, vec![0xAB; 1500], NOW);
         let spec_fields = parse_vsf_section_fields(&spec_bytes);
         let spec = PTSpec::from_vsf_fields(&spec_fields).unwrap();
         // Receiver keys the transfer by the SPEC's source (the v6 path)...
-        receiver.handle_spec(v6_path, spec.clone(), None);
-        let data_packets = sender.handle_spec_ack(v6_path, spec.stream_id, spec.data_hash);
+        receiver.handle_spec(v6_path, spec.clone(), None, NOW);
+        let data_packets = sender.handle_spec_ack(v6_path, spec.stream_id, spec.data_hash, NOW);
         // ...but the DATA arrives from the v4 path.
         let first = PTData::from_bytes(&data_packets[0].1).unwrap();
-        let ack = receiver.handle_data(v4_path, first);
+        let ack = receiver.handle_data(v4_path, first, NOW);
         assert!(ack.is_some(), "unique-stream DATA from a migrated path must be accepted, not dropped");
         assert!(
             receiver.inbound.iter().any(|t| same_addr(t.peer_addr, v4_path)),
@@ -1552,10 +1571,10 @@ mod tests {
         let mut sender = PTManager::new(test_keypair());
         let aimed: SocketAddr = "[2600:100f::9]:4383".parse().unwrap();
         let answering: SocketAddr = "192.168.1.161:4383".parse().unwrap();
-        let spec_bytes = sender.send(aimed, vec![0xCD; 5000]);
+        let spec_bytes = sender.send(aimed, vec![0xCD; 5000], NOW);
         let spec_fields = parse_vsf_section_fields(&spec_bytes);
         let spec = PTSpec::from_vsf_fields(&spec_fields).unwrap();
-        let packets = sender.handle_spec_ack(answering, spec.stream_id, spec.data_hash);
+        let packets = sender.handle_spec_ack(answering, spec.stream_id, spec.data_hash, NOW);
         assert!(!packets.is_empty(), "the ACK must start the DATA phase");
         assert!(
             same_addr(sender.outbound[0].peer_addr, answering),
@@ -1570,15 +1589,15 @@ mod tests {
         let relay = crate::network::status::RELAY_ADDR;
         let mut sender = PTManager::new(test_keypair());
         let aimed: SocketAddr = "192.168.1.161:4383".parse().unwrap();
-        let spec_bytes = sender.send(aimed, vec![0xAB; 5000]);
+        let spec_bytes = sender.send(aimed, vec![0xAB; 5000], NOW);
         let spec_fields = parse_vsf_section_fields(&spec_bytes);
         let spec = PTSpec::from_vsf_fields(&spec_fields).unwrap();
-        let packets = sender.handle_spec_ack(relay, spec.stream_id, spec.data_hash);
+        let packets = sender.handle_spec_ack(relay, spec.stream_id, spec.data_hash, NOW);
         assert!(!packets.is_empty(), "the relayed ACK must start the DATA phase");
         assert!(same_addr(sender.outbound[0].peer_addr, aimed), "the transfer keeps the path it sends on");
         assert!(sender.outbound[0].spec_acked);
         let complete = PTComplete { final_hash: spec.data_hash, success: true };
-        sender.handle_complete(relay, complete);
+        sender.handle_complete(relay, complete, NOW);
         assert_eq!(sender.outbound[0].state, TransferState::Complete, "a COMPLETE thru the relay settles the transfer by its hash");
     }
 
@@ -1594,13 +1613,13 @@ mod tests {
         let data = vec![0xAB; 3000]; // 3 packets
 
         // Sender initiates
-        let spec_bytes = sender.send(peer_addr, data.clone());
+        let spec_bytes = sender.send(peer_addr, data.clone(), NOW);
         assert!(!spec_bytes.is_empty());
 
         // Parse SPEC and feed to receiver
         let spec_fields = parse_vsf_section_fields(&spec_bytes);
         let spec = PTSpec::from_vsf_fields(&spec_fields).expect("Failed to parse SPEC");
-        let spec_ack = receiver.handle_spec(peer_addr, spec.clone(), None);
+        let spec_ack = receiver.handle_spec(peer_addr, spec.clone(), None, NOW);
         assert!(!spec_ack.is_empty());
 
         // Parse SPEC ACK - it's now header-only format
@@ -1609,7 +1628,7 @@ mod tests {
         let ack = PTAck::from_vsf_header(provenance, &values).expect("Failed to parse SPEC ACK");
         assert_eq!(ack.sequence, u32::MAX); // SPEC ACK marker
 
-        let mut data_packets = sender.handle_spec_ack(peer_addr, spec.stream_id, spec.data_hash);
+        let mut data_packets = sender.handle_spec_ack(peer_addr, spec.stream_id, spec.data_hash, NOW);
         assert!(!data_packets.is_empty(), "Should have data packets to send");
 
         // Process DATA packets - window starts at 1 so we need multiple rounds
@@ -1619,7 +1638,7 @@ mod tests {
             for (_, data_bytes) in &data_packets {
                 let data_pkt = PTData::from_bytes(data_bytes).expect("Failed to parse DATA packet");
                 let ack_bytes = receiver
-                    .handle_data(peer_addr, data_pkt)
+                    .handle_data(peer_addr, data_pkt, NOW)
                     .expect("Should get ACK for DATA");
 
                 // Parse ACK - header-only format
@@ -1629,7 +1648,7 @@ mod tests {
                     PTAck::from_vsf_header(provenance, &values).expect("Failed to parse DATA ACK");
 
                 // handle_ack may return more packets to send as window grows
-                new_packets.extend(sender.handle_ack(peer_addr, ack));
+                new_packets.extend(sender.handle_ack(peer_addr, ack, NOW));
             }
 
             // Check if we're done
@@ -1653,7 +1672,7 @@ mod tests {
             PTComplete::from_vsf_header(provenance, &values).expect("Failed to parse COMPLETE");
         assert!(complete.success);
 
-        sender.handle_complete(peer_addr, complete);
+        sender.handle_complete(peer_addr, complete, NOW);
         assert!(sender.is_outbound_complete(&peer_addr));
 
         // Get received data
@@ -1671,7 +1690,7 @@ mod tests {
         let pk = [0x5Au8; 32];
         let mut specs = 0;
         for i in 0..40u8 {
-            if !mgr.send_with_pubkey(peer, vec![i; 3000], Some(pk)).is_empty() {
+            if !mgr.send_with_pubkey(peer, vec![i; 3000], Some(pk), NOW).is_empty() {
                 specs += 1;
             }
         }
@@ -1681,12 +1700,12 @@ mod tests {
         let ids: Vec<u8> = mgr.outbound.iter().map(|t| t.stream_id).collect();
         assert_eq!(ids, (0..13u8).map(|n| b'a' + n).collect::<Vec<_>>(), "a..m in flight");
         // Nothing releases while the window is full.
-        assert!(mgr.tick().is_empty());
+        assert!(mgr.tick(NOW).is_empty());
         // Three complete → three released, with the next ids n, o, p.
         for t in mgr.outbound.iter_mut().take(3) {
             t.state = TransferState::Complete;
         }
-        let released = mgr.tick();
+        let released = mgr.tick(NOW);
         assert_eq!(released.len(), 3);
         assert_eq!(mgr.outbound.len(), PTManager::STREAMS_IN_FLIGHT, "swept three, released three");
         assert_eq!(mgr.pending_outbound.len(), 40 - PTManager::STREAMS_IN_FLIGHT - 3);
@@ -1699,7 +1718,7 @@ mod tests {
             for t in mgr.outbound.iter_mut() {
                 t.state = TransferState::Complete;
             }
-            mgr.tick();
+            mgr.tick(NOW);
         }
         assert!(mgr.pending_outbound.is_empty(), "everything released");
         assert_eq!(mgr.allocate_stream_id(peer_key(Some(pk), peer)), b'a' + (40 % 26) as u8);
@@ -1719,8 +1738,8 @@ mod tests {
         let data1 = vec![0xAA; 1500];
         let data2 = vec![0xBB; 2000];
 
-        manager.send(peer_addr, data1);
-        manager.send(peer_addr, data2);
+        manager.send(peer_addr, data1, NOW);
+        manager.send(peer_addr, data2, NOW);
 
         // Both should be tracked
         assert_eq!(manager.outbound.len(), 2);
@@ -1763,8 +1782,8 @@ mod tests {
             total_size: d.len() as u32,
             data_hash: *blake3::hash(d).as_bytes(),
         };
-        mgr.handle_spec(peer, spec(b'a', &data_a), None);
-        mgr.handle_spec(peer, spec(b'b', &data_b), None);
+        mgr.handle_spec(peer, spec(b'a', &data_a), None, NOW);
+        mgr.handle_spec(peer, spec(b'b', &data_b), None, NOW);
 
         // Deliver both final packets (order intentionally b-then-a to prove drain isn't positional).
         mgr.handle_data(
@@ -1774,6 +1793,7 @@ mod tests {
                 sequence: 0,
                 payload: data_b.clone(),
             },
+            NOW,
         );
         mgr.handle_data(
             peer,
@@ -1782,6 +1802,7 @@ mod tests {
                 sequence: 0,
                 payload: data_a.clone(),
             },
+            NOW,
         );
 
         // Drain by stream — each must yield ITS OWN payload, not whichever is first in the vec.
@@ -1818,24 +1839,24 @@ mod tests {
         let data_b = vec![0xBB; 2000];
 
         // B's 'c' lands whole and drains.
-        rx.handle_spec(addr_b, spec_c(&data_b), Some(dev_b));
-        rx.handle_data(addr_b, chunk_c(&data_b, 0));
-        rx.handle_data(addr_b, chunk_c(&data_b, 1));
+        rx.handle_spec(addr_b, spec_c(&data_b), Some(dev_b), NOW);
+        rx.handle_data(addr_b, chunk_c(&data_b, 0), NOW);
+        rx.handle_data(addr_b, chunk_c(&data_b, 1), NOW);
         assert!(rx.check_inbound_complete(addr_b, b'c').is_some());
         assert_eq!(rx.take_inbound_data(addr_b, b'c'), Some(data_b.clone()));
 
         // A opens its own 'c'; B's late duplicate arrives before any of A's DATA.
-        rx.handle_spec(addr_a, spec_c(&data_a), Some(dev_a));
+        rx.handle_spec(addr_a, spec_c(&data_a), Some(dev_a), NOW);
         // B's straggler is not accepted into A's transfer: B's own transfer was answered, so it draws B's COMPLETE again.
-        let reply = rx.handle_data(addr_b, chunk_c(&data_b, 0)).expect("B's straggler draws B's own COMPLETE");
+        let reply = rx.handle_data(addr_b, chunk_c(&data_b, 0), NOW).expect("B's straggler draws B's own COMPLETE");
         let (provenance, values) = parse_pt_header_field(&reply).unwrap();
         assert_eq!(PTComplete::from_vsf_header(provenance, &values).unwrap().final_hash, *blake3::hash(&data_b).as_bytes());
         assert!(same_addr(rx.inbound[0].peer_addr, addr_a), "A's transfer keeps A's address");
         assert_eq!(rx.inbound[0].progress().0, 0, "nothing of B's landed in A's buffer");
 
         // A's own DATA completes and verifies.
-        rx.handle_data(addr_a, chunk_c(&data_a, 0));
-        rx.handle_data(addr_a, chunk_c(&data_a, 1));
+        rx.handle_data(addr_a, chunk_c(&data_a, 0), NOW);
+        rx.handle_data(addr_a, chunk_c(&data_a, 1), NOW);
         assert!(rx.check_inbound_complete(addr_a, b'c').is_some());
         assert_eq!(rx.take_inbound_data(addr_a, b'c'), Some(data_a));
     }
@@ -1850,10 +1871,10 @@ mod tests {
         let data = vec![0xAA; 2000];
         let other = vec![0xEE; 64];
         // The device once signed a SPEC from v4 too (another stream), so v4 is known to be it.
-        rx.handle_spec(v4, PTSpec { stream_id: b'q', total_packets: 1, packet_size: 1024, total_size: 64, data_hash: *blake3::hash(&other).as_bytes() }, Some(dev));
-        rx.handle_spec(v6, spec_c(&data), Some(dev));
-        assert!(rx.handle_data(v6, chunk_c(&data, 0)).is_some());
-        assert!(rx.handle_data(v4, chunk_c(&data, 1)).is_some(), "the same device's DATA from its other address is adopted");
+        rx.handle_spec(v4, PTSpec { stream_id: b'q', total_packets: 1, packet_size: 1024, total_size: 64, data_hash: *blake3::hash(&other).as_bytes() }, Some(dev), NOW);
+        rx.handle_spec(v6, spec_c(&data), Some(dev), NOW);
+        assert!(rx.handle_data(v6, chunk_c(&data, 0), NOW).is_some());
+        assert!(rx.handle_data(v4, chunk_c(&data, 1), NOW).is_some(), "the same device's DATA from its other address is adopted");
         assert!(rx.check_inbound_complete(v4, b'c').is_some());
         assert_eq!(rx.take_inbound_data(v4, b'c'), Some(data));
     }
@@ -1864,16 +1885,16 @@ mod tests {
         let mut rx = PTManager::new(test_keypair());
         let peer: SocketAddr = "192.168.1.156:4383".parse().unwrap();
         let data = vec![0xAA; 2000];
-        rx.handle_spec(peer, spec_c(&data), None);
-        rx.handle_data(peer, chunk_c(&data, 0));
-        rx.handle_data(peer, chunk_c(&vec![0xBB; 2000], 1));
+        rx.handle_spec(peer, spec_c(&data), None, NOW);
+        rx.handle_data(peer, chunk_c(&data, 0), NOW);
+        rx.handle_data(peer, chunk_c(&vec![0xBB; 2000], 1), NOW);
         let complete_bytes = rx.check_inbound_complete(peer, b'c').expect("a complete assembly answers");
         let (provenance, values) = parse_pt_header_field(&complete_bytes).unwrap();
         let complete = PTComplete::from_vsf_header(provenance, &values).unwrap();
         assert!(!complete.success);
         assert_eq!(complete.final_hash, *blake3::hash(&data).as_bytes(), "the failure names the hash the sender promised");
         assert!(rx.check_inbound_complete(peer, b'c').is_none(), "answered once, then retired");
-        rx.tick();
+        rx.tick(NOW);
         assert!(rx.inbound.is_empty(), "the tick sweeps the retired assembly");
     }
 
@@ -1887,22 +1908,22 @@ mod tests {
         let pk = [0x5Au8; 32];
         let data = vec![0xAB; 3000];
 
-        let spec_bytes = sender.send_with_pubkey(peer, data.clone(), Some(pk));
+        let spec_bytes = sender.send_with_pubkey(peer, data.clone(), Some(pk), NOW);
         let spec = PTSpec::from_vsf_fields(&parse_vsf_section_fields(&spec_bytes)).unwrap();
-        receiver.handle_spec(peer, spec.clone(), Some([0xA1; 32]));
-        let mut wire = sender.handle_spec_ack(peer, spec.stream_id, spec.data_hash);
+        receiver.handle_spec(peer, spec.clone(), Some([0xA1; 32]), NOW);
+        let mut wire = sender.handle_spec_ack(peer, spec.stream_id, spec.data_hash, NOW);
         let mut answered = false;
         while !wire.is_empty() {
             let mut next = Vec::new();
             for (_, bytes) in wire {
-                let ack_bytes = receiver.handle_data(peer, PTData::from_bytes(&bytes).unwrap()).unwrap();
+                let ack_bytes = receiver.handle_data(peer, PTData::from_bytes(&bytes).unwrap(), NOW).unwrap();
                 // The COMPLETE goes out and is lost; the receiver drains the transfer as it always does.
                 if receiver.check_inbound_complete(peer, spec.stream_id).is_some() {
                     answered = true;
                     assert_eq!(receiver.take_inbound_data(peer, spec.stream_id), Some(data.clone()));
                 }
                 let (provenance, values) = parse_pt_header_field(&ack_bytes).unwrap();
-                next.extend(sender.handle_ack(peer, PTAck::from_vsf_header(provenance, &values).unwrap()));
+                next.extend(sender.handle_ack(peer, PTAck::from_vsf_header(provenance, &values).unwrap(), NOW));
             }
             wire = next;
         }
@@ -1910,34 +1931,34 @@ mod tests {
         assert_eq!(sender.outbound[0].state, TransferState::AwaitingComplete);
         assert_eq!(sender.outbound[0].flight.count(), 1, "the chunk that finished the set stays in flight as the probe");
         // A repeat SPEC ACK must not pull it back to Transferring.
-        assert!(sender.handle_spec_ack(peer, spec.stream_id, spec.data_hash).is_empty());
+        assert!(sender.handle_spec_ack(peer, spec.stream_id, spec.data_hash, NOW).is_empty());
         assert_eq!(sender.outbound[0].state, TransferState::AwaitingComplete);
-        sender.tick();
+        sender.tick(NOW);
         assert_eq!(sender.in_flight_for(peer_key(Some(pk), peer)), 1, "still waiting, not retired: the ladder has budget left");
 
         // The probe (what the ladder re-sends; built here because the ladder's timing is not under test) draws the COMPLETE again.
         let last = sender.outbound[0].send_buffer.total_packets() - 1;
         let probe = PTData { stream_id: spec.stream_id, sequence: last, payload: sender.outbound[0].send_buffer.get_packet(last).unwrap().to_vec() };
-        let answer = receiver.handle_data(peer, probe).expect("an answered transfer's chunk draws its COMPLETE");
+        let answer = receiver.handle_data(peer, probe, NOW).expect("an answered transfer's chunk draws its COMPLETE");
         let (provenance, values) = parse_pt_header_field(&answer).unwrap();
         let complete = PTComplete::from_vsf_header(provenance, &values).unwrap();
         assert!(complete.success);
         assert_eq!(complete.final_hash, spec.data_hash);
-        sender.handle_complete(peer, complete);
-        sender.tick();
+        sender.handle_complete(peer, complete, NOW);
+        sender.tick(NOW);
         assert!(sender.outbound.is_empty(), "completed and swept");
         assert_eq!(sender.in_flight_for(peer_key(Some(pk), peer)), 0, "the window slot is free");
 
         // A receiver that has forgotten (restarted) never answers: when the ladder runs out the transfer retires instead of waiting forever.
-        sender.send_with_pubkey(peer, vec![0xCD; 3000], Some(pk));
+        sender.send_with_pubkey(peer, vec![0xCD; 3000], Some(pk), NOW);
         sender.outbound[0].state = TransferState::AwaitingComplete;
         sender.outbound[0].retries = 11; // forced: the ladder's timing is not under test
-        sender.tick();
+        sender.tick(NOW);
         assert!(sender.outbound.is_empty(), "an unanswered probe ladder frees the slot");
 
         // The same sender reusing the letter for other bytes retires the old answer.
         let other = vec![0xEE; 64];
-        receiver.handle_spec(peer, PTSpec { stream_id: spec.stream_id, total_packets: 1, packet_size: 1024, total_size: 64, data_hash: *blake3::hash(&other).as_bytes() }, Some([0xA1; 32]));
+        receiver.handle_spec(peer, PTSpec { stream_id: spec.stream_id, total_packets: 1, packet_size: 1024, total_size: 64, data_hash: *blake3::hash(&other).as_bytes() }, Some([0xA1; 32]), NOW);
         assert!(receiver.answered.is_empty());
     }
 
@@ -1948,28 +1969,28 @@ mod tests {
         let mut mgr = PTManager::new(test_keypair());
         let dead: SocketAddr = "[2600:100f:a020:deec:d048:3f71:19f3:9e3a]:4383".parse().unwrap();
         let live: SocketAddr = "192.168.1.159:4383".parse().unwrap();
-        assert!(!mgr.send(dead, vec![1; 64]).is_empty());
+        assert!(!mgr.send(dead, vec![1; 64], NOW).is_empty());
         for i in 2..6u8 {
-            mgr.send(dead, vec![i; 64]);
+            mgr.send(dead, vec![i; 64], NOW);
         }
         // One queued packet names a live alternate: it must be re-aimed, not dropped.
-        mgr.send_with_pubkey_and_alt(dead, Some(live), vec![7; 64], None);
+        mgr.send_with_pubkey_and_alt(dead, Some(live), vec![7; 64], None, NOW);
         // A retransmit of the same bytes stacks nothing.
-        mgr.send(dead, vec![2; 64]);
+        mgr.send(dead, vec![2; 64], NOW);
         assert_eq!(mgr.outbound_packets.len(), 6);
         // The head exhausts its ladder (forced: the ladder's timing is not under test).
         mgr.outbound_packets[0].retry_count = PTManager::MAX_PACKET_RETRIES;
-        let sent = mgr.tick();
+        let sent = mgr.tick(NOW);
         assert_eq!(mgr.outbound_packets.len(), 1, "the queue behind the dead address went with its head, all but the re-aimed one");
         assert!(same_addr(mgr.outbound_packets[0].peer_addr, live) && mgr.outbound_packets[0].in_flight);
         assert!(sent.iter().any(|s| same_addr(s.peer_addr, live)), "the re-aimed packet went out on the live path");
-        assert!(mgr.send(dead, vec![9; 64]).is_empty());
+        assert!(mgr.send(dead, vec![9; 64], NOW).is_empty());
         assert_eq!(mgr.outbound_packets.len(), 1, "new sends to the dead address are refused, not stacked");
         // The revival edge is the dead address's own datagram; anyone else's revives nothing.
         mgr.heard_from(live);
-        assert!(mgr.send(dead, vec![9; 64]).is_empty(), "an unrelated datagram revives nothing");
+        assert!(mgr.send(dead, vec![9; 64], NOW).is_empty(), "an unrelated datagram revives nothing");
         mgr.heard_from(dead);
-        assert!(!mgr.send(dead, vec![9; 64]).is_empty(), "heard from again: sends resume");
+        assert!(!mgr.send(dead, vec![9; 64], NOW).is_empty(), "heard from again: sends resume");
     }
 
     /// `refuses` names exactly the sends `send_tagged` drops on the floor, so the caller can carry them over the relay (Brittany 2026-11-12: the 21:05 photon went only to an address PT had declared dead, and nowhere else, for 25 minutes).
@@ -1981,10 +2002,10 @@ mod tests {
         assert!(!mgr.refuses(dead, None, 64), "nothing is dead yet");
         mgr.dead_addrs.push(dead);
         assert!(mgr.refuses(dead, None, 64));
-        assert!(mgr.send_with_pubkey(dead, vec![1; 64], Some([7; 32])).is_empty());
+        assert!(mgr.send_with_pubkey(dead, vec![1; 64], Some([7; 32]), NOW).is_empty());
         assert!(mgr.outbound_packets.is_empty(), "a refused send queues nothing, so no PT ladder will ever relay it");
         assert!(!mgr.refuses(dead, Some(live), 64), "a live alternate takes the send");
-        assert!(!mgr.send_with_pubkey_and_alt(dead, Some(live), vec![2; 64], Some([7; 32])).is_empty());
+        assert!(!mgr.send_with_pubkey_and_alt(dead, Some(live), vec![2; 64], Some([7; 32]), NOW).is_empty());
         assert!(mgr.refuses(dead, Some(dead), 64), "an alternate that is itself dead is no alternate");
         assert!(!mgr.refuses(dead, None, PTManager::SINGLE_PACKET_MAX + 1), "a stream has its own SPEC ladder and relay fallback");
         mgr.heard_from(dead);

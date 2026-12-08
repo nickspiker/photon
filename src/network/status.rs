@@ -2152,9 +2152,9 @@ async fn run_checker(
                                 // Capture the stream BEFORE `data` is moved into handle_data: completion + drain are stream-scoped so concurrent transfers from the same peer (CLUTCH offer + KEM response) don't get cross-wired and silently dropped.
                                 let stream_id = data.stream_id;
                                 let mut pt_mgr = pt_recv.lock().unwrap();
-                                let ack = pt_mgr.handle_data(src_addr, data);
+                                let ack = pt_mgr.handle_data(src_addr, data, crate::network::pt_now());
                                 let complete = pt_mgr.check_inbound_complete(src_addr, stream_id);
-                                let stats = pt_mgr.inbound_stats(&src_addr);
+                                let stats = pt_mgr.inbound_stats(&src_addr, crate::network::pt_now());
                                 let data = if complete.is_some() {
                                     pt_mgr.take_inbound_data(src_addr, stream_id)
                                 } else {
@@ -4982,6 +4982,7 @@ async fn run_checker(
                             request.peer_addr,
                             msg_bytes.clone(),
                             Some(request.recipient_pubkey),
+                            crate::network::pt_now(),
                         );
                         (bytes, refused)
                     };
@@ -5028,6 +5029,7 @@ async fn run_checker(
                         request.vsf_bytes.clone(),
                         Some(request.recipient_pubkey),
                         request.tag,
+                        crate::network::pt_now(),
                     );
                     (bytes, refused)
                 };
@@ -5103,6 +5105,7 @@ async fn run_checker(
                             request.peer_addr,
                             msg_bytes.clone(),
                             Some(request.recipient_pubkey),
+                            crate::network::pt_now(),
                         );
                         (bytes, refused)
                     };
@@ -5172,6 +5175,7 @@ async fn run_checker(
                         request.peer_addr,
                         msg_bytes.clone(),
                         Some(request.recipient_pubkey),
+                        crate::network::pt_now(),
                     )
                 };
                 // Empty = queued behind an in-flight packet (stop-and-wait); tick() will send it.
@@ -5229,6 +5233,7 @@ async fn run_checker(
                         request.peer_addr,
                         msg_bytes.clone(),
                         Some(request.recipient_pubkey),
+                        crate::network::pt_now(),
                     )
                 };
                 // Empty = queued behind an in-flight packet (stop-and-wait); tick() will send it.
@@ -5247,7 +5252,7 @@ async fn run_checker(
             );
             let bytes_to_send = {
                 let mut pt_mgr = pt.lock().unwrap();
-                pt_mgr.send(request.peer_addr, request.data)
+                pt_mgr.send(request.peer_addr, request.data, crate::network::pt_now())
             };
             udp::send(&socket, &bytes_to_send, request.peer_addr).await;
         }
@@ -5280,6 +5285,7 @@ async fn run_checker(
                     request.alt_addr,
                     vsf_bytes.clone(),
                     Some(request.recipient_pubkey),
+                    crate::network::pt_now(),
                 );
                 (bytes, refused)
             };
@@ -5353,6 +5359,7 @@ async fn run_checker(
                     request.alt_addr,
                     vsf_bytes.clone(),
                     Some(request.recipient_pubkey),
+                    crate::network::pt_now(),
                 );
                 (bytes, refused)
             };
@@ -5412,6 +5419,7 @@ async fn run_checker(
                     request.alt_addr,
                     vsf_bytes.clone(),
                     Some(request.recipient_pubkey),
+                    crate::network::pt_now(),
                 );
                 (bytes, refused)
             };
@@ -5530,7 +5538,7 @@ async fn run_checker(
                     );
                 }
             }
-            let to_send = pt_mgr.tick();
+            let to_send = pt_mgr.tick(crate::network::pt_now());
             let newly_dead = pt_mgr.take_newly_dead();
             let keypair_for_relay = pt_mgr.keypair().clone();
             drop(pt_mgr);
@@ -5755,7 +5763,7 @@ async fn handle_pt_vsf_packet(
                         // Handle ACK - state transitions happen in handle_ack Completion check and cleanup handled by main loop via transfer_id
                         let response_packets = {
                             let mut pt_mgr = pt.lock().unwrap();
-                            pt_mgr.handle_ack(src_addr, ack)
+                            pt_mgr.handle_ack(src_addr, ack, crate::network::pt_now())
                         };
                         // Each to the path it is for: a relayed ACK's source is the sentinel, and DATA sent back there went nowhere.
                         for (dst, pkt) in response_packets {
@@ -5769,7 +5777,7 @@ async fn handle_pt_vsf_packet(
                         // NOTE: NAK not logged individually - handled silently
                         let response_packets = {
                             let mut pt_mgr = pt.lock().unwrap();
-                            pt_mgr.handle_nak(src_addr, nak)
+                            pt_mgr.handle_nak(src_addr, nak, crate::network::pt_now())
                         };
                         for pkt in response_packets {
                             udp::send(socket, &pkt, src_addr).await;
@@ -5794,7 +5802,7 @@ async fn handle_pt_vsf_packet(
                         // Handle completion - state transitions happen in handle_complete Completion check and cleanup handled by main loop via transfer_id
                         {
                             let mut pt_mgr = pt.lock().unwrap();
-                            pt_mgr.handle_complete(src_addr, complete);
+                            pt_mgr.handle_complete(src_addr, complete, crate::network::pt_now());
                         }
                         return Some(true);
                     }
@@ -5883,7 +5891,7 @@ async fn handle_pt_vsf_packet(
                                 spec.total_packets,
                                 spec.total_size
                             );
-                            pt_mgr.handle_spec(src_addr, spec, sender_pubkey)
+                            pt_mgr.handle_spec(src_addr, spec, sender_pubkey, crate::network::pt_now())
                         }
                     };
                     udp::send(socket, &spec_ack, src_addr).await;
