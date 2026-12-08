@@ -24,7 +24,7 @@ android_build() {
         exit 1
     fi
 
-    # The Gradle project builds in the SAME tree the .so came from. Under a deploy that is the snapshot: build.gradle reads versionName from `../Cargo.toml` and versionCode from `git rev-list --count HEAD`, and only the snapshot holds the injected ship version and the tag-authority commit. Running gradle in the live android/ shipped v101 with the APK stamped 0.100.1 — the live tree's dev-line number — while the Rust inside it correctly reported 0.101.0 (2026-09-20). One tree per build, no exceptions.
+    # The Gradle project builds in the SAME tree the .so came from. Under a deploy that is the snapshot: build.gradle reads versionName from `../Cargo.toml` and versionCode from the build's Eagle time, and only the snapshot holds the injected ship version and the tag-authority commit. Running gradle in the live android/ shipped v101 with the APK stamped 0.100.1 — the live tree's dev-line number — while the Rust inside it correctly reported 0.101.0 (2026-09-20). One tree per build, no exceptions.
     local proj="${SNAP_DIR:-.}/android"
     echo "Copying .so into the Android project..."
     mkdir -p "$proj/app/src/main/jniLibs/arm64-v8a"
