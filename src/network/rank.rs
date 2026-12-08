@@ -11,6 +11,7 @@
 //! Device-wide, not per path: the device's uplink is the bottleneck every path shares, and Theresa's backlog went to Nick's Pixel while the wave it starved went to his desktop.
 //! The edge is the stream's own thread: a wave engine or a beam sender takes a [`RealtimeGuard`] for its lifetime, so the squeeze starts with the first frame and ends with the last, with no clock.
 
+use crate::network::pt::Packets;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Realtime streams live on this device: wave engines (one per link of a group wave) and beam senders.
@@ -20,7 +21,7 @@ static REALTIME_LIVE: AtomicUsize = AtomicUsize::new(0);
 pub const INTERACTIVE_MAX: u32 = 1 << 14;
 
 /// Bulk's floor while a call is live, as log2 of the share of a path's window: 4 = one sixteenth.
-pub const BULK_FLOOR_LOG2: f32 = 4.;
+pub const BULK_FLOOR_LOG2: u32 = 4;
 
 /// Held by a realtime stream's thread for as long as it sends.
 pub struct RealtimeGuard(());
@@ -36,7 +37,7 @@ impl Drop for RealtimeGuard {
 /// A realtime stream starts on this thread; the returned guard ends it.
 pub fn realtime_begin() -> RealtimeGuard {
     if REALTIME_LIVE.fetch_add(1, Ordering::AcqRel) == 0 {
-        crate::logf!("RANK: a realtime stream is live — bulk transfers drop to 1/{} of each path's window until it ends", 1u32 << BULK_FLOOR_LOG2 as u32);
+        crate::logf!("RANK: a realtime stream is live — bulk transfers drop to 1/{} of each path's window until it ends", 1u32 << BULK_FLOOR_LOG2);
     }
     RealtimeGuard(())
 }
@@ -52,10 +53,15 @@ pub fn is_bulk(bytes: u32) -> bool {
 }
 
 /// How many of a path's in-flight packets bulk may hold now, given the path's window in packets: the whole window, or its floor share while a call is live (at least one, so bulk never stalls outright).
-pub fn bulk_allowance(window: f32) -> f32 {
+pub fn bulk_allowance(window: Packets) -> Packets {
     if realtime_live() {
         // WHY/PROOF: a window under 16 packets would leave bulk an allowance under one, and a transfer that may never send a packet never completes, so history and attachments would stall for the whole call instead of crawling.
-        (window / BULK_FLOOR_LOG2.exp2()).max(1.)
+        let share = window >> BULK_FLOOR_LOG2;
+        if share < Packets::ONE {
+            Packets::ONE
+        } else {
+            share
+        }
     } else {
         window
     }
@@ -65,20 +71,24 @@ pub fn bulk_allowance(window: f32) -> f32 {
 mod tests {
     use super::*;
 
+    fn p(packets: u32) -> Packets {
+        Packets::from(packets)
+    }
+
     #[test]
     fn a_live_stream_squeezes_bulk_to_its_floor_and_releases_it() {
         assert!(!realtime_live());
-        assert_eq!(bulk_allowance(64.), 64.);
+        assert!(bulk_allowance(p(64)) == p(64));
         let g = realtime_begin();
         assert!(realtime_live());
-        assert_eq!(bulk_allowance(64.), 4.);
-        assert_eq!(bulk_allowance(3.), 1., "the floor never falls below one packet");
+        assert!(bulk_allowance(p(64)) == p(4));
+        assert!(bulk_allowance(p(3)) == p(1), "the floor never falls below one packet");
         let g2 = realtime_begin();
         drop(g);
         assert!(realtime_live(), "a second stream keeps the squeeze");
         drop(g2);
         assert!(!realtime_live());
-        assert_eq!(bulk_allowance(64.), 64.);
+        assert!(bulk_allowance(p(64)) == p(64));
     }
 
     #[test]

@@ -263,7 +263,7 @@ impl PTManager {
             if !pace.admits(in_flight) {
                 break;
             }
-            let bulk_open = in_flight == 0 || (self.path_bulk_in_flight(addr) as f32) < crate::network::rank::bulk_allowance(Self::pace_of(&mut self.paces, addr).window());
+            let bulk_open = in_flight == 0 || Packets::from(self.path_bulk_in_flight(addr) as u64) < crate::network::rank::bulk_allowance(Self::pace_of(&mut self.paces, addr).window());
             // Interactive first, so a chat row never waits behind a file; bulk only while its allowance holds.
             let mut next = self
                 .outbound
@@ -285,7 +285,7 @@ impl PTManager {
         if self.path_in_flight(addr) == 0 {
             if let Some(i) = self.paces.iter().position(|(a, _)| same_addr(*a, addr)) {
                 let (_, p) = self.paces.remove(i);
-                crate::logf!("PT: path {} idle — its pace closes at a window of {:.1} packet(s), base RTT {}", addr, p.window(), p.base_rtt().map_or("unmeasured".into(), |b| format!("{} ms", b.as_millis())));
+                crate::logf!("PT: path {} idle — its pace closes at a window of {:.1} packet(s), base RTT {}", addr, p.window().to_f32(), p.base_rtt().map_or("unmeasured".into(), |b| format!("{} ms", b.as_millis())));
             }
         }
         out
