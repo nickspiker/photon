@@ -47,6 +47,8 @@ pub(crate) struct RepairInput {
     pub peer_stranded: bool,
     /// The peer is AHEAD on an era that is not our pending one, and no Init of ours is out: nothing we hold made its era, so nothing minted from ours can be read there.
     pub peer_beyond_reach: bool,
+    /// A device of the FRIEND shows the disagreement (its advert, or a frame of its own on an era we do not hold). False when only a device of ours does: a sibling behind its fleet, which chain sync settles and no re-key with the friend can.
+    pub friend_witness: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +66,18 @@ pub(crate) enum RepairVerdict {
 
 /// Pure and table-tested. Reads only what it is given; never touches state.
 pub(crate) fn friendship_repair(i: &RepairInput) -> RepairVerdict {
+    use RepairVerdict::*;
+    // OUR OWN DEVICE'S WORD NEVER RE-KEYS A FRIEND (2026-12-07): the owner's MacBook still advertised the bond's old era#1 after the desktop re-keyed with Brittany's phone to a fresh era#0, read as "the peer is ahead", and the desktop ran a second full ceremony with her two hours after the first.
+    // A disagreement only a sibling shows asks the fleet and then holds.
+    let observed = matches!(i.trigger, RepairTrigger::StaleEraObserved { .. } | RepairTrigger::FleetAllMissed);
+    match friendship_repair_witnessed(i) {
+        LightRatchet | HeavyWeave | ConsentFresh if observed && !i.friend_witness => Hold("only a device of ours shows that era — chain sync settles it, the friend is not re-keyed"),
+        v => v,
+    }
+}
+
+/// The repair table for a disagreement the friend's own device shows (`friendship_repair` holds the rest).
+fn friendship_repair_witnessed(i: &RepairInput) -> RepairVerdict {
     use RepairVerdict::*;
     let mint = |capable: bool| if capable { LightRatchet } else { HeavyWeave };
     match i.trigger {
@@ -372,6 +386,10 @@ impl PhotonApp {
         };
         let peer_stranded = peer == PeerEra::Behind && !contact.is_sibling && chains.retired_era().is_some_and(|r| r.heavy && Some(r.tag) == seen_tag);
         let peer_beyond_reach = peer == PeerEra::Ahead && !contact.is_sibling && chains.pending_era().is_none() && contact.era_ephemeral.is_none();
+        // The friend's own evidence: a device of theirs advertising an era that is not ours, or a frame of theirs on an era these chains do not hold at all.
+        let knows = |t: u32| chains.era_tag() == Some(t) || chains.pending_era().is_some_and(|p| p.tag == t) || chains.retired_era().is_some_and(|r| r.tag == t);
+        let friend_witness = self.core.peer_era_seen.iter().any(|((f, dev), (_, tag))| *f == fid && *tag != 0 && chains.era_tag() != Some(*tag) && contact.knows_device(dev))
+            || self.core.era_unknown_frames.iter().any(|(f, t)| *f == fid && !knows(*t));
         let held = chains.era_index;
         let held_tag = chains.era_tag();
         if let RepairTrigger::StaleEraObserved { peer_index, peer_tag } = trigger {
@@ -392,8 +410,8 @@ impl PhotonApp {
         let we_own = contact.ceremony_owner.map_or(true, |o| Some(o) == ours);
         let capable = contact.peer_era_capable;
         let fp = crate::fp(&contact.handle_proof);
-        let verdict = friendship_repair(&RepairInput { trigger, peer, siblings, we_own, peer_era_capable: capable, peer_stranded, peer_beyond_reach });
-        let line = format!("{trigger:?} peer={peer:?} stranded={peer_stranded} beyond={peer_beyond_reach} siblings={siblings:?} own={we_own} capable={capable} → {verdict:?}");
+        let verdict = friendship_repair(&RepairInput { trigger, peer, siblings, we_own, peer_era_capable: capable, peer_stranded, peer_beyond_reach, friend_witness });
+        let line = format!("{trigger:?} peer={peer:?} stranded={peer_stranded} beyond={peer_beyond_reach} witness={friend_witness} siblings={siblings:?} own={we_own} capable={capable} → {verdict:?}");
         crate::logf!("ERA: {} {}", fp, line);
         match verdict {
             RepairVerdict::PullFleet => {
@@ -882,7 +900,7 @@ mod tests {
     use super::*;
 
     fn input(trigger: RepairTrigger, peer: PeerEra, siblings: SiblingVerdict, we_own: bool, capable: bool) -> RepairInput {
-        RepairInput { trigger, peer, siblings, we_own, peer_era_capable: capable, peer_stranded: false, peer_beyond_reach: false }
+        RepairInput { trigger, peer, siblings, we_own, peer_era_capable: capable, peer_stranded: false, peer_beyond_reach: false, friend_witness: true }
     }
 
     /// A friend stranded on an era a ceremony retired is re-keyed by the owner (fresh), never left holding; a non-owner still holds; a peer merely behind a light ratchet still holds.
@@ -931,11 +949,20 @@ mod tests {
         assert_eq!(friendship_repair(&input(RepairTrigger::FleetAllMissed, PeerEra::Ahead, SiblingVerdict::AllMissed, true, true)), RepairVerdict::LightRatchet);
         assert!(matches!(friendship_repair(&input(RepairTrigger::FleetAllMissed, PeerEra::Ahead, SiblingVerdict::AllMissed, false, true)), RepairVerdict::Hold(_)));
         // Ahead on an era nothing of ours made: the ratchet cannot be read there, so the owner opens the fresh channel; a non-owner still holds; with no siblings the same on the first sighting.
-        let beyond = |trigger, siblings, we_own| RepairInput { trigger, peer: PeerEra::Ahead, siblings, we_own, peer_era_capable: true, peer_stranded: false, peer_beyond_reach: true };
+        let beyond = |trigger, siblings, we_own| RepairInput { trigger, peer: PeerEra::Ahead, siblings, we_own, peer_era_capable: true, peer_stranded: false, peer_beyond_reach: true, friend_witness: true };
         assert_eq!(friendship_repair(&beyond(RepairTrigger::FleetAllMissed, SiblingVerdict::AllMissed, true)), RepairVerdict::ConsentFresh);
         assert!(matches!(friendship_repair(&beyond(RepairTrigger::FleetAllMissed, SiblingVerdict::AllMissed, false)), RepairVerdict::Hold(_)));
         assert_eq!(friendship_repair(&beyond(RepairTrigger::StaleEraObserved { peer_index: 2, peer_tag: 7 }, SiblingVerdict::NoSiblings, true)), RepairVerdict::ConsentFresh);
         assert_eq!(friendship_repair(&beyond(RepairTrigger::StaleEraObserved { peer_index: 2, peer_tag: 7 }, SiblingVerdict::Unasked, true)), RepairVerdict::PullFleet);
+        // Only a device of OURS shows the era (a sibling behind its fleet): the fleet is still asked, and no verdict re-keys the friend, whatever the era looks like.
+        for peer in [PeerEra::Ahead, PeerEra::Foreign, PeerEra::Behind] {
+            for (stranded, reach) in [(false, false), (true, false), (false, true)] {
+                let ours_only = |trigger, siblings| RepairInput { trigger, peer, siblings, we_own: true, peer_era_capable: true, peer_stranded: stranded, peer_beyond_reach: reach, friend_witness: false };
+                assert!(matches!(friendship_repair(&ours_only(RepairTrigger::FleetAllMissed, SiblingVerdict::AllMissed)), RepairVerdict::Hold(_)));
+                assert!(matches!(friendship_repair(&ours_only(RepairTrigger::StaleEraObserved { peer_index: 1, peer_tag: 7 }, SiblingVerdict::NoSiblings)), RepairVerdict::Hold(_)));
+                assert!(matches!(friendship_repair(&ours_only(RepairTrigger::StaleEraObserved { peer_index: 1, peer_tag: 7 }, SiblingVerdict::Unasked)), RepairVerdict::Hold(_) | RepairVerdict::PullFleet));
+            }
+        }
         // A foreign peer after the fleet missed: nothing minted from our era can reach it — the fresh channel, owner only.
         assert_eq!(friendship_repair(&input(RepairTrigger::FleetAllMissed, PeerEra::Foreign, SiblingVerdict::AllMissed, true, true)), RepairVerdict::ConsentFresh);
         assert!(matches!(friendship_repair(&input(RepairTrigger::FleetAllMissed, PeerEra::Foreign, SiblingVerdict::AllMissed, false, true)), RepairVerdict::Hold(_)));

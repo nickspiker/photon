@@ -498,6 +498,13 @@ impl PhotonApp {
         }
         self.note_era_index(fid, a.held_era);
         let Some(offer) = self.core.era_offers.iter().find(|o| o.conv == fid && o.nonce == a.nonce).copied() else {
+            // AN ACCEPT OF THE ERA WE HOLD, from a side still on another (2026-12-07): it took our own era whole (`deliver_own_era_whole` keeps no offer, we have nothing to cut over to) and holds it as pending until a frame of ours carries its tag.
+            let ours = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| c.era_tag());
+            if pair && a.verdict == crate::network::message_package::EraVerdict::Accept && ours.is_some_and(|t| t != a.held_tag) {
+                crate::logf!("ERA: {} accepted our own era of {} and still holds era {} {:08x}", sender, conv4, a.held_era, a.held_tag);
+                self.send_cutover_frame(fid, "they hold our era as pending");
+                return;
+            }
             crate::logf!("ERA: {} answered {} for a delivery of {} we no longer offer — nothing to do", sender, a.verdict.word(), conv4);
             return;
         };
@@ -661,7 +668,22 @@ impl PhotonApp {
         let sent = self.bond_transmit_with(ci, ts, None, Some(&wire), &crate::types::RowControl::Molecule(crate::types::molecule::MoleculeSignal::Deliver));
         self.core.deliveries_in_flight.push((bfid, ts, conv));
         crate::logf!("ERA: {} — our era#{:08x} delivered WHOLE at index {} (ours relabelled from {}) ({}): the other party cuts over on our next frame — {}", hex::encode(&conv.as_bytes()[..4]), tag, next, era, why, if sent { "sent" } else { "queued" });
+        self.send_cutover_frame(conv, "our era just went to them whole");
         true
+    }
+
+    /// THE CUTOVER FRAME (2026-12-07, Brittany): a side that installed our era as pending cuts over on our first frame tagged with it, and nothing promised that frame would ever be written.
+    /// The desktop delivered its era whole, her phone installed and accepted it, the desktop had no row in flight for the conversation, and for two hours her phone wrote on its old era, every frame dropped here unread.
+    /// With nothing of ours in flight to carry the tag, one hidden probe row goes out on the conversation itself; a row already in flight carries the tag on its own retransmit ladder.
+    pub(super) fn send_cutover_frame(&mut self, conv: crate::types::FriendshipId, why: &str) {
+        let conv4 = hex::encode(&conv.as_bytes()[..4]);
+        let in_flight = self.core.friendship_chains.iter().find(|(id, _)| *id == conv).map_or(0, |(_, c)| c.pending_messages.len());
+        if in_flight > 0 {
+            crate::logf!("ERA: {} — {}; {} row(s) in flight already carry our era's tag, no cutover frame needed", conv4, why, in_flight);
+            return;
+        }
+        let sent = self.conversation_transmit(conv, "", crate::network::time_base::stamp_osc(), None, None, None, None, Some(&crate::types::RowControl::Probe));
+        crate::logf!("ERA: {} — {}; nothing of ours in flight, so a hidden frame on our era goes out for them to cut over on — {}", conv4, why, if sent { "sent" } else { "not sent" });
     }
 }
 
