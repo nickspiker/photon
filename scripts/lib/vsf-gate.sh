@@ -25,7 +25,6 @@ vsf_gate() {
         "src/network/fgtw/relay.rs=1"
         "src/network/inspect.rs=4"
         "src/network/peer_updates.rs=1"
-        "src/network/pt/mod.rs=3"
         "src/network/status.rs=2"
         "src/network/wfd.rs=1"  # open_cred's inner `wfdcred` section parse runs AFTER kete AEAD open under the pair seal key — authenticated, the same post-AEAD-inner class as open_pong_sensitive (protocol.rs baseline)
         "src/network/udp.rs=2"

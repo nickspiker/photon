@@ -31,7 +31,7 @@ migration_gate() {
     # photon's own tree plus every sibling path-dep crate present beside it.
     local roots="$root/src $root/android/app/src"
     local sib
-    for sib in vsf fgtw tohu kete manifestus rarangi limbus opsin fluor chirp ihi nunc voca spirix; do
+    for sib in vsf fgtw tohu kete manifestus rarangi limbus opsin fluor chirp ihi nunc voca spirix pt; do
         [ -d "$root/../$sib/src" ] && roots="$roots $root/../$sib/src"
     done
 

@@ -1,4 +1,4 @@
-# Sourced, not executed. Wrapped-comment ratchet: hard-wrapped comment prose is banned in photon AND its path-dep fgtw (Rust: // ///) AND the build scripts (shell: #) — one line per thought, a sentence never continues onto the next comment line.
+# Sourced, not executed. Wrapped-comment ratchet: hard-wrapped comment prose is banned in photon AND its path-deps fgtw and pt (Rust: // ///) AND the build scripts (shell: #) — one line per thought, a sentence never continues onto the next comment line.
 # A wrap = a comment line longer than 60 columns ending mid-clause (a word character) whose next line is the same comment marker continuing in lowercase. Long lines are CORRECT; continuations are the defect.
 # The .sh scan is heredoc-aware: a `#` line inside a `<<EOF` body is content (or another language's comment), not a shell comment, so it is skipped.
 # Baseline is ZERO in every tree. Do not add a baseline mechanism — fix the comment instead.
@@ -7,6 +7,7 @@ comment_gate() {
     local rs_roots rs_off sh_off offenders
     rs_roots="src"
     [ -d ../fgtw/src ] && rs_roots="$rs_roots ../fgtw/src"
+    [ -d ../pt/src ] && rs_roots="$rs_roots ../pt/src"
 
     # Rust: // and /// markers.
     rs_off=$(find $rs_roots -name "*.rs" -not -path "*/target/*" | while read -r f; do

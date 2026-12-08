@@ -126,6 +126,8 @@ ihi = { version = "0.0.48", path = "../ihi" }
 # spirix: Nick's two's-complement float. THE numeral engine for Dozenal Metric Scaling — `lb` is the doubling count, and its formatter renders any base 2-16 straight into photon's own glyph block via the `{:#}` flag, so no ASCII transliteration pass stands between the maths and the screen.
 # Zero arrives answered: log2(0) is negative infinity, which spirix classes as an escape rather than a digit, so a count of none needs no per-scale word and no branch of ours.
 # Already in the tree under fluor and vsf; the direct path dep costs no build time.
+# Photon Transport: the state machine of every transfer, lifted out of src/network/pt on 2026-12-08 so ferros carries the same one.
+pt = { path = "../pt" }
 spirix = { path = "../spirix", default-features = false, features = ["alloc"] }
 # Device identity + frozen v0 key derivation (was passless-key; dir + package renamed → tohu). Owns the per-platform device oracle (machine fingerprint / ANDROID_ID) and the handle→seed→vault derivation.
 tohu = { path = "../tohu" }

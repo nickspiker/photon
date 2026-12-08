@@ -30,11 +30,10 @@
 //   http.rs         — shared pooled HTTP for FGTW: runtime (one persistent tokio), async_client, blocking.
 //   inspect.rs      — network diagnostics + VSF disk I/O: vsf_write, vsf_read.
 //   pairing_beacon.rs — pairing v2 proximity beacon transport seam (docs/pairing-v2.md, shadow mode): announce_guard/start_scan/stop_scan/on_uuid_heard/heard/set_waker (first hearing wakes the UI), HeardBeacon; couriers = bluer scan (Linux), PhotonBeacon JNI (Android), stubs elsewhere.
-//   pt/             — Photon Transfer (large-message transport): buffer.rs (reassembly), packets.rs (PTSpec framing), state.rs (Direction/TransferState/OutboundTransfer), window.rs (RTTEstimator, PathPace — one delay-based send window per path shared by its transfers, PACE_TARGET 32 ms — and FlightTracker with Karn sampling), mod.rs (PTManager: send/send_with_pubkey, handle_spec/data/ack, pump per path; SINGLE_PACKET_MAX=1024), RelayInfo, TickSend.
+//   pt (the sibling crate ../pt, re-exported here as network::pt) — Photon Transport: PTManager, packets, transfer state, the per-path delay window, the rank (network::rank is pt::rank), and pt::log (the typed log values Photon's logf! captures with; lib.rs hands PT its sink in log_version).
 //   pigeon.rs — bridge-pigeon receive (pigeons v2, 2026-10-07): PigeonReceiver over the zero-bitmap spool — open from the announcement OR the first self-describing chunk, a held COUNT (never a list), want() = the repair ask off the zero-scan, stalled() = REPAIR_AFTER/MAX_REPAIR_ASKS, rediscover() resumes a previous session's spools (the prelude names the sending device), finalize_inflight lands on a worker.
 //   status.rs       — P2P ping/pong + CLUTCH orchestration: StatusChecker, StatusUpdate (Online/ChatMessage/ChainResetReceived/MessageAck/Clutch*/Avatar*/History*/BlindFrameReceived/LanPeerDiscovered/ReflexiveLearned), request structs (Message/Ack/PTSend/History/ClutchOffer/Kem/Complete/LanBroadcast); PongSealKeys (UI-derived pairwise pong-tail keys, device pubkey → key) + friend/sibling_pong_seal_key.
 //   tcp.rs          — TCP fallback for large payloads: send, recv.
-//   rank.rs         — THE RANK (2026-11-05): traffic classes, realtime → control → interactive → bulk; a wave engine or beam sender holds a RealtimeGuard, and while any is live, PT bulk on every path keeps 1/16 of its window (pt/mod.rs pump) and history recovery pauses (sync.rs).
 //   traverse/       — NAT traversal (reflexive discovery so far): reflexive.rs (ReflexiveState, quorum-adopted public addr from pong observed_addr + ReflectResponse); portmap.rs (NAT-PMP / PCP / UPnP mapping of our UDP port on the home gateway, posted as the reflexive seed).
 //   udp.rs          — UDP socket utilities: send/send_sync, canon_socketaddr (::ffff:→v4), get_local_ip, own_interface_addrs (every up interface's reachable v4 + global/ULA v6, getifaddrs), get_broadcast_addr.
 //   camera_avf.rs   — the Mac camera for beams: AVFoundation session + sample-buffer delegate (objc2 define_class) on its own dispatch queue, NV12 → I420 (h264::nv12_to_i420), labelled creative/assumed/srgb; the camera grant via mic_permission.
@@ -1703,16 +1702,12 @@ pub fn log_at(level: LogLevel, msg: &str) {
 
 // ── Structured logging (numbers-binary-at-rest): the record stores the message TEMPLATE as pure text and every interpolated value as a TYPED `val` field beside it — a number never stringifies into storage; photonlog/vsfinfo choose the display base at READ time. Use `logf!`/`logf_at!` (format!-shaped) instead of `log(&format!(...))`; a Result nobody can act on goes thru `log_err!` (logged on a power-of-two cadence per call site), never `let _ =`. ──
 
-/// One captured log value, typed — becomes a native VSF field in the record.
-pub enum LogValue {
-    U(u128),
-    I(i128),
-    F(f64),
-    B(bool),
-    T(String),
-    Addr(std::net::SocketAddr),
-    /// A version component — emits the VSF `z` (version) type, not a plain integer. Carried by [`Ver`].
-    Z(u128),
+/// The typed log values and their capture, which live in `pt::log` so the transport's lines and Photon's are one vocabulary.
+pub use pt::log::{Cap, CapDisplay, CapPrim, LogValue};
+
+/// Where PT's lines go: Photon's structured log, at Info.
+fn pt_log_sink(template: &str, vals: Vec<LogValue>) {
+    log_structured(LogLevel::Info, template, vals);
 }
 
 /// Wrap a version-number component so `logf!` captures it as VSF `z` (the version type) rather than a plain `u`. `logf!("v{}.{}.{}", Ver(maj), Ver(min), Ver(pat))` renders normally and stores three `z` fields.
@@ -1729,50 +1724,6 @@ impl CapPrim for Ver {
     }
 }
 
-/// Capture wrapper for `logf!` args. Inherent impls (numerics, bools, addresses) outrank the [`CapDisplay`] blanket at method resolution, so typed capture is automatic and everything else degrades to text — the autoref-free inherent-priority specialization.
-pub struct Cap<T>(pub T);
-
-/// Lowest-priority capture: anything Display becomes text (prose, hex labels, hashes — nouns). Implemented on `&Cap<T>` so the typed inherent impls on `Cap<X>` win the method probe without ambiguity (autoref specialization); the macro's `Cap(&arg)` form means args are only ever borrowed.
-pub trait CapDisplay {
-    fn cap(self) -> LogValue;
-}
-impl<T: std::fmt::Display> CapDisplay for &Cap<T> {
-    fn cap(self) -> LogValue {
-        LogValue::T(self.0.to_string())
-    }
-}
-
-/// Primitive-typed capture — one impl per primitive, unified under ONE generic inherent impl on [`Cap`] so integer-literal inference resolves (a per-type inherent zoo made `{integer}` ambiguous).
-pub trait CapPrim: Copy {
-    fn to_log(self) -> LogValue;
-}
-macro_rules! cap_prim {
-    ($($t:ty => $variant:ident as $conv:ty),* $(,)?) => {
-        $(impl CapPrim for $t {
-            fn to_log(self) -> LogValue { LogValue::$variant(self as $conv) }
-        })*
-    };
-}
-cap_prim! {
-    u8 => U as u128, u16 => U as u128, u32 => U as u128, u64 => U as u128, u128 => U as u128, usize => U as u128,
-    i8 => I as i128, i16 => I as i128, i32 => I as i128, i64 => I as i128, i128 => I as i128, isize => I as i128,
-    f32 => F as f64, f64 => F as f64,
-}
-impl CapPrim for bool {
-    fn to_log(self) -> LogValue {
-        LogValue::B(self)
-    }
-}
-impl CapPrim for std::net::SocketAddr {
-    fn to_log(self) -> LogValue {
-        LogValue::Addr(self)
-    }
-}
-impl<T: CapPrim> Cap<&T> {
-    pub fn cap(self) -> LogValue {
-        (*self.0).to_log()
-    }
-}
 /// Render a template + captured values for a TERMINAL/console surface (photonlog shares the same walk). Slots `{}`/`{spec}` substitute values in order (spec is a rendering hint only); numbers render in current mixed arabic units per the display doctrine — the point is they were STORED binary. `{{`/`}}` are literal braces.
 pub fn render_log_line(template: &str, vals: &[LogValue]) -> String {
     let mut out = String::with_capacity(template.len() + vals.len() * 8);
@@ -1965,6 +1916,8 @@ pub fn log_structured(_level: LogLevel, _template: &str, _vals: Vec<LogValue>) {
 
 /// Log this build's version + git commit — the FIRST line at startup, so every submitted log self-identifies its build. Ends the "which build is this device even running?" guesswork that stalled diagnosis (a device silently on an old build reads identically to one on the new build until you catch a behavioural tell). Version parts ride as VSF `z` (the version type), the commit as text — binary at rest, rendered at the edge. Called from both the desktop `main()` and the Android JNI entry so it fires on every platform.
 pub fn log_version() {
+    // Every entry point logs its version first, so this is where PT is told whose log it writes to.
+    pt::log::set_sink(pt_log_sink);
     let major: u64 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap_or(0);
     let minor: u64 = env!("CARGO_PKG_VERSION_MINOR").parse().unwrap_or(0);
     let patch: u64 = env!("PHOTON_VERSION_PATCH").parse().unwrap_or(0);

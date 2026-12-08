@@ -1,6 +1,6 @@
 ---
 name: project-pt-crate
-description: Photon Transport becoming the shared crate pt (Photon + ferros); in-place steps landed, lift pending
+description: Photon Transport is the shared crate pt (Photon + ferros) at Code/pt, lifted 2026-12-08; alloc-only and the ladder still to move
 metadata:
   type: project
 ---
@@ -14,4 +14,7 @@ Owner decision 2026-12-08: Photon Transport becomes a distinct crate named **pt*
 Landed: time handed in as `Moment` (b44543c6; `since()` saturates, WHY on it); pacing on a Spirix scalar `Packets = ScalarF5E5` with shifts, RTT estimator integer (f28f5d3d). No IEEE float left in PT.
 TRAP: a Spirix scalar reads a format precision (`{:.1}`) as a number BASE and prints an error string; print thru `to_f32()` for display.
 
-Left before the lift: rank.rs + RELAY_ADDR move in; Keypair and is_bogus_addr come from fgtw; 39 log lines thru a host hook; LinearMap/LinearSet move; retry jitter's random draw handed in by the host (kohi later, owner's intent, kohi not ready to hold a key). Then layer 1: the path table and ladder out of status.rs (the real work); layer 2: relay as a host-supplied carrier.
+LIFTED 2026-12-08 (owner: "move the pt repo"): /mnt/Harbor/Code/pt, 57 commits of src/network/pt replayed (format-patch + am, git-subtree is not installed here) plus the crate commit. Photon re-exports it as `network::pt` and `network::rank`; `pt::log` holds the typed log values Photon's logf! uses and PT's sink is set in `log_version()`. Jitter draws from the handed-in time, hashed (my choice over a host-supplied draw; no generator in pt). The gates' sibling lists include pt.
+Still std. deploy.sh skips a sibling with no remote, so a release tag records pt only once it has one.
+
+Left: alloc-only (core::net::SocketAddr, the sink's OnceLock, rank's atomics); layer 1: the path table and ladder out of status.rs (the real work); layer 2: relay as a host-supplied carrier; then ferros retires crates/photon_core.

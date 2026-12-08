@@ -1357,7 +1357,7 @@ type OptionalEventProxy = Option<Arc<dyn WakeSender<PhotonEvent>>>;
 type OptionalEventProxy = Option<()>;
 
 /// Send a status update and wake the UI thread if a wake sender is available Sentinel `sender_addr` for a CLUTCH StatusUpdate that arrived via the FGTW relay, not a direct socket. The app checks for it to skip address-learning (a relayed message carries no reachable peer address) and to mark the contact reached_via_relay (lime-yellow presence). Unspecified v4:0 — never a real peer address.
-pub const RELAY_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+pub use pt::RELAY_ADDR;
 
 /// Post the PT answers the manager owes thru the relay (`PTManager::take_relay_owed`): one relay POST each, off the receive loop, with the manager's own keypair, so a one-directional path never livelocks a transfer (the sender hears its SPEC ACK, DATA ACK or COMPLETE thru its pipe when the path back is dead).
 fn post_relay_owed(pt: &Arc<Mutex<PTManager>>) {

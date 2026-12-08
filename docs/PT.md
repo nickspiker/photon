@@ -277,12 +277,17 @@ What remains to build on it (stage 4, unchanged in intent from "Spooled receive"
 
 ## File Structure
 
+PT is its own crate, `pt`, a sibling of this repo (`../pt`), and Photon reaches it as `network::pt`:
+
 ```
-src/network/pt/
-├── mod.rs      PTManager - coordinates all transfers
+../pt/src/
+├── lib.rs      PTManager - coordinates all transfers
 ├── packets.rs  Packet types: PTSpec, PTData, PTAck, PTNak, PTControl, PTComplete
 ├── state.rs    Transfer state machines: OutboundTransfer, InboundTransfer
 ├── buffer.rs   SendBuffer, ReceiveBuffer for chunk management
-├── window.rs   WindowController, RTTEstimator, FlightTracker
-└── transport.rs  Low-level send/recv helpers
+├── window.rs   PathPace, RTTEstimator, FlightTracker
+├── rank.rs     Traffic classes: what a live wave or beam squeezes
+└── log.rs      The typed log values and the sink the host installs
 ```
+
+The crate reads no clock and opens no socket: the host hands in the time and sends what it is given.

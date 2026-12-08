@@ -40,7 +40,7 @@ chirp/src/lib.rs 1
 "
     local roots="$root/src"
     local sib
-    for sib in vsf fgtw tohu kete manifestus rarangi limbus opsin fluor chirp ihi nunc voca spirix; do
+    for sib in vsf fgtw tohu kete manifestus rarangi limbus opsin fluor chirp ihi nunc voca spirix pt; do
         [ -d "$parent/$sib/src" ] && roots="$roots $parent/$sib/src"
     done
 

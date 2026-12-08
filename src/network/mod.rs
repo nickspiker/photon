@@ -11,8 +11,10 @@ pub mod message_package;
 pub mod pairing_beacon;
 pub mod pairing_nfc;
 pub mod peer_release;
-pub mod pt;
-pub mod rank;
+/// Photon Transport, the sibling crate `pt` (../pt), under the path it always had here.
+pub use ::pt;
+/// THE RANK, which went to `pt` with the transport it squeezes.
+pub use ::pt::rank;
 pub mod pigeon;
 
 pub mod status;
