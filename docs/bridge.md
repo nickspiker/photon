@@ -64,6 +64,25 @@ Drop a file on an open bridge and it lands in the directory the host's shell is 
 
 A host is only useful while photon is running on it. `photon --lifeline` runs the network core and the bridge with no display. It is enrolled from the **bulletproof bridge** checkbox on the Security page (a systemd user unit on Linux, a KeepAlive LaunchAgent on macOS), and when X dies, the running app drops into it within the same session. See docs/headless-lifeline.md.
 
+### Device remote control, and the bridge riding Photon's attest
+
+One setting on the Security page, **device remote control**, covers both directions of control on a computer (owner, 2026-12-08: terminal access and bridge-device access are one thing):
+
+- **Taken:** this device runs the commands its siblings send (the shell of law 3).
+- **Given:** this device signs a hello for the bridge program on the same computer, which then works another device of the fleet (fgtw BRIDGE.md, ferros FLEET-SESSION.md).
+
+It is off on a new device, kept on this device only and never synced. It turns on or off only behind the typed handle: the pill opens a handle box, the handle's memory-hard proof is checked against the live session, and only a match moves the switch. That is the same gate auto-attest on reboot has, and it holds in both directions, so a person who merely reached an unlocked screen can neither open the device up nor close it.
+
+The bridge program on a computer holds no handle, seed, fleet key or device key. It makes a fresh session key, keeps the secret half, and asks Photon for a hello over the public half: one complete VSF document (`bridge_sign`) written to Photon's control socket, which answers only its own user. Photon answers with the hello, or with a `bridge_unsigned` document that says why not:
+
+0. **Nobody attested.** No live session, or the launch flow has not reached attested.
+1. **Remote control off.** The setting above.
+2. **Refused.** This device is not an unlocked member of the chain it holds, or it does not hold the fleet's current key, the chain or the fan-out.
+
+Photon answers whether it has a window or runs as the lifeline. With no Photon running there is no bridge from that computer (owner: "No photon, no bridge"). Any process of the same user can ask, so while the setting is on and the person is attested, that user's processes can work the fleet as the person. That is what the setting means, and why it is off until asked for by handle.
+
+A fleet lock drops the session and the fleet key's copy in RAM, so a locked device fails gate 0 from then on. Windows has no control socket yet, so the bridge cannot ride Photon there.
+
 ### Invariants learned the hard way
 
 - **Sibling lanes are anchor-only.** The braid weaves each row against the rows before it. With ephemeral rows plus woven strands, the receiver misses a strand, holds the frame forever and never ACKs it. Ephemeral rows are only safe because sibling lanes weave nothing.

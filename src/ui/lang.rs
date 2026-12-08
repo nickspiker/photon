@@ -570,9 +570,6 @@ pub enum Msg<'a> {
     SecurityKillHint,
     /// The Security page's own cancel, lower case like every button there (owner 2026-11-24).
     SecurityCancel,
-    /// The bridge shell's host-side switch (Nick 2026-11-03, security audit UPW-027): default OFF, set on this device only, never synced — a lost phone must not be a shell on every computer you own.
-    SecurityShell { on: bool },
-    SecurityShellHint,
     /// What the operator sees when a host whose switch is off receives a command.
     BridgeShellOff,
     SecurityStatusLine,

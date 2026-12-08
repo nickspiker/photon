@@ -438,8 +438,6 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- security page ----
         Msg::SecurityKill => "ubij".into(),
         Msg::SecurityKillHint => "Porzuca twoją tożsamość i zamyka photon w tej chwili, jednym dotknięciem, bez potwierdzania. Nic nie jest usuwane: uruchom photon ponownie i wpisz swój handle, by wrócić.".into(),
-        Msg::SecurityShell { on } => if on { "shell: włączony" } else { "shell: wyłączony" }.into(),
-        Msg::SecurityShellHint => "Pozwala twoim innym urządzeniom uruchamiać polecenia na tym urządzeniu przez most. Wyłączony, dopóki nie włączysz go tutaj, tylko na tym urządzeniu, nigdy nie synchronizowany: zgubiony telefon albo taki, na którym działa cudzy kod, nie może być shellem na każdym twoim komputerze.".into(),
         Msg::BridgeShellOff => "To urządzenie nie przyjmuje poleceń. Włącz Shell w Ustawienia → Bezpieczeństwo na tamtym urządzeniu.".into(),
         Msg::HoldingsChecking => "Sprawdzanie, które twoje pliki i nagrania są tylko na tym urządzeniu\u{2026}".into(),
         Msg::HoldingsNoKey => "Nie można sprawdzić, co jest tylko tutaj: to urządzenie nie ma jeszcze klucza floty. Zwolnienie może stracić pliki i nagrania, których nie ma żadne inne urządzenie.".into(),

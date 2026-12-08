@@ -434,8 +434,6 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- security page ----
         Msg::SecurityKill => "patu".into(),
         Msg::SecurityKillHint => "Ka tuku i tō tuakiri, ka kati tonu i a photon i tēnei wā, kotahi te pā, kāore he whakaū. Kāore he mea e mukua: whakatuwheratia anō a photon, tāurua tō handle kia hoki mai.".into(),
-        Msg::SecurityShell { on } => if on { "shell: kā" } else { "shell: weto" }.into(),
-        Msg::SecurityShellHint => "Ka tuku i ō atu pūrere kia whakahaere tono i runga i tēnei pūrere mā te piriti. Ka weto tonu kia whakakāngia e koe i konei, i tēnei pūrere anake, kāore e tukutahitia: ko tētahi waea kua ngaro, e whakahaere ana rānei i te waehere a tētahi atu, kaua e waiho hei shell i runga i ō rorohiko katoa.".into(),
         Msg::BridgeShellOff => "Kāore tēnei pūrere e whakaae ki ngā tono. Whakakāngia a Shell i Tautuhinga → Haumarutanga i taua pūrere.".into(),
         Msg::HoldingsChecking => "E tirotiro ana he aha ō kōnae me ō hopunga kei tēnei pūrere anake\u{2026}".into(),
         Msg::HoldingsNoKey => "Kāore e taea te tirotiro he aha kei konei anake: kāore anō he kī kāhui i tēnei pūrere. Mā te tuku ka ngaro pea ngā kōnae me ngā hopunga kāore i tētahi atu pūrere.".into(),

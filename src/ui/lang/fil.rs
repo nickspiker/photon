@@ -432,8 +432,6 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- security page ----
         Msg::SecurityKill => "patayin".into(),
         Msg::SecurityKillHint => "Binibitawan ang pagkakakilanlan mo at agad na tinatapos ang photon, isang pindot, walang kumpirmasyon. Walang binubura: buksan ulit ang photon at i-type ang handle mo para bumalik.".into(),
-        Msg::SecurityShell { on } => if on { "shell: naka-on" } else { "shell: naka-off" }.into(),
-        Msg::SecurityShellHint => "Pinapayagan ang iba mong device na magpatakbo ng mga utos sa device na ito sa pamamagitan ng tulay. Naka-off hangga't hindi mo ito ino-on dito, sa device na ito lamang, hindi kailanman sini-sync: ang nawalang telepono o isang nagpapatakbo ng code ng iba ay hindi dapat maging shell sa bawat computer mo.".into(),
         Msg::BridgeShellOff => "Hindi tumatanggap ng mga utos ang device na ito. I-on ang Shell sa Mga Setting → Seguridad sa device na iyon.".into(),
         Msg::HoldingsChecking => "Sinusuri kung aling mga file at recording mo ang nasa device na ito lang\u{2026}".into(),
         Msg::HoldingsNoKey => "Hindi masuri kung ano ang nandito lang: wala pang fleet key ang device na ito. Maaaring mawala sa pag-release ang mga file at recording na wala sa ibang device.".into(),

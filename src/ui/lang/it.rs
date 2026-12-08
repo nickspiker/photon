@@ -436,8 +436,6 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- security page ----
         Msg::SecurityKill => "uccidi".into(),
         Msg::SecurityKillHint => "Lascia cadere la tua identità e chiude photon all’istante, un tocco, nessuna conferma. Non viene eliminato niente: riapri photon e scrivi il tuo handle per tornare.".into(),
-        Msg::SecurityShell { on } => if on { "shell: attiva" } else { "shell: disattivata" }.into(),
-        Msg::SecurityShellHint => "Permette agli altri tuoi dispositivi di eseguire comandi su questo tramite il ponte. Disattivata finché non la attivi qui, solo su questo dispositivo, mai sincronizzata: un telefono perso o che esegue codice altrui non deve essere una shell su ogni tuo computer.".into(),
         Msg::BridgeShellOff => "Questo dispositivo non accetta comandi. Attiva Shell in Impostazioni → Sicurezza su quel dispositivo.".into(),
         Msg::HoldingsChecking => "Controllo quali tuoi file e registrazioni esistono solo su questo dispositivo\u{2026}".into(),
         Msg::HoldingsNoKey => "Impossibile controllare cosa esiste solo qui: questo dispositivo non ha ancora la chiave della flotta. Rilasciarlo può far perdere file e registrazioni che nessun altro dispositivo ha.".into(),

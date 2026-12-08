@@ -777,6 +777,7 @@ impl PhotonApp {
                 cb.set_checked(super::app_core::Core::unattended_enabled());
             }
             self.unattended_confirm = Some(checked); // target_on = where the flip wanted to go
+            self.confirm_switch = super::GatedSwitch::Unattended;
             self.unattended_confirm_failed = false;
             if let Some(tb) = self.unattended_confirm_tb.as_mut() {
                 tb.clear();
@@ -1435,6 +1436,9 @@ impl super::app_core::Core {
     pub(super) fn core_edges(&mut self, now: Instant) {
         // Fleet chain replication push: any friendship chain that mutated since its last push ships to the siblings. Constant-time no-op when nothing changed.
         self.drive_chain_replication();
+        // The bridge on this computer asking for a signed hello (bridge.rs).
+        #[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
+        self.answer_bridge_signs();
 
         // SETTINGS ARE LOCAL-FIRST. A launch pushes NOTHING: settings live in this device's vault, and the fleet slot is consulted only when the vault has no value for a key. They travel outward exactly when the user adjusts one (`save_*_setting` → `persist_and_push_settings`) — never on a timer, never "just to be safe".
         // The old unconditional re-push here treated every launch as an edit. That is what made a launch able to damage the fleet: the push is pull-merge-push, so a pull that failed for ANY reason (network blip, AEAD failure across a key rotation, a roster tag the reader didn't know) rebased the whole slot on empty and the push overwrote everyone's settings with this device's view. Observed on the PRST2→PRST3 bump — "state pulled — 8 roster entries, 0 global settings, 0 device maps". A device that never edits anything must never be able to do that.

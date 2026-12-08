@@ -438,8 +438,6 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- security page ----
         Msg::SecurityKill => "zima".into(),
         Msg::SecurityKillHint => "Huachia utambulisho wako na kuzima photon papo hapo, mguso mmoja, bila uthibitisho. Hakuna kinachofutwa: fungua photon tena na uandike handle yako ili kurudi.".into(),
-        Msg::SecurityShell { on } => if on { "shell: imewashwa" } else { "shell: imezimwa" }.into(),
-        Msg::SecurityShellHint => "Huruhusu vifaa vyako vingine kuendesha amri kwenye kifaa hiki kupitia daraja. Imezimwa hadi uiwashe hapa, kwenye kifaa hiki pekee, haisawazishwi kamwe: simu iliyopotea au inayoendesha msimbo wa mtu mwingine haipaswi kuwa shell kwenye kila kompyuta yako.".into(),
         Msg::BridgeShellOff => "Kifaa hiki hakikubali amri. Washa Shell katika Mipangilio → Usalama kwenye kifaa hicho.".into(),
         Msg::HoldingsChecking => "Inakagua ni faili na rekodi zako zipi ziko kwenye kifaa hiki pekee\u{2026}".into(),
         Msg::HoldingsNoKey => "Haiwezi kukagua kilicho hapa pekee: kifaa hiki bado hakina ufunguo wa kundi. Kukiachilia kunaweza kupoteza faili na rekodi ambazo hakuna kifaa kingine kilicho nazo.".into(),

@@ -433,8 +433,6 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- security page ----
         Msg::SecurityKill => "notaus".into(),
         Msg::SecurityKillHint => "Lässt deine Identität los und beendet photon auf der Stelle, ein Tipp, keine Rückfrage. Nichts wird gelöscht: starte photon neu und tippe dein Handle, um zurückzukommen.".into(),
-        Msg::SecurityShell { on } => if on { "shell: an" } else { "shell: aus" }.into(),
-        Msg::SecurityShellHint => "Erlaubt deinen anderen Geräten, über die Brücke Befehle auf diesem Gerät auszuführen. Aus, bis du es hier einschaltest, nur auf diesem Gerät, nie synchronisiert: ein verlorenes Handy oder eines, das fremden Code ausführt, darf keine Shell auf jedem deiner Rechner sein.".into(),
         Msg::BridgeShellOff => "Dieses Gerät nimmt keine Befehle an. Schalte Shell auf diesem Gerät unter Einstellungen → Sicherheit ein.".into(),
         Msg::HoldingsChecking => "Prüfe, welche deiner Dateien und Aufnahmen nur auf diesem Gerät liegen\u{2026}".into(),
         Msg::HoldingsNoKey => "Kann nicht prüfen, was nur hier liegt: Dieses Gerät hat noch keinen Flottenschlüssel. Freigeben kann Dateien und Aufnahmen kosten, die kein anderes Gerät hat.".into(),

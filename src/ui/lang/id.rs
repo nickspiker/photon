@@ -431,8 +431,6 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- security page ----
         Msg::SecurityKill => "matikan".into(),
         Msg::SecurityKillHint => "Melepas identitasmu dan menutup photon saat itu juga, satu ketukan, tanpa konfirmasi. Tidak ada yang dihapus: buka photon lagi dan ketik handle-mu untuk kembali.".into(),
-        Msg::SecurityShell { on } => if on { "shell: aktif" } else { "shell: nonaktif" }.into(),
-        Msg::SecurityShellHint => "Mengizinkan perangkat lain milikmu menjalankan perintah di perangkat ini lewat jembatan. Nonaktif sampai kamu mengaktifkannya di sini, hanya di perangkat ini, tidak pernah disinkronkan: ponsel yang hilang atau menjalankan kode orang lain tidak boleh menjadi shell di setiap komputermu.".into(),
         Msg::BridgeShellOff => "Perangkat ini tidak menerima perintah. Aktifkan Shell di Pengaturan → Keamanan pada perangkat itu.".into(),
         Msg::HoldingsChecking => "Memeriksa file dan rekaman mana yang hanya ada di perangkat ini\u{2026}".into(),
         Msg::HoldingsNoKey => "Tidak bisa memeriksa apa yang hanya ada di sini: perangkat ini belum punya kunci armada. Melepasnya bisa menghilangkan file dan rekaman yang tidak dimiliki perangkat lain.".into(),

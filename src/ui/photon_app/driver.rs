@@ -1144,10 +1144,17 @@ impl FluorApp<Px> for PhotonApp {
                         #[cfg(not(target_os = "android"))]
                         std::process::exit(0);
                     } else if slot == 5 {
-                        // "Shell: on/off" (UPW-027): the host-side switch for the bridge shell, device-local, one tap.
+                        // Device remote control (the Shell switch of UPW-027, widened 2026-12-08): device-local, off by default.
+                        // A tap does not flip it: it opens the handle gate, and the proven handle carries the change (the verdict drain in the tick).
                         let on = !self.core.bridge_shell;
-                        self.core.set_bridge_shell(on);
-                        crate::logf!("SECURITY: bridge shell switch → {}", if on { "on" } else { "off" });
+                        self.unattended_confirm = Some(on);
+                        self.confirm_switch = super::GatedSwitch::RemoteControl;
+                        self.unattended_confirm_failed = false;
+                        if let Some(tb) = self.unattended_confirm_tb.as_mut() {
+                            tb.clear();
+                            let id = tb.hit_id();
+                            self.change_focus(Some(id));
+                        }
                     } else if slot == 6 {
                         // "Copy, then release" / "Stop waiting" (holdings.rs, removal safety phase 3): drawn under Release while something exists only here. Slot 6: slot 5 is the Shell switch, which took every tap on this pill before (both read slot 5, the Shell arm first).
                         self.holdings_copy_then_release_tap();
@@ -3905,16 +3912,25 @@ impl FluorApp<Px> for PhotonApp {
             self.unattended_verify = None;
             if ok {
                 self.unattended_confirm = None;
-                self.set_unattended(target_on);
-                if let Some(cb) = self.settings_unattended_check.as_mut() {
-                    cb.set_checked(target_on);
-                }
                 self.change_focus(None);
-                self.core.say(if target_on {
-                    tr(Msg::UnattendedArmedToast).into_owned()
-                } else {
-                    tr(Msg::UnattendedDisarmedToast).into_owned()
-                });
+                match self.confirm_switch {
+                    super::GatedSwitch::Unattended => {
+                        self.set_unattended(target_on);
+                        if let Some(cb) = self.settings_unattended_check.as_mut() {
+                            cb.set_checked(target_on);
+                        }
+                        self.core.say(if target_on {
+                            tr(Msg::UnattendedArmedToast).into_owned()
+                        } else {
+                            tr(Msg::UnattendedDisarmedToast).into_owned()
+                        });
+                    }
+                    super::GatedSwitch::RemoteControl => {
+                        self.core.set_bridge_shell(target_on);
+                        crate::logf!("SECURITY: device remote control → {} (handle proven)", if target_on { "on" } else { "off" });
+                        self.core.say(tr(if target_on { fgtw::text::Msg::SecRemoteOn } else { fgtw::text::Msg::SecRemoteOff }).into_owned());
+                    }
+                }
             } else {
                 self.unattended_confirm_failed = true;
             }

@@ -435,8 +435,6 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- security page ----
         Msg::SecurityKill => "öldür".into(),
         Msg::SecurityKillHint => "Kimliğini bırakır ve photon'u bu anda kapatır; tek dokunuş, onay yok. Hiçbir şey silinmez: photon'u tekrar aç ve geri dönmek için handle'ını yaz.".into(),
-        Msg::SecurityShell { on } => if on { "shell: açık" } else { "shell: kapalı" }.into(),
-        Msg::SecurityShellHint => "Diğer cihazlarının köprü üzerinden bu cihazda komut çalıştırmasına izin verir. Burada açana kadar kapalıdır, yalnızca bu cihazda, asla eşitlenmez: kaybolan ya da başkasının kodunu çalıştıran bir telefon, sahip olduğun her bilgisayarda bir shell olmamalı.".into(),
         Msg::BridgeShellOff => "Bu cihaz komut kabul etmiyor. O cihazda Ayarlar → Güvenlik altından Shell'i aç.".into(),
         Msg::HoldingsChecking => "Hangi dosya ve kayıtlarının yalnızca bu cihazda olduğu kontrol ediliyor\u{2026}".into(),
         Msg::HoldingsNoKey => "Yalnızca burada olanlar kontrol edilemiyor: bu cihazın henüz filo anahtarı yok. Bırakmak, başka hiçbir cihazda olmayan dosya ve kayıtları kaybettirebilir.".into(),

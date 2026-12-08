@@ -541,8 +541,6 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- security page ----
         Msg::SecurityKill => "kill".into(),
         Msg::SecurityKillHint => "Drops your identity and ends photon this instant, one tap, no confirm. Nothing is deleted: launch photon again and type your handle to come back.".into(),
-        Msg::SecurityShell { on } => if on { "shell: on" } else { "shell: off" }.into(),
-        Msg::SecurityShellHint => "Lets your other devices run commands on this device over the bridge. Off until you turn it on here, on this device only, never synced: a phone that is lost or running someone else's code must not be a shell on every computer you own.".into(),
         Msg::BridgeShellOff => "This device does not accept commands. Turn Shell on under Settings → Security on that device.".into(),
         Msg::HoldingsChecking => "Checking which of your files and recordings exist only on this device\u{2026}".into(),
         Msg::HoldingsNoKey => "Can\u{2019}t check which files exist only here: this device has no fleet key yet. Releasing may lose files and recordings no other device holds.".into(),

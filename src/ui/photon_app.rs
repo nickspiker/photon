@@ -2413,6 +2413,8 @@ pub struct PhotonApp {
     settings_unattended_check: Option<fluor::widgets::Checkbox>,
     /// Handle-confirmation modal for the unattended toggle: `Some(target_on)` while the operator must re-type their handle to arm (true) or disarm (false) unattended mode. Arming/disarming this device-becomes-you switch from an already-unlocked session must still prove the operator — not just whoever walked up to the screen. `None` = no modal.
     unattended_confirm: Option<bool>,
+    /// Which switch the open handle gate is for: the gate's box, pills and proof check are one set, shared by every switch that moves only behind a typed handle.
+    confirm_switch: GatedSwitch,
     /// The handle-entry box for the unattended-confirm modal (built lazily on first open).
     unattended_confirm_tb: Option<Textbox>,
     /// Hit-id base for the confirm modal pills (confirm / cancel). Allocated in init.
@@ -2588,6 +2590,15 @@ pub struct PhotonApp {
 
 }
 
+/// A switch that turns on or off only behind a typed handle (the Security page's handle gate).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GatedSwitch {
+    /// Auto-attest on reboot.
+    Unattended,
+    /// Device remote control: this device taking a sibling's commands, and signing a hello for the local bridge.
+    RemoteControl,
+}
+
 impl PhotonApp {
     /// Construct an empty app shell. Real state (chrome, network handles, app state machine) initializes in [`FluorApp::init`] once the viewport is known.
     pub fn new() -> Self {
@@ -2617,6 +2628,7 @@ impl PhotonApp {
             settings_lifeline_check: None,
             settings_unattended_check: None,
             unattended_confirm: None,
+            confirm_switch: GatedSwitch::Unattended,
             unattended_confirm_tb: None,
             unattended_confirm_base: HIT_NONE,
             unattended_confirm_failed: false,
@@ -3992,7 +4004,10 @@ impl PhotonApp {
                         if let Some(tb) = self.unattended_confirm_tb.as_mut() {
                             f(tb);
                         }
-                    } else if let Some(cb) = self.settings_unattended_check.as_mut() {
+                    }
+                    // The checkbox is drawn whenever the gate is not open for it, so it is live then too.
+                    let checkbox_drawn = !(self.unattended_confirm.is_some() && self.confirm_switch == GatedSwitch::Unattended);
+                    if let Some(cb) = self.settings_unattended_check.as_mut().filter(|_| checkbox_drawn) {
                         f(cb);
                     }
                     #[cfg(any(target_os = "linux", target_os = "macos"))]

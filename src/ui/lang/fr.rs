@@ -443,8 +443,6 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- security page ----
         Msg::SecurityKill => "tuer".into(),
         Msg::SecurityKillHint => "Lâche ton identité et met fin à photon à l\u{2019}instant, d\u{2019}une seule touche, sans confirmation. Rien n\u{2019}est supprimé : relance photon et écris ton handle pour revenir.".into(),
-        Msg::SecurityShell { on } => if on { "shell : activé" } else { "shell : désactivé" }.into(),
-        Msg::SecurityShellHint => "Permet à vos autres appareils d'exécuter des commandes sur celui-ci via le pont. Désactivé tant que vous ne l'activez pas ici, sur cet appareil seulement, jamais synchronisé : un téléphone perdu ou qui exécute le code de quelqu'un d'autre ne doit pas être un shell sur chacun de vos ordinateurs.".into(),
         Msg::BridgeShellOff => "Cet appareil n'accepte pas de commandes. Activez Shell dans Réglages → Sécurité sur cet appareil.".into(),
         Msg::HoldingsChecking => "Vérification des fichiers et enregistrements qui n\u{2019}existent que sur cet appareil\u{2026}".into(),
         Msg::HoldingsNoKey => "Impossible de vérifier ce qui n\u{2019}existe qu\u{2019}ici : cet appareil n\u{2019}a pas encore la clé de la flotte. Le libérer peut perdre des fichiers et enregistrements qu\u{2019}aucun autre appareil ne détient.".into(),

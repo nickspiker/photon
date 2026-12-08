@@ -436,6 +436,10 @@ impl PhotonApp {
                 self.core.session = None;
                 self.core.private_s = crate::crypto::blind::PrivateS::None;
                 self.core.pending_broadcast_signal = -1;
+                // The fleet key's RAM copy goes with the session: a locked device signs nothing with it, and it was left standing here until 2026-12-08.
+                if let Ok(mut g) = self.core.fleet_key_ram.lock() {
+                    *g = None;
+                }
                 self.enter(LaunchState::Locked);
                 // A locked device must not keep the handle in its field: the retained text would auto-populate the attest screen the retry pill returns to.
                 self.clear_handle_for_reproof();

@@ -65,6 +65,17 @@ static COMMANDS: std::sync::Mutex<std::collections::VecDeque<PendingCommand>> = 
 /// Set by the headless pump (and only it): a full-UI instance has nothing draining the queue, so it refuses command documents instead of letting a client wait on a reply that never comes.
 static COMMANDS_SERVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A bridge's request for a signed hello (fgtw `bridge_sign`), with the connection its answer goes back on.
+/// Kept apart from [`COMMANDS`]: every Photon answers these, with a window or without, so they are queued whether or not a headless pump is serving the CLI's verbs.
+#[cfg(unix)]
+static SIGNS: std::sync::Mutex<std::collections::VecDeque<PendingCommand>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Every hello request queued since the last call, oldest first.
+#[cfg(unix)]
+pub fn take_signs() -> Vec<PendingCommand> {
+    SIGNS.lock().unwrap().drain(..).collect()
+}
+
 /// The pump announces it will drain [`take_commands`].
 pub fn serve_commands() {
     COMMANDS_SERVED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -158,6 +169,15 @@ pub fn spawn_accept_thread(
                     let mut buf = Vec::new();
                     crate::log_err!(std::io::Read::take(&mut s, COMMAND_MAX).read_to_end(&mut buf), "CONTROL: read request");
                     if buf.starts_with("R\u{c5}<".as_bytes()) {
+                        if fgtw::bridge::sign_asked(&buf).is_ok() {
+                            crate::log_err!(s.set_write_timeout(Some(std::time::Duration::from_secs(5))), "CONTROL: write deadline set");
+                            SIGNS.lock().unwrap().push_back(PendingCommand { request: buf, stream: s });
+                            // Any variant is a pure wake: the core's edges answer the request on the thread that owns the app.
+                            if let Some(proxy) = CURRENT_PROXY.lock().unwrap().clone() {
+                                crate::log_err!(proxy.send(crate::ui::PhotonEvent::NetworkUpdate), "CONTROL: waking the core for a hello request");
+                            }
+                            continue;
+                        }
                         if COMMANDS_SERVED.load(std::sync::atomic::Ordering::Relaxed) {
                             crate::log_err!(s.set_write_timeout(Some(std::time::Duration::from_secs(5))), "CONTROL: write deadline set");
                             COMMANDS.lock().unwrap().push_back(PendingCommand { request: buf, stream: s });

@@ -431,8 +431,6 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- security page ----
         Msg::SecurityKill => "tắt ngay".into(),
         Msg::SecurityKillHint => "Buông danh tính của bạn và kết thúc photon ngay lập tức, một chạm, không hỏi lại. Không có gì bị xóa: mở photon lần nữa và gõ handle của bạn là quay lại.".into(),
-        Msg::SecurityShell { on } => if on { "shell: bật" } else { "shell: tắt" }.into(),
-        Msg::SecurityShellHint => "Cho phép các thiết bị khác của bạn chạy lệnh trên thiết bị này qua cầu nối. Tắt cho đến khi bạn bật tại đây, chỉ trên thiết bị này, không bao giờ đồng bộ: một chiếc điện thoại bị mất hoặc đang chạy mã của người khác không được là shell trên mọi máy tính của bạn.".into(),
         Msg::BridgeShellOff => "Thiết bị này không nhận lệnh. Bật Shell trong Cài đặt → Bảo mật trên thiết bị đó.".into(),
         Msg::HoldingsChecking => "Đang kiểm tra tệp và bản ghi nào của bạn chỉ có trên thiết bị này\u{2026}".into(),
         Msg::HoldingsNoKey => "Không thể kiểm tra những gì chỉ có ở đây: thiết bị này chưa có khóa đội. Giải phóng có thể làm mất tệp và bản ghi mà không thiết bị nào khác có.".into(),

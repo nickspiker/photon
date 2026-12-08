@@ -6349,18 +6349,59 @@ impl PhotonApp {
                                 }
                             }
                         }
+                        // THE HANDLE GATE (Nick 2026-12-08: "check the user identity presence by typing the handle and pressing enable or disable"): one panel for every switch that turns on or off only behind a typed handle, drawn where its switch is.
+                        // Inline, never a floating overlay: the words that ask, the handle box, the mismatch line, then the yes pill and cancel.
+                        macro_rules! handle_gate {
+                            ($ask:expr, $yes:expr) => {{
+                                let gate_ask = $ask;
+                                let gate_yes = $yes;
+                            flow.prose(&mut canvas, ctx.text, &gate_ask, hspan2, *theme::ERROR_TEXT_COLOUR, 600);
+                            let tb_band = flow.band(hspan2 * 2.2);
+                            if let Some(tb) = self.unattended_confirm_tb.as_mut() {
+                                // Page-scale glyphs like every other box — without this it kept the constructor's placeholder 12.0 (field 2026-09-07: "itty bitty, half the size").
+                                tb.set_font_size(hspan2, ctx.text);
+                                tb.set_rect(tb_band.center_x(), tb_band.center_y(), tb_band.w * 0.9, tb_band.h * 0.85);
+                                let id = tb.hit_id();
+                                tb.render_content_into(
+                                    &mut canvas,
+                                    0.,
+                                    0.,
+                                    ctx.text,
+                                    None,
+                                    None,
+                                    Some(&mut chrome.hit_test_map),
+                                    id,
+                                );
+                            }
+                            if self.unattended_confirm_failed {
+                                flow.line(&mut canvas, ctx.text, &tr(Msg::UnattendedMismatch), hspan2, *theme::ERROR_TEXT_COLOUR, 600);
+                            }
+                            flow_pills(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, ctx.pressed_hit, hspan2 * 0.9, &[
+                                (&gate_yes, self.unattended_confirm_base, true, Some(*theme::PILL_RED)),
+                                (&tr(Msg::SecurityCancel), (self.unattended_confirm_base + 1), true, None),
+                            ], "Open Sans");
+                            }};
+                        }
                         // Photon's own rows, after the shared ones.
                         // KILL (Nick 2026-09-10): Lock plus the process ending — one tap, no arm state. The hint carries the whole contract.
                         action(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map,
                             &tr(Msg::SecurityKill),
                             &tr(Msg::SecurityKillHint),
                             4, *theme::PILL_RED, false, true);
-                        // SHELL (security audit UPW-027, Nick 2026-11-03): the bridge shell's host-side switch, off by default, one tap flips it; set here on this device only, never synced (docs/bridge.md Law 3).
+                        // DEVICE REMOTE CONTROL (Nick 2026-12-08: terminal access and bridge-device access are one setting): this device answering a sibling's commands, and this device signing a hello for the local bridge to work another.
+                        // Off by default, device-local, never synced (docs/bridge.md Law 3; security audit UPW-027), and it turns on or off only behind the typed handle.
                         #[cfg(all(unix, not(target_os = "android")))]
-                        action(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map,
-                            &tr(Msg::SecurityShell { on: self.core.bridge_shell }),
-                            &tr(Msg::SecurityShellHint),
-                            5, if self.core.bridge_shell { *theme::PILL_GREEN } else { *theme::PILL_GREY }, false, true);
+                        if let Some(target_on) = self.unattended_confirm.filter(|_| self.confirm_switch == super::GatedSwitch::RemoteControl) {
+                            handle_gate!(
+                                tr(if target_on { fgtw::text::Msg::SecRemoteEnableAsk } else { fgtw::text::Msg::SecRemoteDisableAsk }),
+                                tr(if target_on { fgtw::text::Msg::SecEnable } else { fgtw::text::Msg::SecDisable })
+                            );
+                        } else {
+                            action(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map,
+                                &tr(fgtw::text::Msg::SecRemote { on: self.core.bridge_shell }),
+                                &tr(fgtw::text::Msg::SecRemoteHint),
+                                5, if self.core.bridge_shell { *theme::PILL_GREEN } else { *theme::PILL_GREY }, false, true);
+                        }
                         flow.gap(hspan2 * 0.4);
                         // LEAVER's pending departure (owner, 2026-11-10): it is asking the person's devices, approve on any of them. No words, and nothing about which devices answered or how they are reached. A denied request says so; asking again (Release) makes a new request.
                         if self.depart.as_ref().is_some_and(|m| m.asking()) {
@@ -6405,43 +6446,8 @@ impl PhotonApp {
                         }
                         // ── DANGEROUS: unattended auto-attest-on-reboot. Off by default. Two states, both INLINE (no floating overlay — an over-content modal drawn after chrome.flatten_into never composited its glyphs): the checkbox+disclaimer, OR (while a flip is pending) a handle-entry confirmation that re-proves the operator before arming/disarming.
                         flow.line(&mut canvas, ctx.text, &tr(Msg::UnattendedTitle), hspan2, *theme::CONTACT_NAME_COLOUR, 600);
-                        if let Some(target_on) = self.unattended_confirm {
-                            flow.prose(
-                                &mut canvas,
-                                ctx.text,
-                                &tr(if target_on {
-                                    Msg::UnattendedArmExplainer
-                                } else {
-                                    Msg::UnattendedDisarmExplainer
-                                }),
-                                hspan2,
-                                *theme::ERROR_TEXT_COLOUR,
-                                600,
-                            );
-                            let tb_band = flow.band(hspan2 * 2.2);
-                            if let Some(tb) = self.unattended_confirm_tb.as_mut() {
-                                // Page-scale glyphs like every other box — without this it kept the constructor's placeholder 12.0 (field 2026-09-07: "itty bitty, half the size").
-                                tb.set_font_size(hspan2, ctx.text);
-                                tb.set_rect(tb_band.center_x(), tb_band.center_y(), tb_band.w * 0.9, tb_band.h * 0.85);
-                                let id = tb.hit_id();
-                                tb.render_content_into(
-                                    &mut canvas,
-                                    0.,
-                                    0.,
-                                    ctx.text,
-                                    None,
-                                    None,
-                                    Some(&mut chrome.hit_test_map),
-                                    id,
-                                );
-                            }
-                            if self.unattended_confirm_failed {
-                                flow.line(&mut canvas, ctx.text, &tr(Msg::UnattendedMismatch), hspan2, *theme::ERROR_TEXT_COLOUR, 600);
-                            }
-                            flow_pills(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, ctx.pressed_hit, hspan2 * 0.9, &[
-                                (&tr(if target_on { Msg::Arm } else { Msg::Disarm }), self.unattended_confirm_base, true, Some(*theme::PILL_RED)),
-                                (&tr(Msg::SecurityCancel), (self.unattended_confirm_base + 1), true, None),
-                            ], "Open Sans");
+                        if let Some(target_on) = self.unattended_confirm.filter(|_| self.confirm_switch == super::GatedSwitch::Unattended) {
+                            handle_gate!(tr(if target_on { Msg::UnattendedArmExplainer } else { Msg::UnattendedDisarmExplainer }), tr(if target_on { Msg::Arm } else { Msg::Disarm }));
                         } else {
                             let armed = self
                                 .settings_unattended_check

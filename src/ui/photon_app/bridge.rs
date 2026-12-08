@@ -455,6 +455,128 @@ impl PhotonApp {
 }
 
 impl super::app_core::Core {
+    /// Answer every queued request for a signed hello (the bridge on this computer riding this attest; fgtw `bridge`, Nick 2026-12-08: "have it ride on the local auth/attest").
+    /// Run from the core's edges, so a Photon with a window and one without both answer.
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
+    pub(super) fn answer_bridge_signs(&mut self) {
+        for mut ask in crate::platform::control::take_signs() {
+            let answer = self.bridge_sign_answer(&ask.request);
+            crate::log_err!(std::io::Write::write_all(&mut ask.stream, &answer), "BRIDGE: the hello answer to the local bridge");
+        }
+    }
+
+    /// The hello for one request, or the document that says why there is none.
+    /// Everything read is in RAM: the session, the switch, the fleet key's copy, the held chain and the held fan-out.
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
+    fn bridge_sign_answer(&self, request: &[u8]) -> Vec<u8> {
+        use crate::network::fgtw::fleet;
+        use fgtw::bridge::{self, Unsigned};
+        let attested = self.session.as_ref().filter(|_| self.phase == super::app_core::Phase::Attested).map(|s| s.handle_proof);
+        let held = attested.map(|hp| SignHeld {
+            device: self.device_keypair.clone(),
+            fleet_key: self.fleet_key_ram.lock().ok().and_then(|g| *g),
+            chain: fleet::held_chain(&hp),
+            fanout: fleet::held_fanout(&hp).map(|(_, doc)| doc),
+        });
+        match sign_answer(request, held, self.bridge_shell) {
+            Ok(hello) => {
+                crate::log("BRIDGE: signed a hello for the local bridge");
+                hello
+            }
+            Err(why) => {
+                let word = match why {
+                    Unsigned::NobodyAttested => "nobody attested",
+                    Unsigned::BridgeOff => "device remote control is off",
+                    Unsigned::Refused => "refused",
+                };
+                crate::logf!("BRIDGE: a local hello request answered with no hello: {}", word);
+                // An empty answer reads at the bridge as no answer at all, which is the truth if the refusal itself cannot be built.
+                bridge::unsigned(why).unwrap_or_default()
+            }
+        }
+    }
+}
+
+/// What an attested Photon holds that a hello is made from; each `None` is a thing it does not hold right now.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
+struct SignHeld {
+    device: Option<crate::network::fgtw::Keypair>,
+    fleet_key: Option<[u8; 32]>,
+    chain: Option<fgtw::fleet::MembershipBlob>,
+    fanout: Option<Vec<u8>>,
+}
+
+/// THE LOCAL HELLO'S THREE GATES, in this order: someone is attested here (`held` is `Some`), device remote control is on here, and this device is an unlocked member of the chain it holds, with the fleet's current key.
+/// A request that passes all three gets the same hello this device would make for itself, over the asking process's key.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
+fn sign_answer(request: &[u8], held: Option<SignHeld>, remote_control_on: bool) -> Result<Vec<u8>, fgtw::bridge::Unsigned> {
+    use fgtw::bridge::{self, Unsigned};
+    let (host, operator_x) = bridge::sign_asked(request).map_err(|_| Unsigned::Refused)?;
+    let held = held.ok_or(Unsigned::NobodyAttested)?;
+    if !remote_control_on {
+        return Err(Unsigned::BridgeOff);
+    }
+    let (Some(device), Some(fleet_key), Some(chain), Some(fanout)) = (held.device, held.fleet_key, held.chain, held.fanout) else {
+        return Err(Unsigned::Refused);
+    };
+    let me = device.public.to_bytes();
+    if !(chain.fold().is_ok_and(|m| m.contains(&me)) && chain.locked_out().is_ok_and(|l| !l.contains(&me))) {
+        return Err(Unsigned::Refused);
+    }
+    bridge::hello_for(&crate::network::fgtw::fleet::signer_for(&device), &fleet_key, &chain, &host, &operator_x, &fanout).map_err(|_| Unsigned::Refused)
+}
+
+#[cfg(all(test, unix, not(any(target_os = "android", target_os = "ferros"))))]
+mod sign_tests {
+    use super::*;
+    use crate::network::fgtw::Keypair;
+    use fgtw::bridge::{self, Unsigned};
+    use fgtw::fleet::{bindreq_signing_bytes, scheme, MembershipBlob};
+    use fgtw::pq::FleetSigner;
+
+    const HP: [u8; 32] = [0xab; 32];
+    const FLEET_KEY: [u8; 32] = [0x5a; 32];
+
+    fn key(seed: u8) -> Keypair {
+        Keypair::from_seed(&[seed; 32])
+    }
+    /// A fleet of `a` (the founder) and `b`, `b` joined by its own consent.
+    fn fleet_of(a: &Keypair, b: &Keypair) -> MembershipBlob {
+        let mut chain = MembershipBlob::genesis(a, HP, &[0xcd; 32], 100);
+        let consent = b.eggs(&bindreq_signing_bytes(&HP, &b.public.to_bytes(), 190), scheme::MASK_BASE);
+        chain.add(a, b.public.to_bytes(), 200, 190, consent);
+        chain
+    }
+    fn held(device: &Keypair, chain: &MembershipBlob) -> SignHeld {
+        SignHeld { device: Some(device.clone()), fleet_key: Some(FLEET_KEY), chain: Some(chain.clone()), fanout: Some(b"fan".to_vec()) }
+    }
+
+    #[test]
+    fn the_local_hello_is_signed_only_attested_switched_on_and_a_member() {
+        let (a, b, stranger) = (key(1), key(2), key(3));
+        let chain = fleet_of(&a, &b);
+        let (half, public) = bridge::Half::new();
+        let request = bridge::sign_request(&b.public.to_bytes(), &public).unwrap();
+
+        assert_eq!(sign_answer(&request, None, true).unwrap_err(), Unsigned::NobodyAttested);
+        assert_eq!(sign_answer(&request, None, false).unwrap_err(), Unsigned::NobodyAttested, "attest is asked before the switch");
+        assert_eq!(sign_answer(&request, Some(held(&a, &chain)), false).unwrap_err(), Unsigned::BridgeOff);
+        assert_eq!(sign_answer(&request, Some(held(&stranger, &chain)), true).unwrap_err(), Unsigned::Refused, "a device outside the chain signs nothing");
+        let mut no_key = held(&a, &chain);
+        no_key.fleet_key = None;
+        assert_eq!(sign_answer(&request, Some(no_key), true).unwrap_err(), Unsigned::Refused, "a locked device has no fleet key copy");
+        assert_eq!(sign_answer(b"noise", Some(held(&a, &chain)), true).unwrap_err(), Unsigned::Refused);
+
+        // All three gates open: the hello opens the asking process's session with the host it named.
+        let hello = sign_answer(&request, Some(held(&a, &chain)), true).unwrap();
+        let opening = half.opening(&hello, &b.public.to_bytes()).unwrap();
+        let (_, operator, welcome) = bridge::welcome(&b, &chain, &fgtw::pq::epoch_bundle(&FLEET_KEY).public(), &hello).unwrap();
+        assert_eq!(operator, a.public.to_bytes());
+        assert!(opening.finish(&chain, &welcome).is_ok());
+    }
+}
+
+impl super::app_core::Core {
     /// The Shell switch (`bridge.shell`): device-local, default off, flipped from this device's own Security page.
     pub(super) fn set_bridge_shell(&mut self, on: bool) {
         self.bridge_shell = on;

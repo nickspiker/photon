@@ -430,8 +430,6 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- security page ----
         Msg::SecurityKill => "matar".into(),
         Msg::SecurityKillHint => "Suelta tu identidad y cierra photon al instante, con un toque y sin confirmar. No se borra nada: abre photon de nuevo y escribe tu handle para volver.".into(),
-        Msg::SecurityShell { on } => if on { "shell: activada" } else { "shell: desactivada" }.into(),
-        Msg::SecurityShellHint => "Permite que tus otros dispositivos ejecuten comandos en este a través del puente. Desactivada hasta que la actives aquí, solo en este dispositivo, nunca se sincroniza: un teléfono perdido o que ejecuta código ajeno no debe ser una shell en todos tus ordenadores.".into(),
         Msg::BridgeShellOff => "Este dispositivo no acepta comandos. Activa Shell en Ajustes → Seguridad en ese dispositivo.".into(),
         Msg::HoldingsChecking => "Comprobando qué archivos y grabaciones tuyos existen solo en este dispositivo\u{2026}".into(),
         Msg::HoldingsNoKey => "No se puede comprobar qué existe solo aquí: este dispositivo aún no tiene la clave de la flota. Liberarlo puede perder archivos y grabaciones que ningún otro dispositivo tiene.".into(),
