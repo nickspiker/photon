@@ -1125,6 +1125,11 @@ impl FluorApp<Px> for PhotonApp {
                         self.security_tap((slot - super::security::SECURITY_ROW_SLOT0) as usize);
                     } else if slot == 4 {
                         // "Kill" (Nick 2026-09-10): the identity goes NOW and so does the process — no vault wipe, relaunch = re-attest. Android: the OS-held sticky session capsule would re-attest the next launch on its own, so Kotlin clears it and ends the process (poll code -2); the desktop exits here.
+                        // The reboot capsule goes first (Nick 2026-12-08: "delete, then kill"): with "Auto-attest on reboot" on, the next start opened it and attested again with no handle typed, so Kill ended the process and nothing else.
+                        // The toggle stays as it is: the next typed attest writes a fresh capsule.
+                        if let Some(v) = crate::storage::device_vault() {
+                            crate::log_err!(v.delete_device(PhotonApp::REBOOT_CAPSULE_ENTRY), "the reboot capsule removal on kill");
+                        }
                         tohu::clear_session();
                         self.core.session = None;
                         self.core.private_s = crate::crypto::blind::PrivateS::None;
