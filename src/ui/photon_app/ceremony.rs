@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl PhotonApp {
+impl super::app_core::Core {
     pub fn spawn_clutch_keygen(
         &self,
         contact_id: ContactId,
@@ -14,8 +14,8 @@ impl PhotonApp {
         // The ladder's keygen narration: the worker bumps this as each family completes (0 curves, 1 lattices, 2 HQC, 3 McEliece); the caller hangs it on the contact so clutch_status_detail can read it. Per-ceremony, so concurrent keygens never share a counter.
         let progress = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
         let worker_progress = progress.clone();
-        let tx = self.core.clutch_keygen_tx.clone();
-        self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() + 1);
+        let tx = self.clutch_keygen_tx.clone();
+        self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() + 1);
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
 
@@ -57,8 +57,8 @@ impl PhotonApp {
     ) {
         use crate::crypto::clutch::ClutchKemResponsePayload;
 
-        let tx = self.core.clutch_kem_encap_tx.clone();
-        self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() + 1);
+        let tx = self.clutch_kem_encap_tx.clone();
+        self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() + 1);
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
 
@@ -109,8 +109,8 @@ impl PhotonApp {
         use crate::crypto::clutch::ClutchKemSharedSecrets;
         use crate::network::ClutchKemDecapResult;
 
-        let tx = self.core.clutch_kem_decap_tx.clone();
-        self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() + 1);
+        let tx = self.clutch_kem_decap_tx.clone();
+        self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() + 1);
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
 
@@ -147,7 +147,7 @@ impl PhotonApp {
         use crate::crypto::clutch::derive_conversation_token;
 
         let mut changed = false;
-        if !self.core.signed_in() {
+        if !self.signed_in() {
             return changed;
         }
 
@@ -160,9 +160,9 @@ impl PhotonApp {
         )> = None;
         let mut ceremony_completions: Vec<usize> = Vec::new();
 
-        while let Ok(result) = self.core.clutch_kem_decap_rx.try_recv() {
-            self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
-            let Some(idx) = self.core.contacts.iter().position(|c| c.id == result.contact_id) else {
+        while let Ok(result) = self.clutch_kem_decap_rx.try_recv() {
+            self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
+            let Some(idx) = self.contacts.iter().position(|c| c.id == result.contact_id) else {
                 crate::log("CLUTCH: decap result for a contact that no longer exists — dropped");
                 continue;
             };
@@ -170,11 +170,11 @@ impl PhotonApp {
             // This drain read the identity slot for every row (field 2026-09-17/18, every sibling round on all three of Nick's devices): for a sibling that slot does not exist, so `already_sent_kem` below read false even tho the encap arm had already stored our secrets under the sibling pid and sent the response.
             // A SECOND encap then fired "after decap", its result overwrote the first secrets in the real slot, and the eggs were computed from secrets the peer never saw — the peer had decapsulated the first response and dropped the second as a duplicate.
             // Deterministic PROOF MISMATCH on every sibling round: "Awaiting proof" until the resend budget ran out, a zombie discard at the next launch, a fresh round, the same collision — and two unilateral index-0 eras per pair that chain-sync could never reconcile.
-            let Some(our_handle_hash) = self.core.our_party_id(&self.core.contacts[idx]) else {
+            let Some(our_handle_hash) = self.our_party_id(&self.contacts[idx]) else {
                 crate::log("CLUTCH: decap result with no party id — dropped");
                 continue;
             };
-            let contact = &mut self.core.contacts[idx];
+            let contact = &mut self.contacts[idx];
             contact.clutch_kem_decap_in_progress = false;
 
             // CAS: only install into the keypair generation that decapped. A torch mid-flight minted new keypairs; these secrets belong to a dead round.
@@ -315,8 +315,8 @@ impl PhotonApp {
     ) {
         use crate::crypto::clutch::clutch_complete_full;
 
-        let tx = self.core.clutch_ceremony_tx.clone();
-        self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() + 1);
+        let tx = self.clutch_ceremony_tx.clone();
+        self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() + 1);
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
 
@@ -408,20 +408,18 @@ impl PhotonApp {
         )> = Vec::new();
 
         // Our party id for CLUTCH: the identity pubkey (public; contacts pin it — never the seed).
-        let our_handle_hash = match self.core.own_party_id()
+        let our_handle_hash = match self.own_party_id()
         {
             Some(h) => h,
             None => return changed,
         };
         let device_pubkey = *self
-            .core
             .device_keypair
             .as_ref()
             .expect("device_keypair set in init")
             .public
             .as_bytes();
         let device_secret = *self
-            .core
             .device_keypair
             .as_ref()
             .expect("device_keypair set in init")
@@ -429,18 +427,18 @@ impl PhotonApp {
             .as_bytes();
 
         let mut claimed_ownership = false;
-        let alias_alone = self.core.alias_alone();
-        while let Ok(result) = self.core.clutch_keygen_rx.try_recv() {
-            self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
+        let alias_alone = self.alias_alone();
+        while let Ok(result) = self.clutch_keygen_rx.try_recv() {
+            self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
             let result_id_hex = hex::encode(&result.contact_id.as_bytes()[..4]);
             crate::logf!(
                 "CLUTCH: Processing keygen result for contact_id {}...",
                 result_id_hex
             );
 
-            let siblings = sibling_presence_snapshot(&self.core.contacts);
+            let siblings = sibling_presence_snapshot(&self.contacts);
             let mut found = false;
-            for (idx, contact) in self.core.contacts.iter_mut().enumerate() {
+            for (idx, contact) in self.contacts.iter_mut().enumerate() {
                 if contact.id == result.contact_id {
                     found = true;
 
@@ -546,7 +544,7 @@ impl PhotonApp {
 
                     // Persist keypairs to disk immediately (crash recovery)
                     if let (Some(ref keypairs), Some(storage)) =
-                        (&contact.clutch_our_keypairs, self.core.storage.as_ref())
+                        (&contact.clutch_our_keypairs, self.storage.as_ref())
                     {
                         if let Err(e) = crate::storage::contacts::save_clutch_keypairs(
                             keypairs,
@@ -618,7 +616,7 @@ impl PhotonApp {
                                         contact.note_offer_provenance(our_offer_provenance, true);
 
                                         // Persist provenance immediately
-                                        if let Some(storage) = self.core.storage.as_ref() {
+                                        if let Some(storage) = self.storage.as_ref() {
                                             if let Err(e) =
                                                 crate::storage::contacts::save_clutch_slots(
                                                     &contact.clutch_slots,
@@ -635,7 +633,7 @@ impl PhotonApp {
                                             }
                                         }
 
-                                        if let (Some(ref checker), Some(recipient_key)) = (self.core.status_checker.as_ref(), contact.device_key()) {
+                                        if let (Some(ref checker), Some(recipient_key)) = (self.status_checker.as_ref(), contact.device_key()) {
                                             let (primary, alt) =
                                                 contact.race_addrs().unwrap_or((ip, None));
                                             checker.send_offer(ClutchOfferRequest {
@@ -801,7 +799,7 @@ impl PhotonApp {
 
         // A claim is a ROSTER EDGE: without an immediate push the claim sits local, every sibling's TTL gate keeps reading "owner silent", and competing rounds run until some unrelated sync fires — which can be never in a long-lived session. Push now so discard-on-park reaches the fleet while the round is young.
         if claimed_ownership {
-            self.core.spawn_settings_push();
+            self.spawn_settings_push();
         }
         changed
     }
@@ -812,28 +810,26 @@ impl PhotonApp {
 
         let mut changed = false;
         let mut ceremony_completions: Vec<usize> = Vec::new();
-        let our_handle_hash = match self.core.own_party_id()
+        let our_handle_hash = match self.own_party_id()
         {
             Some(h) => h,
             None => return changed,
         };
         let device_pubkey = *self
-            .core
             .device_keypair
             .as_ref()
             .expect("device_keypair set in init")
             .public
             .as_bytes();
         let device_secret = *self
-            .core
             .device_keypair
             .as_ref()
             .expect("device_keypair set in init")
             .secret
             .as_bytes();
 
-        while let Ok(result) = self.core.clutch_kem_encap_rx.try_recv() {
-            self.core.clutch_jobs_in_flight.set(self.core.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
+        while let Ok(result) = self.clutch_kem_encap_rx.try_recv() {
+            self.clutch_jobs_in_flight.set(self.clutch_jobs_in_flight.get() - 1); // its spawn counted it (spawn_clutch_*)
             let result_id_hex = hex::encode(&result.contact_id.as_bytes()[..4]);
             crate::logf!(
                 "CLUTCH: Processing KEM encap result for contact_id {}...",
@@ -841,21 +837,21 @@ impl PhotonApp {
             );
 
             // Same round scoping as the ceremony drain below: a KEM encapsulated under a discarded round must not send, and must not park its secrets in the slot the successor round is now using.
-            if let Some(idx) = self.core.contacts.iter().position(|c| c.id == result.contact_id) {
-                if self.core.contacts[idx].ceremony_id != Some(result.ceremony_id) {
-                    let cur = self.core.contacts[idx]
+            if let Some(idx) = self.contacts.iter().position(|c| c.id == result.contact_id) {
+                if self.contacts[idx].ceremony_id != Some(result.ceremony_id) {
+                    let cur = self.contacts[idx]
                         .ceremony_id
                         .map(|c| hex::encode(&c[..4]))
                         .unwrap_or_else(|| "none".into());
                     crate::logf!("CLUTCH: KEM encap result is for round {}… but the slot is on {} — stale round, dropped", hex::encode(&result.ceremony_id[..4]), cur);
-                    self.core.contacts[idx].clutch_kem_encap_in_progress = false;
+                    self.contacts[idx].clutch_kem_encap_in_progress = false;
                     continue;
                 }
             }
 
             // Find the contact and update state
             let mut found_idx = None;
-            for (idx, contact) in self.core.contacts.iter_mut().enumerate() {
+            for (idx, contact) in self.contacts.iter_mut().enumerate() {
                 if contact.id == result.contact_id {
                     found_idx = Some(idx);
                     contact.clutch_kem_encap_in_progress = false;
@@ -874,7 +870,7 @@ impl PhotonApp {
                     }
 
                     // Persist slot state before sending KEM
-                    if let Some(storage) = self.core.storage.as_ref() {
+                    if let Some(storage) = self.storage.as_ref() {
                         if let Err(e) = crate::storage::contacts::save_clutch_slots(
                             &contact.clutch_slots,
                             &contact.offer_provenances,
@@ -891,7 +887,7 @@ impl PhotonApp {
                     }
 
                     // Send the KEM response — to the device whose OFFER we are answering, when we know where it is (field 2026-09-28: Emma's replies went to Nick's phone, the contact's active device, which parks a round its fleet's owner runs; the desktop that offered never saw them for nine minutes). Otherwise the contact's usual route.
-                    if let (Some(ref checker), Some(pinned)) = (self.core.status_checker.as_ref(), contact.device_key()) {
+                    if let (Some(ref checker), Some(pinned)) = (self.status_checker.as_ref(), contact.device_key()) {
                         let (recipient_key, primary, alt) = match contact.offer_device_addrs() {
                             Some((dev, p, a)) => (dev, p, a),
                             None => {
@@ -952,6 +948,9 @@ impl PhotonApp {
         if changed {}
         changed
     }
+}
+
+impl PhotonApp {
 
     /// Process background CLUTCH ceremony completion results. When ceremony completes, store the friendship chains and send proof.
     pub fn check_clutch_ceremonies(&mut self) -> bool {
@@ -1052,7 +1051,7 @@ impl PhotonApp {
                         if is_sibling {
                             self.core.fanout_grow_pending = true;
                             // An alias sibling's frames seal under this pair: read the pairs again.
-                            self.refresh_alias_pairs();
+                            self.core.refresh_alias_pairs();
                         }
                     }
                     Err(e) => crate::logf!("PAIR: secret store failed: {}", e),
@@ -1243,6 +1242,9 @@ impl PhotonApp {
         changed
     }
 
+}
+
+impl super::app_core::Core {
     /// Spawn background CLUTCH ceremony completion when all slots are filled. Extracts data from contact and spawns background thread for heavy crypto.
     ///
     /// Takes contact index to avoid borrow conflicts in the event loop. Derives OUR party id internally (identity seed for friends, device-derived pid for fleet siblings) — callers used to pass a hoisted seed, which was wrong for sibling ceremonies.
@@ -1250,10 +1252,9 @@ impl PhotonApp {
         use crate::crypto::clutch::{derive_conversation_token, ClutchSharedSecrets};
 
         let our_handle_hash = match self
-            .core
             .contacts
             .get(contact_idx)
-            .and_then(|c| self.core.our_party_id(c))
+            .and_then(|c| self.our_party_id(c))
         {
             Some(pid) => pid,
             None => {
@@ -1263,12 +1264,12 @@ impl PhotonApp {
         };
 
         // An alias sibling (a Photon of ours outside the fleet, PHOTON.md M3: a ferros one) shares the alias's sibling secret instead of the identity seed; both ends hold it, and the ferros end holds no identity seed. Asked before the contact is borrowed mutably; WHY the .get: the same index the get_mut below reads, which returns on None.
-        let alias_root = self.core.contacts.get(contact_idx).filter(|c| c.is_sibling).and_then(|c| c.device_key()).and_then(|d| {
-            let fleet = self.core.fleet_members_held();
-            self.core.alias_sibling_root(&d, &fleet)
+        let alias_root = self.contacts.get(contact_idx).filter(|c| c.is_sibling).and_then(|c| c.device_key()).and_then(|d| {
+            let fleet = self.fleet_members_held();
+            self.alias_sibling_root(&d, &fleet)
         });
         // Extract data from contact to avoid borrow issues
-        let contact = match self.core.contacts.get_mut(contact_idx) {
+        let contact = match self.contacts.get_mut(contact_idx) {
             Some(c) => c,
             None => {
                 #[cfg(feature = "development")]
@@ -1436,14 +1437,13 @@ impl PhotonApp {
         let claim_fid = if contact_is_sibling { contact.friendship_id } else { Some(crate::types::FriendshipId::from_bytes(crate::types::friendship::BondId::derive(&our_handle_hash, &their_handle_hash).0)) };
 
         let our_device_pub = *self
-            .core
             .device_keypair
             .as_ref()
             .expect("device_keypair set in init")
             .public
             .as_bytes();
         // The SECRET identity binding for the eggs (docs/identity-profile.md): friends = static identity DH against their pinned identity pubkey (the party id); siblings share the identity seed itself (their party ids aren't curve points). A pin that isn't a valid point is an old-format contact row — flag-day: fail loudly, re-add the friend.
-        let session_seed = self.core.session.as_ref().map(|s| s.identity_seed);
+        let session_seed = self.session.as_ref().map(|s| s.identity_seed);
         let Some(our_seed) = alias_root.or(session_seed) else {
             crate::log("CLUTCH: no session and no alias sibling — cannot derive friendship secret");
             return;
@@ -1461,7 +1461,7 @@ impl PhotonApp {
         };
         let prior = match (our_claim, their_claim) {
             (Some(a), Some(b)) if a == b => claim_fid
-                .and_then(|f| self.core.friendship_chains.iter().find(|(id, _)| *id == f))
+                .and_then(|f| self.friendship_chains.iter().find(|(id, _)| *id == f))
                 .and_then(|(_, ch)| {
                     if ch.era_tag() == Some(a.0) && ch.era_index == a.1 {
                         Some(crate::types::friendship::EraPrior { era_index: ch.era_index, era_lineage: ch.era_lineage, lane_root: *ch.lane_root()?, history_key: ch.history_key().copied(), transcript: ceremony_id })
@@ -1495,3 +1495,4 @@ impl PhotonApp {
         );
     }
 }
+

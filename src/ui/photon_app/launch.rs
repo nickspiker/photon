@@ -153,7 +153,7 @@ impl PhotonApp {
                 // Our own avatar's fgtw.org sync (newest wins, ours published) is owed, run by the tick once no sibling can hand it over (owner 2026-11-29: the seed is the last rung).
                 self.core.needs_avatar_sync = true;
                 // Live fleet propagation: subscribe to hub events for this identity (idempotent across resumes/re-attests in one run).
-                self.spawn_fleet_event_sub();
+                self.core.spawn_fleet_event_sub();
                 // Pubkey emitted as voca-encoded camelCase so a user reading the log can double-click + paste the value as a single word (matches `Development:` key lines from handle_query.rs). The handle is deliberately NOT logged — Photon never surfaces the plaintext handle.
                 crate::logf!(
                     "attestation success: pubkey = {}",
@@ -210,7 +210,7 @@ impl PhotonApp {
                 self.refresh_reboot_capsule();
                 // Declare this device's key bundle to the chain. Every attest, off-thread, idempotent — the first run of a build that knows the new schemes is what lifts a device to three eggs, and the last device to do so lifts the whole fleet's floor.
                 self.spawn_declare_device(&data.handle_proof);
-                self.spawn_scheme_refresh(&data.handle_proof);
+                self.core.spawn_scheme_refresh(&data.handle_proof);
                 // Photon's alias (PHOTON.md steps 1-2): the person key settled, the binding signed, this device in the alias's list. After the attest, when the chain is held and the fleet key in the vault.
                 self.core.spawn_alias_settle("attest");
                 self.core.pending_broadcast_signal = 1;
@@ -259,13 +259,13 @@ impl PhotonApp {
                     crate::log("FLEET: stored fleet key recovered during pairing");
                 }
                 // Establish (genesis founder) or refresh (existing device, picks up a rotation) the fleet key from the fan-out and cache it, so the roster/state seal uses the current key.
-                self.spawn_fleet_key_sync();
+                self.core.spawn_fleet_key_sync();
                 // Sync the fleet's shared contact roster. The pull is DEFERRED to tick (via the flag) because the fleet key is written by the async sync above — pulling here would race it and read an empty/stale key. On the INITIAL attest also push our existing set so a fleet formed before roster-sync existed seeds FGTW for newly-joined devices. Pulled contacts merge in as Pending stubs and re-CLUTCH on this device's own key (drained in tick).
                 self.core.needs_initial_roster_pull = true;
                 // ~8 attempts × the pull's ~150ms round-trip ≈ 1.2s — enough to outlast the fan-out key sync writing the current (post-rotation) key, after which the retry decrypts the roster cleanly.
                 self.core.roster_pull_retries_left = 8;
                 if !in_app {
-                    self.spawn_roster_push();
+                    self.core.spawn_roster_push();
                 }
                 // Merge incoming contacts with any already loaded locally — union by handle_proof so contacts added on another device (via FGTW/cloud) appear without losing locally-added ones. Siblings are excluded from domination: they carry OUR handle_proof and must not suppress a merged self-contact.
                 let mut added = 0usize;
@@ -347,7 +347,7 @@ impl PhotonApp {
                     }
                 }
                 // The members of those groups we never friended: their devices live in RAM only, so every load folds them again (molecules.rs fold_molecule_members).
-                self.fold_molecule_members("attest load");
+                self.core.fold_molecule_members("attest load");
                 // OLD-SELF IMPORT — MIGRATION-EXPIRES: 2027-02-01 (Nick 2026-10-27: "that import of old will be english only and version out in 12 versions, no reason to keep old non atoms around in the code"); grep the tag to find every piece.
                 // The old self conversation the worker handed over (it holds a photon and is no atom yet): founded in place as one, after the atoms (found_self_atom).
                 if let Some(us) = self.core.own_party_id() {
@@ -355,7 +355,7 @@ impl PhotonApp {
                     if let Some(pos) = self.core.conversations.iter().position(|v| v.id() == nid && !v.is_molecule()) {
                         let legacy = self.core.conversations.remove(pos);
                         if legacy.messages.iter().any(|m| !m.is_control()) {
-                            self.found_self_atom(legacy);
+                            self.core.found_self_atom(legacy);
                         }
                     }
                 }
@@ -406,7 +406,7 @@ impl PhotonApp {
                         }
                     }
                     self.core.fleet_chain_load();
-                    self.spawn_contact_fleet_refresh(vec![data.handle_proof]);
+                    self.core.spawn_contact_fleet_refresh(vec![data.handle_proof]);
                 }
                 // Notes-to-self is not created here either — see the resume path. Adding yourself is a deliberate act.
                 self.hints_dismissed = false;
@@ -553,7 +553,7 @@ impl PhotonApp {
                 self.core.contacts.push(contact);
                 // Register the new contact (and its fleet, once refreshed) so the checker answers pings/knocks/offers from any of its devices — receiving from someone WE added is always legitimate.
                 self.core.reseed_contact_pubkeys();
-                self.spawn_contact_fleet_refresh(vec![their_handle_proof]);
+                self.core.spawn_contact_fleet_refresh(vec![their_handle_proof]);
                 if !is_self {
                     let ci = self.core.contacts.len() - 1;
                     self.core.send_friend_knock(ci);
@@ -580,7 +580,7 @@ impl PhotonApp {
                     tb.clear();
                 }
                 // Propagate the new friend to the rest of the fleet's devices.
-                self.spawn_roster_push();
+                self.core.spawn_roster_push();
             }
             SearchResult::NotFound => {
                 crate::log("search-result: handle not found on FGTW");

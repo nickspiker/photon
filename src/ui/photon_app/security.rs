@@ -172,7 +172,7 @@ impl PhotonApp {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let wake = self.event_proxy.clone();
+        let wake = self.core.event_proxy.clone();
         std::thread::spawn(move || {
             let proof = crate::types::Handle::username_to_handle_proof(&typed);
             crate::log_err!(tx.send(proof), "the typed handle's proof to the UI thread");

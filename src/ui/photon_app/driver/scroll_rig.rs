@@ -118,7 +118,7 @@ impl Rig {
         }
         let rects = DamageRects::from_slice(&out[..n]).cut(W, H);
         if self.verbose {
-            println!("  frame of {:?}, asks {:?}, dirty {} from {:?} line {}", rects.as_slice(), self.app.frame_why, self.app.scene_dirty, self.app.dirty_event, self.app.dirty_blame_line);
+            println!("  frame of {:?}, asks {:?}, dirty {} from {:?} line {}", rects.as_slice(), self.app.core.frame_why, self.app.core.scene_dirty, self.app.dirty_event, self.app.dirty_blame_line);
         }
         let mut applied = None;
         if rects.as_slice() != [full] {
@@ -129,7 +129,7 @@ impl Rig {
             }
         } else {
             t.whole += 1;
-            println!("  whole at {:?}, scene_dirty {} from {:?} line {} before tick {} after render {} why {:?}", self.app.pane_offset_and_max(), self.app.scene_dirty, self.app.dirty_event, self.app.dirty_blame_line, self.app.dirty_before_tick, self.app.dirty_after_render, self.app.frame_why);
+            println!("  whole at {:?}, scene_dirty {} from {:?} line {} before tick {} after render {} why {:?}", self.app.pane_offset_and_max(), self.app.core.scene_dirty, self.app.dirty_event, self.app.dirty_blame_line, self.app.dirty_before_tick, self.app.dirty_after_render, self.app.core.frame_why);
         }
         for r in rects.as_slice() {
             for y in r.y0..r.y1 {
@@ -161,7 +161,7 @@ impl Rig {
     fn matches_whole(&mut self) -> bool {
         let full = PixelRect::new(0, 0, W, H);
         let mut buf = vec![Px::default(); W * H];
-        self.app.mark_dirty();
+        self.app.core.mark_dirty();
         {
             let mut ctx = ctx!(self, full, DamageRects::one(full), None);
             self.app.render(&mut buf, &mut ctx);
@@ -455,7 +455,7 @@ impl Rig {
     fn whole_digest(&mut self) -> String {
         let full = PixelRect::new(0, 0, W, H);
         let mut buf = vec![Px::default(); W * H];
-        self.app.mark_dirty();
+        self.app.core.mark_dirty();
         {
             let mut ctx = ctx!(self, full, DamageRects::one(full), None);
             self.app.render(&mut buf, &mut ctx);
@@ -507,14 +507,14 @@ fn layered_frame_is_the_flat_frame() {
     }
     let full = PixelRect::new(0, 0, W, H);
     let mut flat = vec![Px::default(); W * H];
-    r.app.mark_dirty();
+    r.app.core.mark_dirty();
     {
         let mut ctx = ctx!(r, full, DamageRects::one(full), None);
         r.app.render(&mut flat, &mut ctx);
     }
     let mut layers = fluor::host::app::Layers::new::<Px>(W, H);
     let mut buf = vec![Px::default(); W * H];
-    r.app.mark_dirty();
+    r.app.core.mark_dirty();
     {
         let mut ctx = ctx!(r, full, DamageRects::one(full), None);
         ctx.layers = Some(&mut layers);

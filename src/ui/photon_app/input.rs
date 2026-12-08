@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// Send a [`PhotonEvent`] thru the event-loop proxy. Returns `false` if the proxy hasn't been set yet (host hasn't called `set_event_proxy`) or if the event loop has closed. Background tasks clone the proxy once at startup and call this; UI-thread code should mutate state directly + return `true` from `tick` or `on_event` instead of going thru the proxy.
     #[allow(dead_code)] // Wired for background tasks to push events onto the UI thread; no caller yet.
     pub fn send_event(&self, event: PhotonEvent) -> bool {
@@ -11,6 +11,9 @@ impl PhotonApp {
             None => false,
         }
     }
+}
+
+impl PhotonApp {
 
     /// How far below the attest block the launch screen draws something the soft keyboard must not cover, in pixels: the permanence warning under the button while it asks for the handle a second time (`LaunchState::Confirm`), else 0. Added to the keyboard's rows for `LaunchLayout::lifted`, so the block rides high enough that the warning's last line clears the keys too (ferros, 2026-11-12: the system keyboard covered the warning's last three lines, the ones that say what minting means). The same line metrics as render's permanence block.
     pub(super) fn launch_lift_below(&self, buf_w: usize, buf_h: usize, ru: f32) -> f32 {
@@ -234,7 +237,7 @@ impl PhotonApp {
             return;
         }
         let from_genesis = self.core.molecule_default_from_genesis();
-        if let Some(gid) = self.found_atom_alone(&title, from_genesis) {
+        if let Some(gid) = self.core.found_atom_alone(&title, from_genesis) {
             // The friends picked while naming are invited as it is founded (Nick 2026-10-27: "so that way they can invite people when they create, not just on the settings screen after") — each joins by their own consent, as from the Bonds page.
             for party in std::mem::take(&mut self.atom_picks) {
                 if let Some(ci) = self.core.contacts.iter().position(|c| c.handle_hash == party && !c.is_sibling) {
@@ -253,7 +256,7 @@ impl PhotonApp {
                 self.conv_blind_h = [0.0; 3];
                 self.conv_blind_edge = f32::MAX;
             }
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
     }
 
@@ -458,7 +461,7 @@ impl PhotonApp {
             }
             if edited {
                 self.blink_timer.start(Instant::now());
-                self.mark_dirty();
+                self.core.mark_dirty();
             }
             return EventResponse::Handled;
         }
@@ -953,11 +956,14 @@ impl PhotonApp {
         count
     }
 
+}
+
+impl super::app_core::Core {
     /// Delete this identity's contacts-backup blobs from FGTW — both the fleet-keyed v1 slot and the device-keyed v0 slot this device may have left behind before the re-key.
     /// Runs on a detached thread: two HTTPS round trips must not stall a wipe the user just confirmed, and the outcome changes nothing locally. Every failure is logged and swallowed.
     /// `done_tx` is dropped when the thread is done, which is bounded because each request carries its own 30 s deadline; the process ends only after every such sender is gone (see `wipe_exit_tick`), or the v0 blob would be stranded.
     pub(super) fn sweep_contacts_backup_blobs(&self, done_tx: std::sync::mpsc::Sender<()>) {
-        let (Some(session), Some(keypair)) = (self.core.session.as_ref(), self.core.device_keypair.as_ref())
+        let (Some(session), Some(keypair)) = (self.session.as_ref(), self.device_keypair.as_ref())
         else {
             return; // nothing attested — no identity seed, so no blob was ever written; `done_tx` drops here
         };
@@ -966,7 +972,7 @@ impl PhotonApp {
         let kp = keypair.clone();
 
         // The fleet key is cached in the vault; absent (never joined / fan-out never landed) means no v1 blob was ever written.
-        let fleet_key: Option<[u8; 32]> = self.core.storage.as_ref().and_then(|s| {
+        let fleet_key: Option<[u8; 32]> = self.storage.as_ref().and_then(|s| {
             s.read_addr(&crate::storage::vault_key("fleet_key", &session.identity_seed))
                 .ok()
                 .flatten()
@@ -1000,9 +1006,6 @@ impl PhotonApp {
         crate::log_err!(spawned, "the contacts backup sweep thread spawn");
     }
 
-}
-
-impl super::app_core::Core {
     /// The wipe's last edge, once per tick (draw or headless): the disk half and the contacts backup sweep are both done (every sender of `wipe_exit_rx` is gone), so the log is flushed and the process ends.
     /// Android closes Photon and does not start it again (owner 2026-11-22: "Just close Photon"): signal -3 has Kotlin clear the session broadcast, finish the task and end the process. A desktop re-execs into a pristine image.
     pub(super) fn wipe_exit_tick(&mut self) {
@@ -1047,9 +1050,9 @@ impl PhotonApp {
         // The process ends only once it is done (wipe_exit_tick), so the one moment the v0 blob is deletable is never cut short.
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         self.core.wipe_exit_rx = Some(done_rx);
-        self.sweep_contacts_backup_blobs(done_tx.clone());
+        self.core.sweep_contacts_backup_blobs(done_tx.clone());
         // The disk half on a worker (the UI thread makes no vault call): the binding on the live vault, then the engine retired and its files discarded thru kete, then the strays. The exit waits for it too.
-        let wake = self.event_proxy.clone();
+        let wake = self.core.event_proxy.clone();
         let disk_tx = done_tx.clone();
         let spawned = std::thread::Builder::new().name("device-wipe".into()).spawn(move || {
             Self::wipe_device_disk();
@@ -1090,7 +1093,7 @@ impl PhotonApp {
         self.group_faces.clear();
         self.group_faces_decoding.clear();
         self.group_faces_unreadable.clear();
-        self.group_faces_dirty = true;
+        self.core.group_faces_dirty = true;
         self.avatar_pick_for = None;
         self.core.pending_fleet_key = None;
         self.probed_session = None;
@@ -1194,7 +1197,7 @@ impl PhotonApp {
         self.core.fanout_grow_pending = false;
         self.core.keygen_fleet_gate_holding = false;
         self.core.seed_identity_count = 0;
-        self.published_bell = None;
+        self.core.published_bell = None;
         // Peer registry: the old identity's mirrored phonebook slice.
         if let Some(ps) = self.core.peer_store.as_ref() {
             if let Ok(mut store) = ps.lock() {
@@ -1268,10 +1271,10 @@ impl PhotonApp {
         while self.core.chain_sync_opened_rx.try_recv().is_ok() {}
         while self.core.braid_rx_rx.try_recv().is_ok() {}
         while self.core.braid_tx_rx.try_recv().is_ok() {}
-        while self.persist_done.1.try_recv().is_ok() {}
+        while self.core.persist_done.1.try_recv().is_ok() {}
         while self.core.fleet_rotated_rx.try_recv().is_ok() {}
         while self.core.inbox_check_rx.try_recv().is_ok() {}
-        if let Some(rx) = self.contact_members_rx.as_ref() {
+        if let Some(rx) = self.core.contact_members_rx.as_ref() {
             while rx.try_recv().is_ok() {}
         }
         if let Some(rx) = self.core.successor_rx.as_ref() {

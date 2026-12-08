@@ -53,10 +53,11 @@ for my $n (keys %m) {
             if ($call) { push @{$calls{$n}}, $x; } else { push @why, "app field self.$x"; }
         }
         while ($rest =~ /\bself\s*\.\s*core\b(?!\s*\.)/g) { push @why, "self.core used whole"; last; }
+        push @why, "forwards to the core's own $n" if $rest =~ /\bself\s*\.\s*core\s*\.\s*\Q$n\E\s*\(/;
         push @why, "names Self::" if $rest =~ /\bSelf\b/;
         push @why, "names PhotonApp" if $rest =~ /\bPhotonApp\b/;
         push @why, "in an attributed impl block" if $d->{attr};
-        push @why, "carries an attribute" if $d->{head} =~ /#\[/;
+        push @why, "carries a cfg" if $d->{head} =~ /#\[cfg/;
         $bad{$n} = \@why if @why;
     }
     $bad{$n} //= ["defined more than once"] if @{$m{$n}} > 1;
@@ -75,6 +76,7 @@ while ($changed) {
 my $cmd = shift // 'list';
 if ($cmd eq 'why') { my $n = shift; my %s; print "$n: ", ($bad{$n} ? join("\n  ", grep { !$s{$_}++ } @{$bad{$n}}) : "movable"), "\n"; exit; }
 if ($cmd eq 'count') { my %by; for my $n (keys %m) { $by{$m{$n}[0]{file}}[ $bad{$n} ? 1 : 0 ]++; } for my $f (sort keys %by) { printf "%-44s movable %3d  stays %3d\n", $f, $by{$f}[0] // 0, $by{$f}[1] // 0; } exit; }
+if ($cmd eq 'sole') { my %h; for my $n (keys %m) { next unless $bad{$n}; my %s; my @u = grep { !$s{$_}++ } @{$bad{$n}}; $h{$u[0]}++ if @u == 1; } printf "%4d %s\n", $h{$_}, $_ for sort { $h{$b} <=> $h{$a} } keys %h; exit; }
 if ($cmd eq 'list') { for my $n (@order) { next if $bad{$n}; print "$m{$n}[0]{file} $n\n"; } exit; }
 die "unknown command $cmd\n" unless $cmd eq 'move';
 my @names = grep { !$bad{$_} } @order;

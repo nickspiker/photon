@@ -231,7 +231,7 @@ impl PhotonApp {
             crate::log("JOIN: nothing to mint the request with (no roots, secret or device key)");
             return;
         };
-        let wake = self.event_proxy.clone();
+        let wake = self.core.event_proxy.clone();
         std::thread::spawn(move || {
             let req = crate::network::fgtw::fleet::make_bind_request(&device_key, &roots.identity_seed, &roots.handle_proof, &secret);
             let r = crate::network::fgtw::protocol::build_bind_req_vsf(&req, &roots.handle_proof, device_key.keypair().secret.as_bytes()).map(|frame| (req, frame));
@@ -248,7 +248,7 @@ impl PhotonApp {
     fn join_hand_far(&mut self, frame: Vec<u8>) {
         let (Some(roots), Some(tx), Some(kp)) = (self.join_roots, self.join_tx.clone(), self.core.device_keypair.clone()) else { return };
         self.join_far_frame = Some(frame.clone());
-        let wake = self.event_proxy.clone();
+        let wake = self.core.event_proxy.clone();
         crate::network::http::runtime().spawn(async move {
             let mut devices: Vec<([u8; 32], std::net::SocketAddr, Option<std::net::SocketAddr>)> = Vec::new();
             let mut keys: Vec<[u8; 32]> = Vec::new();
@@ -306,7 +306,7 @@ impl PhotonApp {
     /// Do::PostRegistry: the request as last minted to fgtw.org's registry, the last rung.
     fn join_post(&self) {
         let (Some(roots), Some(req), Some(tx)) = (self.join_roots, self.join_req.clone(), self.join_tx.clone()) else { return };
-        let wake = self.event_proxy.clone();
+        let wake = self.core.event_proxy.clone();
         std::thread::spawn(move || {
             let r = crate::network::fgtw::fleet::bindreq_post(&req, &roots.handle_proof);
             match &r {
@@ -376,7 +376,7 @@ impl PhotonApp {
         if let Ok(mut g) = select_slot.lock() {
             *g = None;
         }
-        let wake_ui = self.event_proxy.clone();
+        let wake_ui = self.core.event_proxy.clone();
         std::thread::spawn(move || {
             let hp = session.handle_proof;
             let identity_seed = session.identity_seed;

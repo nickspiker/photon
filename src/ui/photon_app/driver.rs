@@ -538,7 +538,7 @@ impl FluorApp<Px> for PhotonApp {
         } else if let Some(tb) = self.textbox_by_hit_mut(focus) {
             tb.replace_char_range(start, end, s, text);
         }
-        self.mark_dirty();
+        self.core.mark_dirty();
     }
 
     fn wants_input_reset(&mut self) -> bool {
@@ -567,7 +567,7 @@ impl FluorApp<Px> for PhotonApp {
                 super::wake_ui(&cal_proxy);
             });
         }
-        self.event_proxy = Some(proxy);
+        self.core.event_proxy = Some(proxy);
     }
 
     fn start_hidden(&self) -> bool {
@@ -761,7 +761,7 @@ impl FluorApp<Px> for PhotonApp {
         // The pill under the Security page's handle box (an unbind or a shred asked): the typed handle's proof runs off this thread; the Depart machine decides an unbind (release_unbind in the tick), the proof matched decides a shred (security_verify_drain).
         if self.security_box_open() && self.release_confirm_base != HIT_NONE && hit_id == self.release_confirm_base {
             self.security_box_submit();
-            self.mark_dirty();
+            self.core.mark_dirty();
             ctx.window.request_redraw();
             return EventResponse::Handled;
         }
@@ -779,7 +779,7 @@ impl FluorApp<Px> for PhotonApp {
                     let target_on = self.unattended_confirm.unwrap_or(false);
                     let live_proof = self.core.session.as_ref().map(|s| s.handle_proof);
                     let (tx, rx) = std::sync::mpsc::channel();
-                    let wake = self.event_proxy.clone();
+                    let wake = self.core.event_proxy.clone();
                     std::thread::spawn(move || {
                         let ok = match live_proof {
                             Some(lp) => crate::types::Handle::username_to_handle_proof(&typed) == lp,
@@ -797,7 +797,7 @@ impl FluorApp<Px> for PhotonApp {
                     self.unattended_verify = Some((rx, target_on));
                     self.unattended_confirm_failed = false;
                 }
-                self.mark_dirty();
+                self.core.mark_dirty();
                 ctx.window.request_redraw();
                 return EventResponse::Handled;
             }
@@ -807,7 +807,7 @@ impl FluorApp<Px> for PhotonApp {
                 self.unattended_confirm = None;
                 self.unattended_confirm_failed = false;
                 self.change_focus(None);
-                self.mark_dirty();
+                self.core.mark_dirty();
                 ctx.window.request_redraw();
                 return EventResponse::Handled;
             }
@@ -1218,7 +1218,7 @@ impl FluorApp<Px> for PhotonApp {
                         }
                         _ => {}
                     }
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                     ctx.window.request_redraw();
                 } else if page == SettingsPage::Vault {
                     if slot == 0 {
@@ -1234,7 +1234,7 @@ impl FluorApp<Px> for PhotonApp {
                     } else if slot == 8 || slot == 9 {
                         // What this device keeps: its own limits, or the fleet's (keep.rs).
                         self.set_keep_follow(slot == 9);
-                        self.mark_dirty();
+                        self.core.mark_dirty();
                         ctx.window.request_redraw();
                     }
                 } else if page == SettingsPage::Octopus {
@@ -1263,7 +1263,7 @@ impl FluorApp<Px> for PhotonApp {
                             }
                         }
                     }
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                 } else if page == SettingsPage::Ideas {
                     if slot == super::render::IDEAS_PILL_IDEA {
                         self.submit_gripe("idea");
@@ -1277,7 +1277,7 @@ impl FluorApp<Px> for PhotonApp {
                         if let Some(ch) = key.chars().next() {
                             self.handle_chord_action(ch, ctx);
                         }
-                        self.mark_dirty();
+                        self.core.mark_dirty();
                     } else if slot == 3 {
                         // "View"/"Back" → in the record inspector, back to the list; else toggle the whole viewer.
                         if self.diag_log_inspect.is_some() {
@@ -1288,7 +1288,7 @@ impl FluorApp<Px> for PhotonApp {
                         } else {
                             self.diag_log_open();
                         }
-                        self.mark_dirty();
+                        self.core.mark_dirty();
                     } else if self.diag_log_view {
                         // The viewer replaces the Clear/Snapshot/Submit pills — their hit stamps can outlive a frame, and a stale tap must not clear or submit invisibly.
                     } else if slot == 0 {
@@ -1394,7 +1394,7 @@ impl FluorApp<Px> for PhotonApp {
                     self.decline_offer(gid);
                 }
             }
-            self.mark_dirty();
+            self.core.mark_dirty();
             ctx.window.request_redraw();
             return EventResponse::Handled;
         }
@@ -1424,7 +1424,7 @@ impl FluorApp<Px> for PhotonApp {
                 }
             }
             self.contacts_scroll = 0;
-            self.mark_dirty();
+            self.core.mark_dirty();
             ctx.window.request_redraw();
             return EventResponse::Handled;
         }
@@ -1461,7 +1461,7 @@ impl FluorApp<Px> for PhotonApp {
                         }
                         None => self.atom_picks.push(party),
                     }
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                     ctx.window.request_redraw();
                     return EventResponse::Handled;
                 }
@@ -1501,7 +1501,7 @@ impl FluorApp<Px> for PhotonApp {
                             crate::log("msg-details: message text copied");
                             // Pill flips green + "copied" on this message's strip alone — event-cleared when the selection moves/closes.
                             self.selected_msg_copied = Some((sci, ts, out));
-                            self.mark_dirty();
+                            self.core.mark_dirty();
                         }
                     }
                 }
@@ -1526,7 +1526,7 @@ impl FluorApp<Px> for PhotonApp {
                             self.change_focus(Some(id));
                         }
                         self.selected_msg = None;
-                        self.mark_dirty();
+                        self.core.mark_dirty();
                     } else if let Some(glyph) = self.react_strip_glyphs.get(slot).cloned() {
                         let ours: Option<String> =
                             self.core.conv_by_id(sci).and_then(|v| v.current_reaction(ts, true));
@@ -1541,7 +1541,7 @@ impl FluorApp<Px> for PhotonApp {
                             self.stamp_react_used(&glyph);
                         }
                         self.selected_msg = None;
-                        self.mark_dirty();
+                        self.core.mark_dirty();
                     }
                     ctx.window.request_redraw();
                     return EventResponse::Handled;
@@ -1574,7 +1574,7 @@ impl FluorApp<Px> for PhotonApp {
                                 queue_job(&self.core.attach_job_tx, move || names.iter().for_each(crate::storage::blob_delete));
                                 crate::log("msg-details: pigeon lofted — local bytes dropped, the row and re-fetch stay");
                             }
-                            self.mark_dirty();
+                            self.core.mark_dirty();
                         }
                         // PLAY/STOP for a music pigeon (slot 9) — the action-row twin of the wave card's glyph.
                         // PLAY / STOP the wave's recording (slot 11): the only way a wave starts playing.
@@ -1592,7 +1592,7 @@ impl FluorApp<Px> for PhotonApp {
                                     self.ready_toast = Some(tr(Msg::FetchingFromDevices).into_owned());
                                 }
                             }
-                            self.mark_dirty();
+                            self.core.mark_dirty();
                         }
                         9 => {
                             if let Some(hash) = self.core.conv_by_id(sci).and_then(|c| c.messages.iter().find(|m| m.timestamp == ts && m.is_outgoing == out)).and_then(|m| m.file_parts()).map(|(h, _, _)| h) {
@@ -1604,7 +1604,7 @@ impl FluorApp<Px> for PhotonApp {
                                         self.music_play = bytes.and_then(|b| super::music_play::MusicPlay::start(hash, b, dur));
                                     }
                                 }
-                                self.mark_dirty();
+                                self.core.mark_dirty();
                             }
                         }
                         // ★ toggle (slot 10): stamp the toggle with now — larger |osc| wins the merge, so the latest choice propagates fleet-wide.
@@ -1615,10 +1615,10 @@ impl FluorApp<Px> for PhotonApp {
                                     m.star_osc = if m.star_osc > 0 { -now } else { now };
                                     let row = m.clone();
                                     conv.invalidate_digest();
-                                    self.persist_and_push_rows(sci, std::slice::from_ref(&row));
+                                    self.core.persist_and_push_rows(sci, std::slice::from_ref(&row));
                                 }
                             }
-                            self.mark_dirty();
+                            self.core.mark_dirty();
                         }
                         // REPLY = a REFERENCE, never a quote: arm the target eagle_time; the compose strip shows the referenced message at half alpha, and the sent row carries only the reference — the renderer resolves it live, so a later edit of the target updates every reply pointing at it.
                         0 => {
@@ -1630,7 +1630,7 @@ impl FluorApp<Px> for PhotonApp {
                                 self.change_focus(Some(id));
                             }
                             self.selected_msg = None;
-                            self.mark_dirty();
+                            self.core.mark_dirty();
                         }
                         // EDIT = supersede-by-reference: prefill the box with the target's CURRENT body (respecting prior edits), arm the target, and the send button becomes a check mark. The original row never mutates — its content is braid key material (strands resolve stored content by eagle_time), so the correction rides as its own referencing row.
                         1 => {
@@ -1650,7 +1650,7 @@ impl FluorApp<Px> for PhotonApp {
                                 self.compose_edit_of = Some(ts);
                                 self.compose_reply_to = None;
                                 self.selected_msg = None;
-                                self.mark_dirty();
+                                self.core.mark_dirty();
                             }
                         }
                         // RESEND: manually re-fire an undelivered outgoing at its ORIGINAL timestamp (identity preserved — every member dedups + re-ACKs, so this is always safe), in any conversation; a device that cannot reach anyone re-pushes thru the fleet instead.
@@ -1661,7 +1661,7 @@ impl FluorApp<Px> for PhotonApp {
                                 let us = self.core.own_party_id();
                                 let alone = us.is_some_and(|us| self.core.conv_by_id(sci).is_some_and(|v| v.remote_count(&us) == 0));
                                 if alone {
-                                    self.persist_conversation_signalled(sci, vec![ts]);
+                                    self.core.persist_conversation_signalled(sci, vec![ts]);
                                     self.ready_toast = Some(tr(Msg::RewritingVault).into_owned());
                                 } else if self.retransmit_row(sci, ts) {
                                     self.ready_toast = Some(tr(Msg::ResentOnChain).into_owned());
@@ -1727,7 +1727,7 @@ impl FluorApp<Px> for PhotonApp {
                         6 => {
                             self.selected_msg = None;
                             if let Some(ci) = self.core.pair_contact_of(sci) { self.request_wave(super::wave_ui::GrantIntent::Place { ci, beam: false }); }
-                            self.mark_dirty();
+                            self.core.mark_dirty();
                         }
                         // The wave card's recording options: SAVE (blob held → Downloads) or FETCH (missing → ask the fleet), and REPLICATE (a fleet-internal fetch hint so every sibling holds the blob now, not on demand).
                         7 | 8 => {
@@ -1756,16 +1756,16 @@ impl FluorApp<Px> for PhotonApp {
                                     if let Some(conv) = self.core.conv_by_id_mut(sci) {
                                         conv.insert_message_sorted(hint.clone());
                                     }
-                                    self.persist_and_push_rows(sci, std::slice::from_ref(&hint));
+                                    self.core.persist_and_push_rows(sci, std::slice::from_ref(&hint));
                                     self.ready_toast = Some(tr(Msg::ReplicatingToFleet).into_owned());
                                     crate::logf!("WAVE: replicate hint pushed for recording {}…", hex::encode(&hash[..4]));
                                 }
                             }
-                            self.mark_dirty();
+                            self.core.mark_dirty();
                         }
                         _ => {}
                     }
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                     ctx.window.request_redraw();
                 }
                 return EventResponse::Handled;
@@ -1836,14 +1836,14 @@ impl FluorApp<Px> for PhotonApp {
                 if let Some(tb) = self.message_textbox.as_mut() {
                     tb.insert_str(&glyph, ctx.text);
                 }
-                self.mark_dirty();
+                self.core.mark_dirty();
                 ctx.window.request_redraw();
                 return EventResponse::Handled;
             }
             if hit_id != HIT_NONE && hit_id == self.conv_filter_hit {
                 self.conv_filter = self.conv_filter.next();
                 self.selected_msg = None;
-                self.mark_dirty();
+                self.core.mark_dirty();
                 ctx.window.request_redraw();
                 return EventResponse::Handled;
             }
@@ -1874,7 +1874,7 @@ impl FluorApp<Px> for PhotonApp {
                                         self.strip_dismissed = key;
                                     }
                                 }
-                                self.mark_dirty();
+                                self.core.mark_dirty();
                                 ctx.window.request_redraw();
                                 return EventResponse::Handled;
                             }
@@ -1914,7 +1914,7 @@ impl FluorApp<Px> for PhotonApp {
                             if let Some(m) = self.music_play.as_ref().filter(|m| m.hash == v.hash && m.playing()) {
                                 let f = (((ctx.cursor_x as f32) - v.x0) / (v.x1 - v.x0).max(1.0)).clamp(0.0, 1.0); // WHY/PROOF: a drag leaves the bar; the seek holds to its ends
                                 m.seek_frac(f);
-                                self.mark_dirty();
+                                self.core.mark_dirty();
                                 ctx.window.request_redraw();
                                 return EventResponse::Handled;
                             }
@@ -1941,7 +1941,7 @@ impl FluorApp<Px> for PhotonApp {
                     }
                     // A fresh selection (or a close) resets the copy pill to its ready state.
                     self.selected_msg_copied = None;
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                     ctx.window.request_redraw();
                 }
                 return EventResponse::Handled;
@@ -1983,7 +1983,7 @@ impl FluorApp<Px> for PhotonApp {
                 _ => false,
             };
         if typing && self.clear_other_selections(self.focused) {
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
         // Live shift mirror for `on_close_requested` (which has no Context): a shift-held close — the chrome ✕, Alt-F4, anything — means the REAL exit, not the resident hide. Refreshed on every event so the click that lands on the close button has already stamped it.
         self.shift_held = ctx.modifiers.shift_key();
@@ -2017,7 +2017,7 @@ impl FluorApp<Px> for PhotonApp {
             };
         // THE WHEEL is the third narrow case (SCROLL AS A MEMMOVE, 2026-10-06): its every consumer marks what it moves itself — `pane_scroll` (a rigid shift repaints a band over a memmove; a non-rigid one dirties the scene or the layers), the compose-box scroll, the viewer/reader — so the blanket claim here would only force the full repaint the memmove exists to avoid. The first dev build with the memmove shipped WITH this claim still in place: no frame ever qualified, and the skipped layer invalidations left the bg noise standing still under moving rows.
         if !matches!(event, Event::CursorMoved { .. } | Event::MouseWheel { .. }) && !compose_typing {
-            if !self.scene_dirty {
+            if !self.core.scene_dirty {
                 self.dirty_event = match event {
                     Event::CloseRequested => "the event CloseRequested",
                     Event::Resized { .. } => "the event Resized",
@@ -2032,7 +2032,7 @@ impl FluorApp<Px> for PhotonApp {
                     _ => "another event",
                 };
             }
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
         // THE IMAGE VIEWER IS OPSIN'S VIEW: while it is open, pointer, wheel and key events go to it first with the hit id under the cursor. Photon keeps what is photon's — its own Back/Save pills (their ids are not the view's, and a press on them must not start a pan under them), the arrow keys (they step between the conversation's images), Shift+Escape (the real exit). `Close` is the view's Escape asking to leave; an export request from its Save pill is photon's save.
         if let Some(view) = self.viewer.as_mut().and_then(|v| v.view.as_mut()) {
@@ -2061,7 +2061,7 @@ impl FluorApp<Px> for PhotonApp {
                             if export {
                                 self.viewer_save();
                             }
-                            self.mark_dirty();
+                            self.core.mark_dirty();
                             ctx.window.request_redraw();
                             return EventResponse::Handled;
                         }
@@ -2286,7 +2286,7 @@ impl FluorApp<Px> for PhotonApp {
                         r.scroll = (r.scroll - dy * step).max(0.0); // the algorithm: scrolling past the top stops at the top
                         r.hscroll = (r.hscroll - dx * step).max(0.0); // the algorithm: scrolling past the left edge stops there
                     }
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                     ctx.window.request_redraw();
                     return EventResponse::Handled;
                 }
@@ -2335,7 +2335,7 @@ impl FluorApp<Px> for PhotonApp {
                     if crate::is_dev_build() {
                         crate::logf!("SCROLL: fling cut by a press at {} px/frame — renders since the last press: {} memmove, {} full", self.list_fling, self.scroll_frames_hinted, self.scroll_frames_full);
                     }
-                    self.mark_dirty(); // the settle frame the cut fling never reached
+                    self.core.mark_dirty(); // the settle frame the cut fling never reached
                 }
                 self.list_fling = 0;
                 self.fling_recent = [0; 5];
@@ -2400,7 +2400,7 @@ impl FluorApp<Px> for PhotonApp {
                         // A press on a SELECTED, held wave's band picks the playhead up whether or not it is playing yet (the release seeks, and play_recording_from starts playback from there if it wasn't) — the old playing-only gate made seeking impossible on a selected wave that hadn't started (Nick 2026-09-14).
                         if band.held && band.selected && band.contains(px, py) && px >= band.glyph_x1 {
                             self.wave_scrub = Some(WaveScrub { band, frac: band.frac_at(px) });
-                            self.mark_dirty();
+                            self.core.mark_dirty();
                             ctx.window.request_redraw();
                             return EventResponse::Handled;
                         }
@@ -2480,7 +2480,7 @@ impl FluorApp<Px> for PhotonApp {
                                 self.diag_log_inspect = Some((idx, lines));
                                 self.diag_log_follow = false;
                                 self.settings_content_scroll = 0.0; // inspector opens at the TOP of the record
-                                self.mark_dirty();
+                                self.core.mark_dirty();
                                 ctx.window.request_redraw();
                                 return EventResponse::Handled;
                             }
@@ -2512,7 +2512,7 @@ impl FluorApp<Px> for PhotonApp {
                 if let Some(i) = self.keep_sliders.iter().position(|sl| sl.hit_id() == hit_id) {
                     self.keep_drag = Some(i);
                     self.keep_sliders[i].set_value_from_x(ctx.cursor_x as f32);
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                     ctx.window.request_redraw();
                     return EventResponse::Handled;
                 }
@@ -2549,13 +2549,13 @@ impl FluorApp<Px> for PhotonApp {
                 }
                 // A drag that ends with no fling to follow settles now (see the fling's end): one full repaint after memmove frames.
                 if self.drag_px > 0 && self.list_fling == 0 {
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                 }
                 // A keep limit's release is its write edge (keep.rs): the limit lands in the settings and the trim runs once.
                 if let Some(i) = self.keep_drag.take() {
                     self.keep_sliders[i].set_value_from_x(ctx.cursor_x as f32);
                     self.commit_keep_slider(i);
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                     ctx.window.request_redraw();
                 }
                 // Waveform scrub release = THE seek edge: play from the carried fraction (a release anywhere lands where the playhead was carried to — no timer, no debounce).
@@ -2773,7 +2773,7 @@ impl FluorApp<Px> for PhotonApp {
                                 }
                                 self.compose_reply_to = None;
                                 self.compose_react_to = None;
-                                self.mark_dirty();
+                                self.core.mark_dirty();
                                 ctx.window.request_redraw();
                                 return EventResponse::Handled;
                             }
@@ -3041,7 +3041,7 @@ impl FluorApp<Px> for PhotonApp {
                 if matches!(self.state, AppState::Conversation) {
                     // A drop on a BRIDGE (a sibling's shell) is a pigeon: ephemeral, lands in the host's cwd, never a fleet attachment (docs/PT.md spooled receive).
                     if let Some(ci) = self.active_contact().filter(|&ci| self.core.contacts.get(ci).is_some_and(|c| c.is_sibling)) {
-                        self.send_bridge_pigeon(ci, std::path::Path::new(path));
+                        self.core.send_bridge_pigeon(ci, std::path::Path::new(path));
                         ctx.window.request_redraw();
                         return EventResponse::Handled;
                     }
@@ -3075,7 +3075,7 @@ impl FluorApp<Px> for PhotonApp {
                         Ok(bytes) => {
                             self.set_avatar_from_file(bytes);
                             // Force a FULL repaint, not just a redraw request: on macOS the drop arrives during the drag-session teardown and the incremental present can get swallowed — the avatar then only appeared after the next click. Invalidate everything so the post-drop frame rebuilds + re-presents the whole window.
-                            self.mark_dirty();
+                            self.core.mark_dirty();
                             if let Some(chrome) = self.chrome.as_mut() {
                                 chrome.invalidate_bg();
                                 chrome.invalidate_chrome();
@@ -3148,7 +3148,7 @@ impl FluorApp<Px> for PhotonApp {
     }
 
     fn tick(&mut self, ctx: &mut Context) -> bool {
-        self.dirty_before_tick = self.scene_dirty;
+        self.dirty_before_tick = self.core.scene_dirty;
         // Our public IPv4 as the candidate gather judges contacts' addresses by (traverse::our_public_v4): taken from the reflexive addresses we hold, each tick, so every place that learns or forgets them is followed.
         crate::network::traverse::set_our_public(&[self.core.our_reflexive, self.core.our_reflexive_other]);
         // The phonebook keeps our friends first at its cap: told whenever the friend set changes.
@@ -3157,7 +3157,7 @@ impl FluorApp<Px> for PhotonApp {
         let mut dirty_blame: u32 = 0;
         macro_rules! dirty_checkpoint {
             () => {
-                if dirty_blame == 0 && self.scene_dirty && !self.dirty_before_tick {
+                if dirty_blame == 0 && self.core.scene_dirty && !self.dirty_before_tick {
                     dirty_blame = line!();
                 }
             };
@@ -3165,25 +3165,25 @@ impl FluorApp<Px> for PhotonApp {
         let now = Instant::now();
         let mut needs_redraw = false;
         if self.poll_resume_vault() {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // The rows landing after Ready, a conversation at a time (rows_load.rs).
         if self.drain_rows_landed() {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // Marks a draw asked for go to their worker, and each one that lands repaints (a placeholder until then, never a render on this thread).
-        if super::marks_tick(self.event_proxy.clone()) {
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+        if super::marks_tick(self.core.event_proxy.clone()) {
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         if self.presence_probe_tick(now) {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         if self.drafts_tick(now, ctx.text) {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         if self.drain_voice_measure() {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // A missed message rings the taskbar and tray orb in magenta, as the contacts list rings the avatar (Nick 2026-11-08): exactly when a row the list shows wears the ring (unread_rows).
         // An edge of the state the list draws from, pushed once per change; ctx.window reaches the taskbar on Windows and X11, and the tray backends cover the rest.
@@ -3210,11 +3210,11 @@ impl FluorApp<Px> for PhotonApp {
             // The status-bar inset lands from the same listener; the orb and every top-anchored layout follow it (ui::safe_top_px reads the static live, so the layouts are right on the next frame).
             let insets = chrome.set_orb_insets(crate::platform::jni_android::top_inset_px() as f32, crate::platform::jni_android::left_inset_px() as f32);
             if glass {
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
             if insets {
-                self.mark_dirty();
-                { needs_redraw = true; self.note_redraw(); }
+                self.core.mark_dirty();
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
         // Frame fence for the deferred send drain: entries queued during THIS tick's input pass wait until the next one, guaranteeing the pending bubble a rendered frame before the wire half runs.
@@ -3224,22 +3224,22 @@ impl FluorApp<Px> for PhotonApp {
         if crate::storage::vault_sick() && !self.core.vault_degraded {
             self.core.vault_degraded = true;
             self.core.vault_degraded_latched = true;
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // The recovery edge, mirrored back: a writer cleared the latch (a persist succeeded after a failure). Only a LATCH-raised amber clears — a mirror healed at open or a dead open is not undone by a later write. Interaction-free and timer-free: the write itself is the edge.
         if self.core.vault_degraded_latched && !crate::storage::vault_sick() {
             self.core.vault_degraded = false;
             self.core.vault_degraded_latched = false;
             self.ready_toast = Some(tr(Msg::StorageRecovered).into_owned());
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // The lost latch rides the same mirror, one severity up: pruned values or a dead vault open → the RED banner.
         if crate::storage::vault_data_lost() && !self.core.vault_data_lost {
             self.core.vault_data_lost = true;
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Android foreground edges, latched by nativeSetForeground on the Activity main thread and drained here where &mut self lives (2026-08-18). Pause retracts the clearer claim (siblings may ding again — the drop-sweep at their end covers anything that crossed in flight); resume is the same human-is-here edge as a desktop focus gain. When both latched since the last tick (fast pause→resume), apply them in the order that ends at the CURRENT truth.
@@ -3262,7 +3262,7 @@ impl FluorApp<Px> for PhotonApp {
                 let id = crate::types::ConversationId::from_bytes(id);
                 if self.enter_conversation_id(id) {
                     crate::logf!("NOTIFY: tap opened conversation {}", hex::encode(&id.as_bytes()[..4]));
-                    { needs_redraw = true; self.note_redraw(); }
+                    { needs_redraw = true; self.core.note_redraw(); }
                 } else {
                     crate::logf!("NOTIFY: tap named conversation {}, which this device does not hold", hex::encode(&id.as_bytes()[..4]));
                 }
@@ -3282,7 +3282,7 @@ impl FluorApp<Px> for PhotonApp {
                 } else {
                     "NOTIFY: tap opened the Fleet page; the departure request was settled meanwhile"
                 });
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
 
@@ -3336,7 +3336,7 @@ impl FluorApp<Px> for PhotonApp {
             }
             if tombstoned.is_some() {
                 // OFF-THREAD (ticket 2026-09-02): this was the last save_messages call still running synchronously on the UI thread — a delete froze the frame behind an encrypted table write (the delta gate shrank it, but the vault commit is still milliseconds the render loop doesn't have). The async writer's coalescing + quit drain cover it like any other persist.
-                self.persist_conversation_async(sci);
+                self.core.persist_conversation_async(sci);
             }
             if let Some(row) = &tombstoned {
                 // Attachments truly shred: only ROW CONTENT is braid-bound (preserved) — the blob file has no weave duty, so the bytes themselves are deleted (off-thread, below) here and on every device that applies this tombstone, under every name a copy can rest under (`AttachRef::stored_names`).
@@ -3376,12 +3376,12 @@ impl FluorApp<Px> for PhotonApp {
             self.selected_msg = None;
             self.selected_msg_copied = None;
             self.msg_wrap = None; // row set changed — drop the wrap cache outright
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // The core's edges that need no screen (chain replication, the roster's seed push, the phonebook's load, our own record, the fleet sweep): `core_edges`, which the headless tick runs too.
-        self.core_edges(now);
+        self.core.core_edges(now);
 
 
         // IME-inset watch (Android): the surface never resizes for the keyboard, so an inset change arrives with NO resize event — diff it here and relayout the bottom-anchored widgets + repaint. Cheap atomic read per tick.
@@ -3391,8 +3391,8 @@ impl FluorApp<Px> for PhotonApp {
             if ime != self.last_ime_inset {
                 self.last_ime_inset = ime;
                 self.update_widget_layout(ctx);
-                self.mark_dirty();
-                { needs_redraw = true; self.note_redraw(); }
+                self.core.mark_dirty();
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
 
@@ -3407,8 +3407,8 @@ impl FluorApp<Px> for PhotonApp {
             self.lift_below_laid = lift_below;
             self.safe_laid = crate::ui::safe_circle();
             self.update_widget_layout(ctx);
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Android sticky-session freshness: while signed in, on a fresh resume/attest (deadline None) and every jittered 30–60 min after, fire the "ensure" signal — Kotlin reads the sticky and only re-posts if the OS evicted it. Keeps the reinstall-survival capsule alive against Samsung's sticky eviction, cheaply (the read-then-skip means no churn when it's already there). Only overrides an idle signal so a fresh attest's force-post (1) or a nuke (-1) is never clobbered.
@@ -3428,7 +3428,7 @@ impl FluorApp<Px> for PhotonApp {
                 None => self.ready_toast_screen = Some(self.state.clone()),
                 Some(s) if *s != self.state => {
                     self.clear_toast();
-                    { needs_redraw = true; self.note_redraw(); }
+                    { needs_redraw = true; self.core.note_redraw(); }
                 }
                 _ => {}
             }
@@ -3452,7 +3452,7 @@ impl FluorApp<Px> for PhotonApp {
                     // The dirty bg layer makes the frame a whole one, so the host clears the previous screen's hits everywhere before the render (fluor `paint::clear_hits`), and the chrome claims its own (the orb's) at its flatten every frame (until 2026-11-17 the chrome was invalidated here too, only so its re-raster would wipe the map).
                     chrome.invalidate_bg();
                 }
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
             self.last_screen = self.state.clone();
         }
@@ -3466,20 +3466,20 @@ impl FluorApp<Px> for PhotonApp {
                     chrome.set_orb_tint(orb_tint_for(reachable));
                 }
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Freeze / unfreeze the busy widgets (attest field+button while attesting, search box+plus while adding) before anything else this frame — disabled widgets drop out of dispatch via their fluor accessors.
         if self.sync_busy_freeze() {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // The Add machine's edges Photon learns by looking: the AddDevice screen shown or gone by any path (back, orb, an add starting), the fleet key's RAM copy, the BLE beacons heard since the last tick, and its deadline.
         if self.add_tick() {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         if self.join_tick() {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // Pairing v2 beacon scan (docs/pairing-v2.md): scan exactly while the Add machine asks for it (its Radios), diffed per tick so the radio follows its state without scattered call sites.
         // The scanner is identity-agnostic — it collects photon-magic service UUIDs and the machine resolves each to a candidate by keyed tag.
@@ -3516,7 +3516,7 @@ impl FluorApp<Px> for PhotonApp {
                 crate::logf!("NFC: tap read departure request {}: approving", hex::encode(&s[..4]));
                 tapped = None;
                 self.depart_step(fgtw::flow::Event::NfcRead { secret: s });
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
         // NFC instant add: a tapped secret matching a candidate's published commitment IS the proximity and intent proof, so the machine adds with no words typed and no press (a secret matching no candidate changes nothing).
@@ -3524,7 +3524,7 @@ impl FluorApp<Px> for PhotonApp {
             if let Some(s) = tapped {
                 crate::logf!("NFC: tap read secret {}: handed to the add flow", hex::encode(&s[..4]));
                 self.add_step(fgtw::flow::Event::NfcRead { secret: s });
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
 
@@ -3549,7 +3549,7 @@ impl FluorApp<Px> for PhotonApp {
         let stage = crate::network::handle_query::ATTEST_STAGE.load(std::sync::atomic::Ordering::Relaxed);
         if matches!(self.state, AppState::Launch(LaunchState::Attesting)) && stage != self.attest_stage_drawn {
             self.attest_stage_drawn = stage;
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         if !proving && (matches!(self.state, AppState::Launch(LaunchState::Attesting))
             || matches!(self.state, AppState::Searching))
@@ -3560,7 +3560,7 @@ impl FluorApp<Px> for PhotonApp {
             if let Some(chrome) = self.chrome.as_mut() {
                 chrome.invalidate_bg();
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         } else if proving {
             // THE PROOF KEEPS THE CORES AND THE WAVE STILL MOVES (owner 2026-11-30, "the logo animation freezes completely upon attesting"): sixteen frames a second of the attest band alone (the spectrum and the wordmark over it, render.rs), instead of the whole screen at every display frame that made a Pixel's proof five times slower (2026-11-17 above).
             let due = self.attest_band_drawn_at.map_or(true, |t| now.duration_since(t) >= PROVING_FRAME_EVERY);
@@ -3570,7 +3570,7 @@ impl FluorApp<Px> for PhotonApp {
                 self.attest_anim_phase += since * std::f32::consts::TAU;
                 self.attest_anim_phase %= std::f32::consts::TAU;
                 self.attest_band_only = true;
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
 
@@ -3581,7 +3581,7 @@ impl FluorApp<Px> for PhotonApp {
             self.hourglass_rng ^= self.hourglass_rng << 17;
             let wobble = (self.hourglass_rng % 26) as f32 - 12.0; // −12..+13
             self.hourglass_angle = (self.hourglass_angle + wobble).rem_euclid(360.0);
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Answer/Decline pressed on the Android wave notification (backgrounded ring): the action intent latched a flag on the service thread; drain it here on the UI thread that owns the wave state.
@@ -3593,7 +3593,7 @@ impl FluorApp<Px> for PhotonApp {
             } else {
                 self.decline_wave();
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // LIVE DIGITS (Nick 2026-10-01, "doesn't update live"): the wake landed at a digit edge; repaint iff a live reading's text actually changed since the last tick, so the edge lands one frame and a cursor blink in a conversation lands none.
@@ -3607,12 +3607,12 @@ impl FluorApp<Px> for PhotonApp {
                     (true, Some(r)) => {
                         if !r.is_empty() && !self.ring_damage.contains(&r) {
                             self.ring_damage.push(r);
-                            self.note_redraw();
+                            self.core.note_redraw();
                         }
                     }
                     _ => {
                         needs_redraw = true;
-                        self.note_redraw();
+                        self.core.note_redraw();
                     }
                 }
             }
@@ -3624,31 +3624,31 @@ impl FluorApp<Px> for PhotonApp {
             .as_ref()
             .map_or(false, |c| c.phase == crate::wave::WavePhase::Ringing)
         {
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // THE WAVE FIELD repaints every tick while an Active wave owns the screen (field 2026-09-28, "like 1fps": the wakeups flowed at 32/s but only the once-a-second timer below marked the scene, so the ripples moved once a second). The audio is the edge; the tick rate is how often it is shown.
         // Frozen while nobody is looking (unfocused, hidden, or the display off — the proximity blank at the ear included): the once-a-second timer below still keeps the panel honest.
         // Ringing OUT too: our mic ripples from our avatar before they answer (Nick 2026-09-29).
         if !self.wave_minimized && self.core.wave_field_watched() && self.core.active_wave.as_ref().map_or(false, |c| matches!(c.phase, crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // Minimised with a beam flowing: a new picture (every fourth, so a run of them is one repaint) marks the scene for the bar's thumbnail; nothing wakes the tick on a picture, so the 2 Hz wave wake samples this, and the thumbnail moves at most twice a second under someone typing.
         if self.wave_minimized && matches!(self.core.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
             let gen = crate::wave::beam_session::PICTURE_GEN.load(std::sync::atomic::Ordering::Relaxed);
             if gen - self.bar_picture_gen >= 1 << 2 {
                 self.bar_picture_gen = gen;
-                self.mark_dirty();
-                { needs_redraw = true; self.note_redraw(); }
+                self.core.mark_dirty();
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
         // An ACTIVE wave, a pair's or a group's, repaints once a second (field 2026-09-12: the wakeups flowed at 2 Hz but nothing marked the scene, so the timer, the live stats and the path ring froze on their first frame).
         if matches!(self.core.wave_phase(), Some(crate::wave::WavePhase::Active | crate::wave::WavePhase::Outgoing)) {
             if self.last_wave_redraw.map_or(true, |t| now.duration_since(t) >= std::time::Duration::from_secs(1)) {
                 self.last_wave_redraw = Some(now);
-                self.mark_dirty();
-                { needs_redraw = true; self.note_redraw(); }
+                self.core.mark_dirty();
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         } else {
             self.last_wave_redraw = None;
@@ -3710,8 +3710,8 @@ impl FluorApp<Px> for PhotonApp {
                 }
             }
             if spring {
-                self.mark_dirty();
-                { needs_redraw = true; self.note_redraw(); }
+                self.core.mark_dirty();
+                { needs_redraw = true; self.core.note_redraw(); }
                 if let Some(chrome) = self.chrome.as_mut() {
                     chrome.invalidate_bg();
                     chrome.invalidate_chrome();
@@ -3729,8 +3729,8 @@ impl FluorApp<Px> for PhotonApp {
                         break;
                     }
                 }
-                self.mark_dirty();
-                { needs_redraw = true; self.note_redraw(); }
+                self.core.mark_dirty();
+                { needs_redraw = true; self.core.note_redraw(); }
             }
             // THE LIST FLING'S SAMPLER: one sample per FRAME while the finger is down — this frame's accumulated drag delta, zero when it did not move — and the fling is the median of the last five. Frames keep coming at vsync for as long as the touch is down, so a still finger pushes zeros and a lift after a pause carries no fling.
             if self.press_held || self.pointer_down {
@@ -3789,7 +3789,7 @@ impl FluorApp<Px> for PhotonApp {
                     // THE SETTLE FRAME: memmove frames paint only the band, so a row's link tap targets and the like are last-known from its last full paint — one ordinary repaint at rest puts every row's bookkeeping back to truth.
                     // A conversation needs none: its walk lays out every row on the screen on every frame and measures a link its band culled, so each memmove frame leaves the bookkeeping a whole frame would (the render rig holds them equal, 2026-11-22); the contacts list skips the rows its band misses and still settles.
                     if !matches!(self.state, AppState::Conversation) {
-                        self.mark_dirty();
+                        self.core.mark_dirty();
                     }
                     if crate::is_dev_build() {
                         crate::logf!(
@@ -3800,7 +3800,7 @@ impl FluorApp<Px> for PhotonApp {
                 }
                 // `pane_scroll` decided how the frame repaints (a rigid shift, or a dirty scene at a bound) — so the next frame is asked for DIRECTLY, never thru `needs_redraw`: the tick's last line folds that into `scene_dirty`, which is exactly what made every fling frame a full repaint while the drag's frames (asked for by the touch events) rode the memmove (2026-10-06 phone log, checkpoint 3878).
                 ctx.window.request_redraw();
-                self.note_redraw();
+                self.core.note_redraw();
             }
             dirty_checkpoint!();
             // Textbox TEXT-pan spring: any box carried past its scroll bounds closes half the way home each frame, as the panes do (fluor's spring takes the factor; its offset is not whole pixels, so its sub-third-pixel snap ends it). Skip the box still under the finger (the drag owns it until release). Narrow damage — the box's own text_cache_dirty → damage_rect covers the repaint, so no scene_dirty needed.
@@ -3816,7 +3816,7 @@ impl FluorApp<Px> for PhotonApp {
                 }
             }
             if tb_spring {
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
 
@@ -3838,16 +3838,16 @@ impl FluorApp<Px> for PhotonApp {
         // Diagnostics log viewer: drain the off-thread decode / tail-follow the live file (no-op unless the viewer is open on its page). Rows are CONTENT — a change needs the full scene frame, not just a widget-overlay pass.
         dirty_checkpoint!();
         if self.drive_diag_log() {
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Self-update: drain check/apply results, then re-exec if a verified swap landed. The exec MUST happen here on the main thread, outside every borrow — the process image is replaced in place (unix) or handed off (windows), so nothing after it runs.
         // Update events (progress bar, channel states, status lines) are all page CONTENT — without scene_dirty the redraw runs but the dirty-gated content pass skips the page, so the bar painted its empty track once and froze (observed).
         dirty_checkpoint!();
         if self.drain_update_events() {
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // Keep-transcode results: a finished N-channel recording mints its `wave.audio` row here (off-thread transcode posted back over the channel).
         self.drain_wave_env_wants();
@@ -3855,9 +3855,9 @@ impl FluorApp<Px> for PhotonApp {
         if let Some(m) = self.music_play.as_ref() {
             if m.done() {
                 self.music_play = None;
-                self.mark_dirty();
+                self.core.mark_dirty();
             } else if m.playing() {
-                self.mark_dirty();
+                self.core.mark_dirty();
             }
         }
         dirty_checkpoint!();
@@ -3866,29 +3866,29 @@ impl FluorApp<Px> for PhotonApp {
         }
         // The core's own channels (holdings, the alias, the space, retention, bonds, a kept wave's row, route reports): drained in `drain_core_channels`, which the headless tick runs too.
         if self.drain_core_channels() {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
             ctx.window.request_redraw();
         }
         // Bonds edits go out on the edge of leaving the page (molecules.rs).
         self.commit_bonds_if_left();
         if self.drain_wave_env() {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         if self.drain_wave_export() {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // Release's typed handle: its proof is in, and the Depart machine decides (sent, held for the copies, or the mismatch said).
         let release_verdict = self.release_verify.as_ref().and_then(|(rx, hold)| rx.try_recv().ok().map(|p| (p, *hold)));
         if let Some((proof, hold)) = release_verdict {
             self.release_verify = None;
             self.release_unbind(proof, hold);
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // A shred's typed handle: its proof is in, and matched it carries the shred out.
         if self.security_verify_drain() {
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // Auto-attest arm/disarm: apply the off-thread handle-proof verdict (spawned on the confirm click). Done here on the main thread so set_unattended's vault write, the checkbox, and focus stay UI-thread. Compute the verdict first so `self` isn't borrowed while we mutate it.
         let unattended_verdict = self
@@ -3913,8 +3913,8 @@ impl FluorApp<Px> for PhotonApp {
             } else {
                 self.unattended_confirm_failed = true;
             }
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // The swap waits out a live wave, group wave or ceremony (update_swap_blocked, Nick 2026-11-04): the new binary is on disk and verified, so the wave's end is the edge that lets it go.
         if let Some(blocker) = self.core.update_reexec.as_ref().filter(|_| !self.update_pressed).and_then(|_| self.update_swap_blocker()) {
@@ -3971,8 +3971,8 @@ impl FluorApp<Px> for PhotonApp {
         dirty_checkpoint!();
         if compose_lines != self.painted_compose_lines {
             self.painted_compose_lines = compose_lines;
-            self.mark_dirty();
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.mark_dirty();
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         {
@@ -3993,7 +3993,7 @@ impl FluorApp<Px> for PhotonApp {
             let storm = self.tick_stat_dirty as f32 / secs > 30.0;
             if (secs >= 5.0 && storm) || secs >= 30.0 {
                 if storm {
-                    let why = format!("{:?}", self.redraw_why);
+                    let why = format!("{:?}", self.core.redraw_why);
                     crate::logf!("PERF: redraw storm — {} ticks/s, {} dirty/s, asked at lines {}", (self.tick_stat_n as f32 / secs).round() as u32, (self.tick_stat_dirty as f32 / secs).round() as u32, why);
                 }
                 // TICK PROFILE every 30 s: the sections' average cost per tick, largest first, anything over a tenth of a millisecond.
@@ -4007,7 +4007,7 @@ impl FluorApp<Px> for PhotonApp {
                 }
                 self.tick_stat_n = 0;
                 self.tick_stat_dirty = 0;
-                self.redraw_why.clear();
+                self.core.redraw_why.clear();
                 self.whole_frames_logged = 0;
                 self.hint_refusals_logged = 0;
                 self.tick_stat_at = Some(now);
@@ -4017,12 +4017,12 @@ impl FluorApp<Px> for PhotonApp {
         // Content-flavoured redraws dirty the scene (full-viewport frame); a pure blinkey flip stays out so its frame narrows to the textbox's own damage rect.
         // A handler that marked the scene dirty during this tick without raising `needs_redraw` (an invitation parked by a deferred control row) still owes the screen a frame: without one the Ready list sat stale until the next tap (Nick 2026-10-25).
         // A change the service tick made between frames counts too (see `scene_owed`): it was already dirty when this tick began, so the raised-this-tick test alone misses it.
-        let raised = (self.scene_dirty && !self.dirty_before_tick) || std::mem::take(&mut self.scene_owed);
-        self.scene_dirty |= needs_redraw;
+        let raised = (self.core.scene_dirty && !self.dirty_before_tick) || std::mem::take(&mut self.scene_owed);
+        self.core.scene_dirty |= needs_redraw;
         // Every source names itself (`mark_dirty`, `note_redraw`, `dirty_from`); one that did not is named here, at the tick's end, so the idle whole-frame log never reads an empty list and the gap is plain in the log.
-        if self.scene_dirty && !self.dirty_before_tick && self.frame_why.is_empty() && self.dirty_event.is_empty() {
+        if self.core.scene_dirty && !self.dirty_before_tick && self.core.frame_why.is_empty() && self.dirty_event.is_empty() {
             crate::log("RENDER: the scene was marked dirty this tick by a source that named no line (named as the tick's end)");
-            self.note_redraw();
+            self.core.note_redraw();
         }
         // The contacts screen's title (people online) set here, before the frame's damage: a changed count dirties the chrome alone, and its band is the frame (render.rs ready_title).
         let title_redraw = if matches!(self.state, AppState::Ready) && !self.wave_screen() {
@@ -4061,7 +4061,7 @@ impl FluorApp<Px> for PhotonApp {
                 _ => 0,
             };
             // A ring owed a frame is at the place the last frame drew it, which a move has just carried away: the moved frame is drawn whole.
-            let quiet = !self.scene_dirty && !chord && !chrome_dirty && self.ring_damage.is_empty() && want != 0 && self.viewer.is_none() && self.reader.is_none() && !self.wave_screen();
+            let quiet = !self.core.scene_dirty && !chord && !chrome_dirty && self.ring_damage.is_empty() && want != 0 && self.viewer.is_none() && self.reader.is_none() && !self.wave_screen();
             // The contacts' filters' slat (a safe circle) is carried by the move while it moves with the list; otherwise it is drawn again where it sat and where the move took it, and a move longer than the slat leaves a gap between the two that its new place may fall in, so that frame is drawn whole.
             let slat = match (want == 2 && crate::ui::safe_circle().is_some(), self.ready_slat_rect) {
                 (true, Some(r)) => {
@@ -4117,10 +4117,10 @@ impl FluorApp<Px> for PhotonApp {
             if self.hint_refusals_logged < 6 && crate::is_dev_build() {
                 self.hint_refusals_logged += 1;
                 let pane = self.last_pane.as_ref().map(|(t, r, o)| format!("pane {} {}..{} with {} overlays", t, r.y0, r.y1, o.len())).unwrap_or_else(|| "no pane recorded".to_string());
-                let why = format!("{:?}", self.redraw_why);
+                let why = format!("{:?}", self.core.redraw_why);
                 crate::logf!(
                     "SCROLL: memmove hint refused for a {} px shift — scene_dirty {} (already set before the tick: {}, first tick checkpoint to see it: line {}), chord {}, chrome_dirty {}, screen {}, viewer {}, wave {}, fling {}; {}; redraw asks at lines {}",
-                    shift, self.scene_dirty, self.dirty_before_tick, self.dirty_blame_line, chord, chrome_dirty, want, self.viewer.is_some() || self.reader.is_some(), self.wave_screen(), self.list_fling, pane, why
+                    shift, self.core.scene_dirty, self.dirty_before_tick, self.dirty_blame_line, chord, chrome_dirty, want, self.viewer.is_some() || self.reader.is_some(), self.wave_screen(), self.list_fling, pane, why
                 );
             }
             return Some(PixelRect::new(0, 0, vw, vh));
@@ -4128,7 +4128,7 @@ impl FluorApp<Px> for PhotonApp {
         // The noise moved with no memmove to carry it (a move the hint refused was made whole above): the whole frame, so it moves everywhere at once.
         let noise_moved = noise_want != self.noise_drawn;
         // THE PAGES' BAND (ferros, the title arc): a frame whose only change is the turn (a finger across a page, or its snap) moves the titles on their arc and the page bodies beside each other, and nothing above the header or below the body's floor, so the orb, the helm's corners and the rest keep their pixels.
-        if self.slide_dirty && !self.scene_dirty && !chord && !noise_moved && self.title_arc_screen() && !self.chrome.as_ref().is_some_and(|c| c.damage_rect().is_some()) {
+        if self.slide_dirty && !self.core.scene_dirty && !chord && !noise_moved && self.title_arc_screen() && !self.chrome.as_ref().is_some_and(|c| c.damage_rect().is_some()) {
             let sl = SettingsLayout::compute(&viewport);
             // The header's top is the orb's bottom and the body's floor is the frame's height less the circle's floor, which is never negative (safe_layout): both rows of the frame.
             let mut dmg = PixelRect::new(0, sl.header.y as usize, vw, sl.content.bottom() as usize);
@@ -4140,9 +4140,9 @@ impl FluorApp<Px> for PhotonApp {
             });
             return Some(dmg);
         }
-        if self.scene_dirty || chord || noise_moved {
+        if self.core.scene_dirty || chord || noise_moved {
             // The idle whole-frame hunt: name where this frame's dirty came from, a few times per stats window.
-            if self.scene_dirty && self.whole_frames_logged < 4 && crate::is_dev_build() {
+            if self.core.scene_dirty && self.whole_frames_logged < 4 && crate::is_dev_build() {
                 self.whole_frames_logged += 1;
                 let from = if self.dirty_after_render {
                     "the previous render left it set".to_string()
@@ -4153,17 +4153,17 @@ impl FluorApp<Px> for PhotonApp {
                 } else {
                     "this tick".to_string()
                 };
-                let (screen, asks) = (format!("{:?}", self.state), format!("{:?}", self.frame_why));
+                let (screen, asks) = (format!("{:?}", self.state), format!("{:?}", self.core.frame_why));
                 crate::logf!(
                     "RENDER: whole frame on {} — scene_dirty from {}; first tick checkpoint to see it: line {}; redraw asks since the last frame at lines {}",
                     screen, from, self.dirty_blame_line, asks
                 );
             }
-            if !self.scene_dirty && chord && self.whole_frames_logged < 4 && crate::is_dev_build() {
+            if !self.core.scene_dirty && chord && self.whole_frames_logged < 4 && crate::is_dev_build() {
                 self.whole_frames_logged += 1;
                 crate::log("RENDER: whole frame for the chord hint (held or just released)");
             }
-            if !self.scene_dirty && !chord && self.whole_frames_logged < 4 && crate::is_dev_build() {
+            if !self.core.scene_dirty && !chord && self.whole_frames_logged < 4 && crate::is_dev_build() {
                 self.whole_frames_logged += 1;
                 crate::logf!("RENDER: whole frame on {} — the background moved from {} to {} with no memmove to carry it", format!("{:?}", self.state), format!("{:?}", self.noise_drawn), format!("{:?}", noise_want));
             }
@@ -4515,7 +4515,7 @@ impl PhotonApp {
                         tb.scroll_by(px);
                     }
                     self.compose_fling = if self.pointer_down && self.drag_select_hit == compose_id { px.round() as i32 } else { 0 };
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                     ctx.window.request_redraw();
                     return EventResponse::Handled;
                 }
@@ -4643,7 +4643,7 @@ impl PhotonApp {
                             self.conv_topbar_off = off;
                             // The blind's slats move with the header, not with the list: a frame where they moved is an ordinary repaint; a frame where only the list moved rides the memmove.
                             if !rigid {
-                                self.mark_dirty();
+                                self.core.mark_dirty();
                             }
                         }
                     }
@@ -4748,6 +4748,7 @@ impl PhotonApp {
     pub(super) fn core_init(&mut self) {
         // HandleQuery: device keypair is derived deterministically from the machine fingerprint (NEVER stored to disk — same machine yields the same keypair so attestations are reproducible across restarts). HandleQuery owns the UDP socket + sends/receives FGTW packets; an empty PeerStore wires the transport so query packets have somewhere to fan out to. The proxy expect is structurally safe: fluor's host calls `set_event_proxy` BEFORE `init` (see `run_app` in fluor/src/host/app.rs) and the lifeline sets it before core_init, so `event_proxy` is always `Some` here.
         let proxy = self
+            .core
             .event_proxy
             .as_ref()
             .expect("event_proxy must be set before init (host contract)");
@@ -5001,7 +5002,7 @@ impl PhotonApp {
     pub(super) fn show_opening(&mut self) {
         if matches!(self.state, AppState::Launch(_)) {
             self.state = AppState::Launch(LaunchState::Opening);
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
     }
 
@@ -5051,7 +5052,7 @@ impl PhotonApp {
                         let t_phase = std::time::Instant::now();
                         self.core.contacts = loaded_contacts;
                         // Every contact's mark, and ours, rendered once at 256 off this thread (the owner 2026-11-17: rendered at the mint, locally, never again).
-                        super::prewarm_marks(self.core.contacts.iter().map(|c| super::proof_gradient_seed(&c.handle_proof)).chain(self.core.our_handle_proof().map(|hp| super::proof_gradient_seed(&hp))).collect(), self.event_proxy.clone());
+                        super::prewarm_marks(self.core.contacts.iter().map(|c| super::proof_gradient_seed(&c.handle_proof)).chain(self.core.our_handle_proof().map(|hp| super::proof_gradient_seed(&hp))).collect(), self.core.event_proxy.clone());
                         self.apply_locked_set();
                         for c in self.core.contacts.iter_mut() {
                             if let Some((
@@ -5209,7 +5210,7 @@ impl PhotonApp {
                         }
                         // OLD-SELF IMPORT — MIGRATION-EXPIRES: 2027-02-01 (Nick 2026-10-27: "that import of old will be english only and version out in 12 versions, no reason to keep old non atoms around in the code"); grep the tag to find every piece.
                         // The old self conversation, after the atoms: founded in place as one when it holds a photon and is none yet (found_self_atom).
-                        self.adopt_old_self_conversation(&s);
+                        self.core.adopt_old_self_conversation(&s);
                         for offer in crate::storage::molecule::load_all_offers(&s) {
                             if !self.core.bond_offers.iter().any(|o| o.molecule_id == offer.molecule_id) {
                                 self.core.bond_offers.push(offer);
@@ -5234,9 +5235,9 @@ impl PhotonApp {
                         }
                         hps.sort_unstable();
                         hps.dedup();
-                        self.spawn_contact_fleet_refresh(hps);
+                        self.core.spawn_contact_fleet_refresh(hps);
                         // The members of our groups we never friended fold too: their devices live in RAM only (molecules.rs fold_molecule_members).
-                        self.fold_molecule_members("resume load");
+                        self.core.fold_molecule_members("resume load");
                         let ms_chains = t_phase.elapsed().as_millis();
                         // Rehydrate each contact's saved ephemeral keypairs from disk (~588KB each). load_contact_state deliberately doesn't pull these (they're huge and live in a separate vault key), so without this every resume re-runs the McEliece-heavy keygen below — which is what froze the UI on launch. Loading the persisted keypairs makes the re-key filter a no-op for contacts that already have them, so keygen only fires for genuinely keyless Pending ones.
                         // Complete contacts are SKIPPED: their ceremony sealed, the chains carry the conversation, and every live path that could want keys again (peer-lost-chains re-key, reclutch) mints a fresh round anyway — so ~588KB per settled contact was pure frame-one tax (the bulk of the field's 1.2s resume, 2026-08-12).
@@ -5268,7 +5269,7 @@ impl PhotonApp {
                         self.merge_people();
                         // The alias's device list as kept, so its devices are siblings before the network answers; then the settle (the list joined, and on the desktop and Android the person key and binding) runs off the UI thread.
                         self.core.load_alias_list();
-                        self.refresh_alias_pairs();
+                        self.core.refresh_alias_pairs();
                         if self.core.photon_keys.as_ref().is_some_and(|k| k.legacy_seed.is_none()) {
                             self.reconcile_fleet_siblings(&[]);
                         }
@@ -5346,7 +5347,7 @@ impl PhotonApp {
             // Kick presence immediately for the just-loaded contacts so their online rings reflect reality without waiting for the FGTW round-trip.
             self.ping_contacts();
             // Signed in from local state: the hub subscription starts here too, not only on an online attest (2026-11-19: v155's release notice reached no device that had resumed locally, because nothing had subscribed).
-            self.spawn_fleet_event_sub();
+            self.core.spawn_fleet_event_sub();
     }
 
     /// Polls the vault-open worker; true when the resume finished this tick (a frame is owed).
@@ -5385,7 +5386,7 @@ impl PhotonApp {
         }) else { return };
         if self.wave_playback.is_some() && self.wave_playback_hash == Some(hash) {
             self.wave_playback = None;
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
     }
 }

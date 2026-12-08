@@ -10,30 +10,27 @@ impl super::app_core::Core {
     fn release_peer(&self, device: &[u8; 32]) -> bool {
         self.contacts.iter().any(|c| c.knows_device(device) && !(c.is_sibling && c.locked_out))
     }
-}
-
-impl PhotonApp {
 
     /// A peer handed us a release manifest: from a device we know, not the copy we hold and not one already being checked, it is verified off this thread (every release egg, release rows, a stamp not ahead of now).
     pub(super) fn release_told(&mut self, manifest: Vec<u8>, sender: [u8; 32]) {
-        if !self.core.release_peer(&sender) {
+        if !self.release_peer(&sender) {
             crate::logf!("RELEASE: a manifest from {}, a device we do not know — dropped unread", crate::fp(&sender));
             return;
         }
         let hash = *blake3::hash(&manifest).as_bytes();
-        if self.core.peer_release.holds_hash(&hash) {
+        if self.peer_release.holds_hash(&hash) {
             // The copy we hold: the giver holds it too, so it is never handed back.
-            let stamp = self.core.peer_release.held().map(|h| h.stamp);
+            let stamp = self.peer_release.held().map(|h| h.stamp);
             if let Some(stamp) = stamp {
-                self.core.peer_release.heard(sender, ReleaseClaim::Holds(stamp));
+                self.peer_release.heard(sender, ReleaseClaim::Holds(stamp));
             }
             return;
         }
-        if self.core.peer_release_verifying.contains(&hash) {
+        if self.peer_release_verifying.contains(&hash) {
             return;
         }
-        self.core.peer_release_verifying.push(hash);
-        let tx = self.core.update_sender();
+        self.peer_release_verifying.push(hash);
+        let tx = self.update_sender();
         let wake = self.event_proxy.clone();
         std::thread::spawn(move || {
             let result = crate::network::peer_release::verify(&manifest, vsf::eagle_time_oscillations());
@@ -44,9 +41,6 @@ impl PhotonApp {
         });
     }
 
-}
-
-impl super::app_core::Core {
     /// A release manifest checked off this thread: a refused one is logged and dropped (never held, never passed on); a verified one is taken, and one newer than ours is held, claimed in our pongs, passed on, and may make the update check due.
     pub(super) fn take_release_checked(&mut self, hash: [u8; 32], from: Option<[u8; 32]>, result: Result<HeldRelease, String>) {
         self.peer_release_verifying.retain(|h| *h != hash);

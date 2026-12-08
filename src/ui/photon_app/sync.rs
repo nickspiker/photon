@@ -152,7 +152,7 @@ impl PhotonApp {
             "PRESENCE: {} — no answer one second after opening the conversation, showing offline (the next pong flips it back)",
             crate::fp(&contact.handle_proof)
         );
-        self.mark_dirty();
+        self.core.mark_dirty();
         true
     }
 
@@ -483,7 +483,7 @@ impl PhotonApp {
         #[cfg(target_os = "android")]
         if let Some((project, token)) = crate::platform::jni_android::fcm_bell() {
             let bell = format!("fcm:{}:{}", project, token);
-            if self.published_bell.as_deref() != Some(bell.as_str()) {
+            if self.core.published_bell.as_deref() != Some(bell.as_str()) {
                 if let (Some(kp), Some(session)) =
                     (self.core.device_keypair.as_ref(), self.core.session.as_ref())
                 {
@@ -492,7 +492,7 @@ impl PhotonApp {
                         session.handle_proof,
                         vec![bell.clone()],
                     );
-                    self.published_bell = Some(bell);
+                    self.core.published_bell = Some(bell);
                 }
             }
         }
@@ -630,40 +630,34 @@ impl super::app_core::Core {
             }
         }
     }
-}
-
-impl PhotonApp {
 
     /// THE MUTUALITY EDGE, one place: they have added us too — heard as their knock on this device, or adopted from the fleet roster because another of our devices heard it (2026-10-29: Josh knocked one desktop while the MacBook owned the ceremony, and the handshake waited forever).
     /// Records it, arms the ceremony the way a knock always has (keygen when none is held or running), and saves the contact; returns whether consent was new.
     pub(super) fn consent_confirmed(&mut self, ci: usize, via: &str) -> bool {
-        if self.core.contacts[ci].consent_mutual {
+        if self.contacts[ci].consent_mutual {
             return false;
         }
-        self.core.contacts[ci].consent_mutual = true;
-        crate::logf!("CONSENT: mutual add confirmed with {} ({}) — arming the ceremony", crate::fp(&self.core.contacts[ci].handle_proof), via);
-        let us = self.core.own_party_id();
+        self.contacts[ci].consent_mutual = true;
+        crate::logf!("CONSENT: mutual add confirmed with {} ({}) — arming the ceremony", crate::fp(&self.contacts[ci].handle_proof), via);
+        let us = self.own_party_id();
         // On the alias alone the consent is recorded and no ceremony arms (the keygen pick's gate, conversation.rs): a friend's ceremony there waits for the friend CLUTCH on the alias.
-        let may_start = super::alias::ceremony_may_start(self.core.alias_alone(), self.core.contacts[ci].is_sibling);
+        let may_start = super::alias::ceremony_may_start(self.alias_alone(), self.contacts[ci].is_sibling);
         if let Some(us) = us.filter(|_| may_start) {
-            if self.core.contacts[ci].clutch_our_keypairs.is_none() && !self.core.contacts[ci].clutch_keygen_in_progress {
-                let (id, them) = (self.core.contacts[ci].id.clone(), self.core.contacts[ci].handle_hash);
-                self.core.contacts[ci].clutch_keygen_in_progress = true;
+            if self.contacts[ci].clutch_our_keypairs.is_none() && !self.contacts[ci].clutch_keygen_in_progress {
+                let (id, them) = (self.contacts[ci].id.clone(), self.contacts[ci].handle_hash);
+                self.contacts[ci].clutch_keygen_in_progress = true;
                 let progress = self.spawn_clutch_keygen(id, us, them);
-                self.core.contacts[ci].clutch_keygen_progress = Some(progress);
+                self.contacts[ci].clutch_keygen_progress = Some(progress);
             }
         }
-        if let Some(storage) = self.core.storage.as_ref() {
-            if let Err(e) = crate::storage::contacts::save_contact(&self.core.contacts[ci], storage) {
+        if let Some(storage) = self.storage.as_ref() {
+            if let Err(e) = crate::storage::contacts::save_contact(&self.contacts[ci], storage) {
                 crate::logf!("CONSENT: contact save failed: {}", e);
             }
         }
         true
     }
 
-}
-
-impl super::app_core::Core {
     /// Send the consent KNOCK at a contact we added (2026-08-25): the few-hundred-byte signed intent frame that replaced the 548KB offer as the opening move — no key material travels until the add is reciprocated. Direct + relay like every small ceremony frame; loss is covered by the once-per-session re-knock on presence edges and, ultimately, by the peer's own add (the later adder initiates).
     pub(super) fn send_friend_knock(&mut self, ci: usize) {
         self.send_friend_knock_gated(ci, false);
@@ -1033,7 +1027,7 @@ impl PhotonApp {
                 msg.bridge_exit = Some(-1);
                 msg.bridge_seq = u64::MAX;
                 conv.insert_message_sorted(msg);
-                self.mark_dirty();
+                self.core.mark_dirty();
                 crate::logf!("BRIDGE: command at eagle_time {} given up — prompt released", t);
             }
             if self.core.bridge_int.map_or(false, |(t0, _)| t0 == t) {
@@ -1105,44 +1099,38 @@ impl super::app_core::Core {
                     || c.bond_id(&our_pid).is_some_and(|b| b.token() == *token))
         })
     }
-}
-
-impl PhotonApp {
 
     /// The COMPLETE-WITHOUT-CHAINS re-key: discard the lying Complete state and open a fresh ceremony. Two callers, both evidence-gated: the no-siblings immediate heal (single-device wipe), and the all-live-siblings-answered-miss verdict from chain_pull (the fleet truly holds nothing). Callers log the WHY; this is the mechanism only.
     pub(super) fn rekey_without_chains(&mut self, ci: usize) {
-        let Some(us) = self.core.own_party_id()
+        let Some(us) = self.own_party_id()
         else {
             return;
         };
         // Never a friend's re-key on the alias alone: its chains come from its siblings, and a lie of Complete here is theirs to answer, never a fresh ceremony at the friend.
-        if !super::alias::ceremony_may_start(self.core.alias_alone(), self.core.contacts[ci].is_sibling) {
-            crate::logf!("CLUTCH: no re-key of {} on the alias alone — its chains come from our siblings", crate::fp(&self.core.contacts[ci].handle_proof));
+        if !super::alias::ceremony_may_start(self.alias_alone(), self.contacts[ci].is_sibling) {
+            crate::logf!("CLUTCH: no re-key of {} on the alias alone — its chains come from our siblings", crate::fp(&self.contacts[ci].handle_proof));
             return;
         }
-        let them = self.core.contacts[ci].handle_hash;
-        let id = self.core.contacts[ci].id.clone();
-        self.core.contacts[ci].discard_clutch_round();
+        let them = self.contacts[ci].handle_hash;
+        let id = self.contacts[ci].id.clone();
+        self.contacts[ci].discard_clutch_round();
         // A friend's re-key is the BOND's (docs/conversations.md §7): a conversation whose keys we hold stays named.
-        let keep_conversation = !self.core.contacts[ci].is_sibling && self.core.contacts[ci].friendship_id.is_some_and(|f| self.core.friendship_chains.iter().any(|(id, _)| *id == f));
+        let keep_conversation = !self.contacts[ci].is_sibling && self.contacts[ci].friendship_id.is_some_and(|f| self.friendship_chains.iter().any(|(id, _)| *id == f));
         if !keep_conversation {
-            self.core.contacts[ci].friendship_id = None;
+            self.contacts[ci].friendship_id = None;
         }
-        self.core.contacts[ci].init_clutch_slots(us);
-        self.core.contacts[ci].clutch_keygen_in_progress = true;
+        self.contacts[ci].init_clutch_slots(us);
+        self.contacts[ci].clutch_keygen_in_progress = true;
         let progress = self.spawn_clutch_keygen(id, us, them);
-        self.core.contacts[ci].clutch_keygen_progress = Some(progress);
-        if let Some(storage) = self.core.storage.as_ref() {
-            let snapshot = self.core.contacts[ci].clone();
+        self.contacts[ci].clutch_keygen_progress = Some(progress);
+        if let Some(storage) = self.storage.as_ref() {
+            let snapshot = self.contacts[ci].clone();
             if let Err(e) = crate::storage::contacts::save_contact(&snapshot, storage) {
                 crate::logf!("CLUTCH: re-key contact save failed: {}", e);
             }
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// Fleet chain replication, the PUSH half ("if another device is ahead, I just catch up" — the catch-up is the ChainSyncReceived adopt arm). Per tick: any FRIEND chain whose mutated_osc is newer than the last push ships to EVERY sibling as a fleet-sealed chain_sync frame (canonical chains VSF bytes, kete-sealed under the fleet key, device-signed). Sibling 1:1 chains never replicate (device-pair-local by definition). The receiving sibling adopts iff the stamp is newer than its copy — so after any device advances a friendship (send ACK, receive), the whole fleet converges on the new head within transport latency, and any device can transmit next. Concurrent same-instant sends from two devices can still fork the braid (the §14 linearizer is the real serializer); catch-up shrinks that window to transport latency, and the fork-repair machinery (reset + re-key streak) is the backstop.
     /// ALIAS SIBLINGS TOO (the owner 2026-11-18: "Yes, friendship keys get copied to every device"): a Photon of ours outside the fleet (a ferros one) gets every frame sealed under the pair secret our sibling ceremony made with it (alias_seal_key), one frame per alias sibling, and a fleet member serves it every friendship whole when its pair secret is first read and each time it comes online (alias_chains_owed).
     /// A device dropped from the alias's list loses its sibling row, its place in `alias_pairs` and so every frame; what it already holds still reads each friendship's current era (its lane root derives every lane of it, its history key opens that era's pages) until that friendship re-keys.

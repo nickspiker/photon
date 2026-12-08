@@ -40,7 +40,7 @@ impl PhotonApp {
         // Preview worker finished → flip the Play/Stop pill back (one atomic read when idle).
         self.tick_playback_done();
         // One-shot: recover waves a crash left mid-keep (flag-guarded; a bool check per tick after).
-        self.recover_orphan_waves();
+        self.core.recover_orphan_waves();
         // A finished audio calibration posts its profile here (rare; empty = one mutex).
         timed_drain!("audio_cal", self.drain_audio_cal());
         timed_drain!("avatar", self.drain_avatar_downloads());
@@ -83,7 +83,7 @@ impl PhotonApp {
                 self.own_avatar_row = None;
                 self.device_avatar_scaled = None;
                 self.device_avatar_scaled_diameter = 0;
-                self.mark_dirty();
+                self.core.mark_dirty();
                 self.avatar_set_rx = None;
                 crate::log("avatar picker: display pixels installed");
             }
@@ -107,7 +107,7 @@ impl PhotonApp {
             self.core.clock_last_check = Some(std::time::Instant::now());
             crate::log("Clock: re-verifying via nunc consensus (jump edge or hourly refresh)");
             #[cfg(not(target_os = "android"))]
-            if let Some(proxy) = self.event_proxy.clone() {
+            if let Some(proxy) = self.core.event_proxy.clone() {
                 crate::network::spawn_clock_check(self.core.clock_check_tx.clone(), Some(proxy));
             }
             #[cfg(target_os = "android")]
@@ -170,8 +170,8 @@ impl PhotonApp {
             for plan in plans {
                 match plan {
                     // Cache-first background load; never hits the network for an already-cached avatar.
-                    AvatarPlan::LocalCached { ci } => self.spawn_avatar_download(ci),
-                    AvatarPlan::FgtwOnly { ci } => self.spawn_avatar_download(ci),
+                    AvatarPlan::LocalCached { ci } => self.core.spawn_avatar_download(ci),
+                    AvatarPlan::FgtwOnly { ci } => self.core.spawn_avatar_download(ci),
                     AvatarPlan::P2pThenFgtw {
                         peer_addr,
                         recipient_pubkey,
@@ -183,7 +183,7 @@ impl PhotonApp {
                         }
                         // Asked, but the peer hasn't answered within the window — fall back to FGTW (dedup'd by avatar_dl_started, so this fires at most once per peer).
                         Some(sent_at) if now - sent_at > AVATAR_P2P_FALLBACK_OSC => {
-                            self.spawn_avatar_download(ci);
+                            self.core.spawn_avatar_download(ci);
                         }
                         // Asked recently — still waiting on the peer; do nothing this tick.
                         Some(_) => {}
@@ -1732,7 +1732,7 @@ impl PhotonApp {
                         };
                         let their_last_plaintext = chains.last_plaintext(&lane).to_vec();
                         let tx = self.core.braid_rx_tx.clone();
-                        let wake = self.event_proxy.clone();
+                        let wake = self.core.event_proxy.clone();
                         queue_job(&self.core.braid_job_tx, move || {
                             use crate::crypto::chain::{
                                 decrypt_layers, derive_salt, generate_scratch, CURRENT_KEY_INDEX,
@@ -2765,7 +2765,7 @@ impl PhotonApp {
 
                     // Spawn re-key keygen after releasing mutable borrow
                     if let Some((contact_id, their_handle_hash)) = rekey_request {
-                        let progress = self.spawn_clutch_keygen(contact_id.clone(), our_identity_seed, their_handle_hash);
+                        let progress = self.core.spawn_clutch_keygen(contact_id.clone(), our_identity_seed, their_handle_hash);
                         if let Some(c) = self.core.contacts.iter_mut().find(|c| c.id == contact_id) {
                             c.clutch_keygen_progress = Some(progress);
                         }
@@ -2775,7 +2775,7 @@ impl PhotonApp {
                     if let Some((contact_id, offer, ceremony_id, conv_token, peer_addr)) =
                         kem_encap_spawn
                     {
-                        self.spawn_clutch_kem_encap(
+                        self.core.spawn_clutch_kem_encap(
                             contact_id,
                             offer,
                             ceremony_id,
@@ -4300,7 +4300,7 @@ impl PhotonApp {
                     }
                     // OFF-THREAD: the kete open + VSF decode ran inline — 17KB+ per lane, and a fresh sibling join repushes EVERY friendship at once (an adopt storm on the render thread). The worker opens and decodes; the adopt (cheap position compares) runs in drain_chain_syncs.
                     let tx = self.core.chain_sync_opened_tx.clone();
-                    let wake = self.event_proxy.clone();
+                    let wake = self.core.event_proxy.clone();
                     queue_job(&self.core.seal_job_tx, move || {
                         let Some(plain) = super::sync::open_chain_sync(&sealed, &keys) else {
                             crate::log("CHAIN-SYNC: blob failed to open under the pair key or the epoch chain_sync key — dropped (stale epoch?)");
@@ -4950,7 +4950,7 @@ impl PhotonApp {
                     if let (Some(key), true) = (key, routable) {
                         // OFF-THREAD: opening the sealed page (kete over up to MAX_PAGE_BYTES) ran inline here — 210-485ms per page in the field (2026-08-08), the largest single status-arm stall. The worker only decrypts and posts back; EVERY gate that reads mutable state (in-flight rid match, sibling trust, contact indexes) lives in drain_history_pages, evaluated against current state instead of a dispatch-time snapshot.
                         let tx = self.core.hist_opened_tx.clone();
-                        let wake = self.event_proxy.clone();
+                        let wake = self.core.event_proxy.clone();
                         let open_key_fp: [u8; 4] =
                             blake3::hash(&key).as_bytes()[..4].try_into().unwrap();
                         let sealer_fp_str = sealer_key_fp
@@ -5724,7 +5724,7 @@ impl PhotonApp {
         persist_hashes.dedup();
         for hh in persist_hashes {
             if let Some(idx) = self.core.contacts.iter().position(|c| c.handle_hash == hh) {
-                self.persist_messages_async(idx);
+                self.core.persist_messages_async(idx);
             }
         }
 
@@ -5827,7 +5827,7 @@ impl PhotonApp {
                 "CLUTCH: {} claims Complete but holds NO chains and there are no siblings to ask (wipe debris) — discarding the lie and re-keying",
                 crate::fp(&self.core.contacts[ci].handle_proof)
             );
-            self.rekey_without_chains(ci);
+            self.core.rekey_without_chains(ci);
         }
 
         // chain_pull serves (deferred past the checker borrow): a sibling asked for chains it lacks. Holding them = clear this friendship's push watermarks so drive_chain_replication re-pushes every lane checkpoint fleet-wide (the asker adopts, everyone else no-ops). Not holding them = answer miss.
@@ -5888,7 +5888,7 @@ impl PhotonApp {
         // chain_pull miss verdicts (deferred): re-key ONLY when every live sibling contact has answered miss AND the evidence still stands. Offline siblings never answer, so the hold persists until one wakes — correct, its chains would have been clobbered by a premature re-key.
         // Era observations, decided outside the chains borrow.
         if owner_edge {
-            self.recompute_ceremony_owners("presence verdict");
+            self.core.recompute_ceremony_owners("presence verdict");
             // A sibling that went dark no longer counts toward an open era_pull's quorum: check them again on this edge.
             self.conclude_era_pulls();
         }
@@ -5914,10 +5914,10 @@ impl PhotonApp {
             }
         }
         for (hash, got, of, from) in pigeon_acks_after {
-            self.on_pigeon_ack(hash, got, of, from);
+            self.core.on_pigeon_ack(hash, got, of, from);
         }
         for (hash, index, sealed, size, sealed_name, from) in pigeon_chunks_after {
-            self.on_pigeon_chunk(hash, index, sealed, size, sealed_name, from);
+            self.core.on_pigeon_chunk(hash, index, sealed, size, sealed_name, from);
         }
         for (hash, want, from) in pigeon_wants_after {
             self.core.on_pigeon_want(hash, want, from);
@@ -5974,13 +5974,13 @@ impl PhotonApp {
                 crate::fp(&self.core.contacts[ci].handle_proof)
             );
             self.core.chain_pull_misses.remove(&token);
-            self.rekey_without_chains(ci);
+            self.core.rekey_without_chains(ci);
         }
 
         // The self atom a sibling's page asked for (see THE SELF ATOM ON DEMAND): founded now, empty, exactly as every device of ours derives it — the sibling's next re-serve fills it.
         if self_atom_wanted_after {
             if let Some(us) = self.core.own_party_id() {
-                if self.found_self_atom(crate::types::Conversation::new([us])).is_some() {
+                if self.core.found_self_atom(crate::types::Conversation::new([us])).is_some() {
                     crate::log("MOLECULE: a sibling holds rows of the conversation with only us in it — its atom is founded here to take them");
                 }
             }
@@ -5991,7 +5991,7 @@ impl PhotonApp {
         if !stale_folds_after.is_empty() {
             stale_folds_after.sort_unstable();
             stale_folds_after.dedup();
-            self.spawn_contact_fleet_refresh(stale_folds_after);
+            self.core.spawn_contact_fleet_refresh(stale_folds_after);
         }
         // THE STALE-FOLD EDGE FROM THE DEAF SIDE (field 2026-11-04): an unknown key that announces a signed transfer at us, once per key per session, re-asks the seed for every contact whose mesh ask we never heard back on — the ask went to a key that no longer exists, and nothing else would ever fall to the seed.
         for stranger in strangers_after {
@@ -6009,12 +6009,12 @@ impl PhotonApp {
                 .collect();
             if !owners.is_empty() {
                 crate::logf!("FLEET: a signed frame from device {}, which the phonebook names for {} contact(s) whose fold does not — re-reading their fleet", crate::fp(&stranger), owners.len());
-                self.spawn_contact_fleet_refresh(owners);
+                self.core.spawn_contact_fleet_refresh(owners);
             }
             if !self.core.fleet_asked.is_empty() {
                 crate::logf!("FLEET: a signed frame from unknown device {} — asking the seed for the {} contact(s) whose chain the mesh never sent", crate::fp(&stranger), self.core.fleet_asked.len());
                 let standing = self.core.fleet_asked.clone();
-                self.spawn_contact_fleet_refresh(standing);
+                self.core.spawn_contact_fleet_refresh(standing);
             }
         }
 
@@ -6030,11 +6030,11 @@ impl PhotonApp {
 
         for (kind, nonce, sealed, sender, addr) in holdings_after {
             if kind != crate::network::fgtw::protocol::HoldingsKind::Missing {
-                self.holdings_serve(kind, nonce, sealed, sender, addr);
+                self.core.holdings_serve(kind, nonce, sealed, sender, addr);
             } else if self.space_answer(nonce, &sealed, sender) {
                 changed!();
             } else if self.holdings_answer(nonce, sealed, sender) {
-                self.mark_dirty();
+                self.core.mark_dirty();
                 changed!();
             }
         }
@@ -6089,7 +6089,7 @@ impl PhotonApp {
             self.core.addr_book_push(Some(dev), "it came online");
             // …the alias's device list and the identity space as we hold them, fgtw.org's slots being the mirror (owner 2026-11-29).
             self.core.alias_list_push(Some(dev), "it came online");
-            self.space_push(Some(dev), "it came online");
+            self.core.space_push(Some(dev), "it came online");
         }
         for dev in reachable_after {
             if self.depart_asking() || self.depart_asked().is_some() {
@@ -6103,7 +6103,7 @@ impl PhotonApp {
             self.core.answer_avatar_want(who, sender);
         }
         for (who, sealed, sender) in avatar_gives_after {
-            self.take_avatar_give(who, sealed, sender);
+            self.core.take_avatar_give(who, sealed, sender);
         }
         for (sealed, sender) in addr_books_after {
             if self.take_addr_book(&sealed, sender) {
@@ -6115,7 +6115,7 @@ impl PhotonApp {
             self.core.peer_release.forget(dev);
         }
         for (manifest, sender) in releases_told_after {
-            self.release_told(manifest, sender);
+            self.core.release_told(manifest, sender);
         }
         for (device, claim) in release_claims_after {
             self.core.release_claimed(device, claim);
@@ -6127,7 +6127,7 @@ impl PhotonApp {
             self.take_alias_list(&doc, sender);
         }
         for (sealed, sender) in spaces_after {
-            self.take_space_push(sealed, sender);
+            self.core.take_space_push(sealed, sender);
         }
         for (sealed, sender) in fstate_pushes_after {
             // An alias sibling's state is sealed under the alias's state key (a ferros Photon holds no fleet key); a member sibling's under the fleet key.
@@ -6153,14 +6153,14 @@ impl PhotonApp {
                         Some((h, false)) if h == held => {
                             self.core.fleet_key_sync_for = Some((held, true));
                             crate::logf!("FLEET: state from sibling {} still does not open under our key ({}); syncing the key from fgtw.org's fan-out", crate::fp(&sender), e);
-                            self.spawn_fleet_key_sync();
+                            self.core.spawn_fleet_key_sync();
                         }
                         _ => {
                             let asked = self.core.our_handle_proof().is_some_and(|hp| self.core.ask_sibling_for_fanout(hp, sender));
                             self.core.fleet_key_sync_for = Some((held, !asked));
                             if !asked {
                                 crate::logf!("FLEET: state from sibling {} did not open under our key ({}); no fan-out held to compare, so syncing the key from fgtw.org's", crate::fp(&sender), e);
-                                self.spawn_fleet_key_sync();
+                                self.core.spawn_fleet_key_sync();
                             }
                         }
                     }
@@ -6221,7 +6221,7 @@ impl PhotonApp {
                         self.core.fleet_tip_pursuit.insert(*hp, *ftip);
                     }
                 }
-                self.spawn_contact_fleet_refresh(due);
+                self.core.spawn_contact_fleet_refresh(due);
             }
         }
 
@@ -6231,7 +6231,7 @@ impl PhotonApp {
             for hp in &seed_due {
                 crate::logf!("FLEET: {} answered but never sent its chain over the mesh — asking the seed", crate::fp(hp));
             }
-            self.spawn_contact_fleet_refresh(seed_due.clone());
+            self.core.spawn_contact_fleet_refresh(seed_due.clone());
             self.core.fleet_asked.retain(|h| !seed_due.contains(h));
         }
 
@@ -6256,7 +6256,7 @@ impl PhotonApp {
         }
         for id in knock_consent {
             if let Some(ci) = self.core.contacts.iter().position(|c| c.id == id) {
-                self.consent_confirmed(ci, "their knock");
+                self.core.consent_confirmed(ci, "their knock");
             }
         }
         for id in knock_after {
@@ -6265,7 +6265,7 @@ impl PhotonApp {
             }
         }
         if consent_roster_push {
-            self.spawn_roster_push();
+            self.core.spawn_roster_push();
         }
 
         // Parked-ceremony offer re-fires collected on path-up edges (after releasing the checker borrow).
@@ -6277,18 +6277,18 @@ impl PhotonApp {
 
         // Spawn deferred KEM decapsulations (after releasing checker borrow)
         for (contact_id, kem, keypairs) in decap_spawns {
-            self.spawn_clutch_kem_decap(contact_id, kem, keypairs);
+            self.core.spawn_clutch_kem_decap(contact_id, kem, keypairs);
         }
 
         // Process deferred ceremony completions (after releasing checker borrow)
         for idx in ceremony_completions {
-            self.complete_clutch_ceremony_by_idx(idx);
+            self.core.complete_clutch_ceremony_by_idx(idx);
             changed!();
         }
 
         // Deferred probe-before-generate verdict (a blind_srv miss landed while S was None).
         if reseed_after {
-            self.reseed_reflexive_from_fgtw();
+            self.core.reseed_reflexive_from_fgtw();
             self.core.start_portmap();
         }
         if check_s_genesis {
@@ -6378,7 +6378,7 @@ impl PhotonApp {
             self.core.set_fleet_attention(Some(v));
         }
         for (tok, min_osc) in claim_sweeps {
-            self.sweep_undischarged(tok, min_osc);
+            self.core.sweep_undischarged(tok, min_osc);
         }
         for tok in claim_reads {
             if let Some(id) = self.core.conversation_for_token(&tok) {
@@ -6457,7 +6457,7 @@ impl PhotonApp {
         self.core.drive_history_recovery();
 
         // Bridge stream-loss watch: a host that went dark mid-command gets its streamed row stamped closed (idempotent — the stamp ends the in-flight state it keys on).
-        self.bridge_watch_stream_loss();
+        self.core.bridge_watch_stream_loss();
 
         // Private-identity-secret S: probe/reconstitute/deposit blinds toward whichever friends need an op (no-op at steady state).
         self.core.drive_blind_ops();
@@ -6542,12 +6542,12 @@ impl PhotonApp {
                 if let Some(dk) = self.core.contacts.get(i).and_then(|c| c.device_key()) {
                     self.core.avatar_req_pending.remove(&dk);
                 }
-                self.spawn_avatar_download_with(i, true);
+                self.core.spawn_avatar_download_with(i, true);
             }
         }
         // A fresh pin or published name is roster state (PRST4) — push so offline-at-the-time siblings still converge (merge-idempotent, so a field that ARRIVED via roster merge just round-trips a no-op).
         if name_adopted || avatar_changed {
-            self.spawn_roster_push();
+            self.core.spawn_roster_push();
         }
 
         // RE-PROBE ON PRESENCE: the weave probe fired only on ceremony edges, so a completed-but-unwoven chain whose one-shot never dispatched — the pre-relay-fallback address bail, or a restart before the ACK landed — had NO edge left to fire it and both sides sat at "testing the secure channel" forever (live pair, 2026-08-06). Any drain pass with the contact online re-arms it; the maybe_ gate (Complete, !probe_sent, has remote) keeps it one frame per session until the seal re-arm cycles it, and the seal call right after catches the half-proven shapes the moment the missing half lands.
@@ -6572,9 +6572,9 @@ impl PhotonApp {
 
         // Content marks the scene dirty HERE, not via the caller's return: the Android foreground SERVICE also runs this drain headless (nativeServiceTick → advance_protocol) and drops the returned bool — so a presence flip or name/pin adoption that landed while backgrounded painted nothing on resume (the field "online ring is stale until you click thru", 2026-08-08). scene_dirty is app state, so marking it at the mutation site survives the headless window and the first visible frame repaints.
         for at in &changed {
-            self.note_ask(*at);
+            self.core.note_ask(*at);
         }
-        self.scene_dirty |= !changed.is_empty();
+        self.core.scene_dirty |= !changed.is_empty();
         {
             let el = deferred_t.elapsed();
             let ms = el.as_millis();

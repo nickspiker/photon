@@ -29,7 +29,7 @@ impl PhotonApp {
             conv.insert_message_sorted(crate::types::ChatMessage::control(control.clone(), true, ts));
         }
         if let Some(bfid) = self.core.bond_fid_of(ci) {
-            self.persist_conversation_async(bfid);
+            self.core.persist_conversation_async(bfid);
         }
         self.bond_transmit_with(ci, ts, None, molecule, &control)
     }
@@ -130,7 +130,7 @@ impl PhotonApp {
         }
         let fid = crate::types::FriendshipId::derive(&[us, them]);
         if self.core.friendship_chains.iter().any(|(id, _)| *id == fid) {
-            self.adopt_pair_conversation(ci, fid);
+            self.core.adopt_pair_conversation(ci, fid);
             return;
         }
         // The founding travels on the bond: tapped before the bond completed, it is remembered and runs on the completion edge.
@@ -143,7 +143,7 @@ impl PhotonApp {
         let lineage = crate::crypto::clutch::era_lineage(&root);
         let chains = pair_conversation_chains(fid, us, them, root, hk, 0, lineage);
         self.core.friendship_chains.push((fid, chains));
-        self.adopt_pair_conversation(ci, fid);
+        self.core.adopt_pair_conversation(ci, fid);
         let mut secret = Vec::with_capacity(64);
         secret.extend_from_slice(&root);
         secret.extend_from_slice(&hk);
@@ -152,22 +152,28 @@ impl PhotonApp {
         crate::logf!("BOND: founded our conversation {} with {} — era 0 {} on the bond", hex::encode(&fid.as_bytes()[..4]), crate::fp(&self.core.contacts[ci].handle_proof), if sent { "delivered" } else { "NOT delivered yet (the bond's retransmit carries it)" });
     }
 
+}
+
+impl super::app_core::Core {
     /// Point a friend at the pair conversation whose keys we now hold, and persist both.
     fn adopt_pair_conversation(&mut self, ci: usize, fid: crate::types::FriendshipId) {
-        if let Some(c) = self.core.contacts.get_mut(ci) {
+        if let Some(c) = self.contacts.get_mut(ci) {
             c.friendship_id = Some(fid);
         }
-        self.core.persist_chains_async(&fid);
-        if let (Some(storage), Some(c)) = (self.core.storage.clone(), self.core.contacts.get(ci).cloned()) {
-            queue_job(&self.core.seal_job_tx, move || {
+        self.persist_chains_async(&fid);
+        if let (Some(storage), Some(c)) = (self.storage.clone(), self.contacts.get(ci).cloned()) {
+            queue_job(&self.seal_job_tx, move || {
                 if let Err(e) = crate::storage::contacts::save_contact(&c, &storage) {
                     crate::logf!("BOND: contact persist failed: {}", e);
                 }
             });
         }
-        self.core.update_sync_records();
+        self.update_sync_records();
         self.mark_dirty();
     }
+}
+
+impl PhotonApp {
 
     /// An ERA DELIVERED over the bond with contact `ci` (docs/conversations.md §0, §7). The founding of our two-member conversation (era 0, whole) installs it; a fresh era for a conversation we hold is derived from the era we have and installed as pending, cutting over on the first frame tagged with it — exactly a mint's wrap, carried by the bond instead of a KEM bundle.
     pub(super) fn on_era_delivery(&mut self, ci: usize, wire: Option<crate::network::message_package::MoleculeWire>) {
@@ -195,7 +201,7 @@ impl PhotonApp {
             let (root, hk) = (<[u8; 32]>::try_from(&d.secret[..32]).unwrap(), <[u8; 32]>::try_from(&d.secret[32..]).unwrap()); // WHY/PROOF: the length is 64, checked just above
             let chains = pair_conversation_chains(fid, us, them, root, hk, 0, d.era_lineage);
             self.core.friendship_chains.push((fid, chains));
-            self.adopt_pair_conversation(ci, fid);
+            self.core.adopt_pair_conversation(ci, fid);
             crate::logf!("BOND: our conversation {} with {} founded by them — era 0 installed", hex::encode(&fid.as_bytes()[..4]), sender);
             return;
         }
@@ -739,7 +745,7 @@ impl PhotonApp {
             let our_tag = self.core.friendship_chains.iter().find(|(id, _)| *id == fid).and_then(|(_, c)| c.era_tag()).unwrap_or(0);
             if self.core.era_heals.insert((fid, peer_tag, our_tag)) {
                 crate::logf!("ERA: {}'s bond advertises era#{:08x}, one ours never held — we are the lower party: a fresh CLUTCH re-keys the bond", fp, peer_tag);
-                self.rekey_without_chains(ci);
+                self.core.rekey_without_chains(ci);
             }
             return true;
         }

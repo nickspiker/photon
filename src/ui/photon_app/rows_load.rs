@@ -225,7 +225,7 @@ impl PhotonApp {
         }
         let (ask_tx, ask_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
-        let wake = self.event_proxy.clone();
+        let wake = self.core.event_proxy.clone();
         let jobs = ids.len();
         let worker_ids = ids.clone();
         let spawned = std::thread::Builder::new()
@@ -344,25 +344,19 @@ impl super::app_core::Core {
         }
         self.want_rows_now(id);
     }
-}
-
-impl PhotonApp {
 
     /// A persist of a conversation whose rows are still loading: written on its load edge, so the snapshot carries every stored row and no signalled row is refused.
     pub(super) fn hold_persist_for_rows(&mut self, id: ConversationId, signal_rows: Vec<i64>) {
-        match self.core.rows_load.as_mut() {
+        match self.rows_load.as_mut() {
             Some(load) => match load.persists.iter_mut().find(|(i, _)| *i == id) {
                 Some((_, rows)) => rows.extend(signal_rows),
                 None => load.persists.push((id, signal_rows)),
             },
             None => return self.persist_conversation_signalled(id, signal_rows),
         }
-        self.core.want_rows_now(id);
+        self.want_rows_now(id);
     }
 
-}
-
-impl super::app_core::Core {
     /// A held-row flush of a conversation whose rows are still loading: owed until they land (the undelivered rows it re-queues are in them).
     pub(super) fn owe_resend_for_rows(&mut self, id: ConversationId) {
         match self.rows_load.as_mut() {
@@ -455,7 +449,7 @@ impl PhotonApp {
             crate::log_err!(self.core.hist_opened_tx.send(p), "release a history page that waited on its rows");
         }
         for signal_rows in persists {
-            self.persist_conversation_signalled(id, signal_rows);
+            self.core.persist_conversation_signalled(id, signal_rows);
         }
         if resends {
             self.core.resend_held_rows(id);
@@ -530,19 +524,19 @@ impl PhotonApp {
             crate::log_err!(self.core.hist_opened_tx.send(p), "release a history page");
         }
         for (id, rows) in load.persists {
-            self.persist_conversation_signalled(id, rows);
+            self.core.persist_conversation_signalled(id, rows);
         }
         for id in load.resends {
             self.core.resend_held_rows(id);
         }
         self.core.purge_empty_self_stubs();
-        self.keep_trim("the rows loaded");
+        self.core.keep_trim("the rows loaded");
         // A Release armed while the rows loaded: its holdings check, refused then, runs now.
         if self.settings_removeshred_armed && self.core.holdings_check.is_none() {
-            self.holdings_check_start();
+            self.core.holdings_check_start();
         }
         if self.core.space_short {
-            self.space_check("the rows loaded");
+            self.core.space_check("the rows loaded");
         }
     }
 

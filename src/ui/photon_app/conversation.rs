@@ -225,7 +225,7 @@ impl PhotonApp {
             if let Some(chrome) = self.chrome.as_mut() {
                 chrome.invalidate_bg();
             }
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
         // Restart blink so the cursor lands solid on the newly-focused textbox instead of mid-cycle dark. `start` resets the phase to the start of the visible half whether the timer was already running or not.
         self.blink_timer.start(Instant::now());
@@ -361,7 +361,7 @@ impl PhotonApp {
             if let Some(conv) = self.core.conv_by_id_mut(id) {
                 conv.insert_message_sorted(row);
             }
-            self.persist_conversation_async(id);
+            self.core.persist_conversation_async(id);
             let wire = crate::network::message_package::MoleculeWire { from: our_pid, woven_authors: Vec::new(), blob: None, wrap: None, deliver: None, answer: None };
             return self.molecule_transmit(gid, "", eagle_time, None, None, Some(&wire), Some(&control));
         }
@@ -390,13 +390,19 @@ impl PhotonApp {
         self.chain_transmit(ci, &row.content, ts, row.reference, bw.as_ref())
     }
 
+}
+
+impl super::app_core::Core {
     /// One local edit to rows already held (a star, a fetch hint, a tombstone): persist the conversation and carry the rows to our siblings.
     pub(super) fn persist_and_push_rows(&mut self, id: crate::types::ConversationId, rows: &[crate::types::ChatMessage]) {
         self.persist_conversation_async(id);
         if !rows.is_empty() {
-            self.core.push_conversation_rows_to_siblings(id, rows, None);
+            self.push_conversation_rows_to_siblings(id, rows, None);
         }
     }
+}
+
+impl PhotonApp {
 
     pub(super) fn active_contact(&self) -> Option<usize> {
         let id = self.active_conversation?;
@@ -579,12 +585,12 @@ impl PhotonApp {
             self.core.contacts[ci].last_pinged = None;
             self.core.ping_contact(ci);
             // Their picture (once a session): the vault, their device, fgtw.org last.
-            self.want_avatar_peers_first(ci);
+            self.core.want_avatar_peers_first(ci);
         }
         if let [ci] = people[..] {
             self.presence_probe = Some((self.core.contacts[ci].id, std::time::Instant::now()));
         }
-        self.mark_dirty();
+        self.core.mark_dirty();
         true
     }
 
@@ -997,7 +1003,7 @@ impl PhotonApp {
         }
         self.core.last_keygen_pickup = Some(now);
         // The computed owner is derived state (never persisted): re-derive it here so a freshly loaded roster reads right before any pickup, and every later edge keeps it current. Cheap (one scan), logs only on change.
-        self.recompute_ceremony_owners("keygen pickup");
+        self.core.recompute_ceremony_owners("keygen pickup");
         // A lockout re-key owed to a friend already online goes from this scan, one at a time (era.rs).
         self.lockout_rekey_step("keygen pickup");
         // One keygen at a time.
@@ -1100,7 +1106,7 @@ impl PhotonApp {
             c.clutch_keygen_in_progress = true;
             let (cid, their_hh) = (c.id.clone(), c.handle_hash);
             crate::log("CLUTCH: spawning keygen for Pending contact (serialized, one at a time)");
-            let progress = self.spawn_clutch_keygen(cid, our_pid, their_hh);
+            let progress = self.core.spawn_clutch_keygen(cid, our_pid, their_hh);
             self.core.contacts[i].clutch_keygen_progress = Some(progress);
             true
         } else {
@@ -1108,37 +1114,39 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Sync this device's own avatar with FGTW, newest-wins (off-thread). Call on attest success (handle_proof fresh). Replaces the old one-way "always upload": a blind upload would clobber a NEWER FGTW copy (e.g. one this same identity set on another device) with our stale local one. `sync_avatar_bidirectional_from_seed` compares the local cache's eagle-time creation stamp to the server copy's and uploads only if we're newer, downloads + re-caches if the server is. When the server wins, the freshly-cached avatar is delivered back over `avatar_dl_tx` with an EMPTY handle so the drain installs it as `device_avatar_pixels`. No-op without keypair / proof / session / storage.
     pub(super) fn spawn_avatar_sync(&self) {
         let (Some(kp), Some(session), Some(storage)) = (
-            self.core.device_keypair.as_ref(),
-            self.core.session.as_ref(),
-            self.core.storage.as_ref().map(Arc::clone),
+            self.device_keypair.as_ref(),
+            self.session.as_ref(),
+            self.storage.as_ref().map(Arc::clone),
         ) else {
             return;
         };
-        let Some(handle_proof) = self.core.our_handle_proof() else {
+        let Some(handle_proof) = self.our_handle_proof() else {
             return;
         };
         // The fleet-synced avatar pin (random key ‖ lookup) for the legacy wall copy; absent = no wall copy to sync. The scoped fleet-key slot needs no pin. RETIRE photon 0.133: the pin and the wall.
-        let avatar_pin = self.core.ensure_avatar_pin_readonly();
+        let avatar_pin = self.ensure_avatar_pin_readonly();
         let secret = kp.secret.clone();
         let identity_seed = session.identity_seed;
         // Our current preferred name rides the wall blob beside the pixels (same pin) — read it here so the upload half can publish it; the download half symmetrically RECOVERS it (the reinstall heal: fstate lost the name but the wall copy still carries it).
         let our_name = self
-            .core
             .fleet_settings
             .as_ref()
             .and_then(|fs| fs.effective("profile.name"))
             .and_then(crate::storage::fleet_settings::as_text)
             .filter(|n| !n.is_empty());
-        let tx = self.core.avatar_dl_tx.clone();
+        let tx = self.avatar_dl_tx.clone();
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
         // Our own avatar syncs across our devices thru the fleet-key scoped slot, trusting only our own devices (avatar_scoped::sync_own); the legacy wall runs only when no signed copy exists there yet, and is fed whenever we publish, for pre-envelope readers. Convert in place follows (docs/scoped-blobs.md).
-        let scoped_readers = self.core.scoped_avatar_readers();
-        let own_devices = self.core.own_fleet_devices();
-        let fleet_key = self.core.fleet_key_cached();
+        let scoped_readers = self.scoped_avatar_readers();
+        let own_devices = self.own_fleet_devices();
+        let fleet_key = self.fleet_key_cached();
         let upgrade_kp = kp.clone();
         std::thread::spawn(move || {
             use crate::ui::avatar::AvatarSyncResult;
@@ -1220,9 +1228,6 @@ impl PhotonApp {
         });
     }
 
-}
-
-impl super::app_core::Core {
     /// Kick a background download of `handle`'s avatar from FGTW (once per session per handle). The fetch + decode runs off the UI thread (FGTW round-trip + dav1d decode); the result is delivered over `avatar_dl_tx` and installed by the drain in `check_status_updates`. No-op if storage isn't ready yet or we've already started a download for this handle this session. This is the peer Send a direct P2P AvatarRequest to a MUTUAL (CLUTCH Complete) peer, once per session per peer. The peer's `AvatarResponse` arrives via the status drain and installs on the matching contact. This is the "a friend's avatar comes from the friend" path; if no response lands within the fallback window the sweep escalates to FGTW. `sent_at` (eagle-time) is recorded so the sweep can time the fallback. No-op without a status checker (the pending marker is only set once the request is actually handed off, so a checker that arrives later still triggers the request).
     pub(super) fn spawn_avatar_request_p2p(
         &mut self,
@@ -1303,7 +1308,7 @@ impl PhotonApp {
         if let Some(v) = self.core.conv_by_id_mut(id) {
             v.scroll_offset = scroll;
         }
-        self.mark_dirty();
+        self.core.mark_dirty();
     }
 
 }
@@ -1472,37 +1477,33 @@ impl super::app_core::Core {
             self.clear_unread_of(id);
         }
     }
-}
-
-impl PhotonApp {
-
-    /// half of the avatar feature — the self avatar loads from the local vault; peers fetch by handle.
 
     /// A friend's picture when we look at them (their conversation or panel opens): the copy this vault holds, else their device over the mesh, and fgtw.org only for a friend we cannot reach (owner 2026-11-29: peers first). The tick's sweep falls to fgtw.org once the device has not answered for AVATAR_P2P_FALLBACK_OSC.
     pub(super) fn want_avatar_peers_first(&mut self, ci: usize) {
-        let Some(c) = self.core.contacts.get(ci) else { return };
+        let Some(c) = self.contacts.get(ci) else { return };
         if c.avatar_pixels.is_some() {
             return;
         }
-        let cached = self.core.storage.as_ref().is_some_and(|s| crate::ui::avatar::has_cached_avatar_from_seed(&c.handle_hash, s));
+        let cached = self.storage.as_ref().is_some_and(|s| crate::ui::avatar::has_cached_avatar_from_seed(&c.handle_hash, s));
         let direct = (!cached && c.is_mutual()).then(|| c.race_addrs().zip(c.device_key())).flatten();
         if let Some(((addr, _alt), dev)) = direct {
-            if !self.core.alias_alone() {
-                if self.core.avatar_req_pending.get(&dev).is_none() {
-                    self.core.spawn_avatar_request_p2p(addr, dev, vsf::eagle_time_oscillations());
+            if !self.alias_alone() {
+                if self.avatar_req_pending.get(&dev).is_none() {
+                    self.spawn_avatar_request_p2p(addr, dev, vsf::eagle_time_oscillations());
                 }
                 return;
             }
         }
         self.spawn_avatar_download(ci);
     }
+
     pub(super) fn spawn_avatar_download(&mut self, ci: usize) {
         self.spawn_avatar_download_with(ci, false);
     }
 
     /// The avatar fetch, `fresh` after the friend's pin changed: then the new source is tried FIRST and the copy already held here is the fallback, overwritten only by a replacement that decoded (2026-11-17: the pin change deleted the held copy before anything replaced it, and avatars vanished on every device at the next restart).
     pub(super) fn spawn_avatar_download_with(&mut self, ci: usize, fresh: bool) {
-        let Some(c) = self.core.contacts.get(ci) else {
+        let Some(c) = self.contacts.get(ci) else {
             return;
         };
         let (hp, party_id, avatar_pin) = (c.handle_proof, c.handle_hash, c.avatar_pin);
@@ -1512,19 +1513,19 @@ impl PhotonApp {
         // Until 2026-11-21 a contact with no device key read nothing at all, so a face held in the vault never showed (ferros, whose contacts come as the person's people, drew every row's ring empty).
         let their_device = c.device_key();
         // One try a session for each way: the local read alone, then the whole fetch once a device is known.
-        if self.core.avatar_dl_started.contains(&hp) || (their_device.is_none() && self.core.avatar_local_started.contains(&hp)) {
+        if self.avatar_dl_started.contains(&hp) || (their_device.is_none() && self.avatar_local_started.contains(&hp)) {
             return;
         }
-        let Some(storage) = self.core.storage.as_ref().map(Arc::clone) else {
+        let Some(storage) = self.storage.as_ref().map(Arc::clone) else {
             return;
         };
         if their_device.is_some() {
-            self.core.avatar_dl_started.insert(hp);
+            self.avatar_dl_started.insert(hp);
         } else {
-            self.core.avatar_local_started.insert(hp);
+            self.avatar_local_started.insert(hp);
         }
-        let ours = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
-        let tx = self.core.avatar_dl_tx.clone();
+        let ours = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
+        let tx = self.avatar_dl_tx.clone();
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
         std::thread::spawn(move || {
@@ -1593,9 +1594,6 @@ impl PhotonApp {
         });
     }
 
-}
-
-impl super::app_core::Core {
     /// The key a friend's avatar travels under between this device and sibling `device`: the pair key for an alias sibling (alias_seal_key), else one from the fleet key both hold.
     fn sibling_avatar_key(&self, device: &[u8; 32]) -> Option<[u8; 32]> {
         self.alias_seal_key(device, b"avatar_give")
@@ -1716,14 +1714,17 @@ impl PhotonApp {
         true
     }
 
+}
+
+impl super::app_core::Core {
     /// A sibling's copy of our OWN picture: opened and kept here at the stamp the sibling saved it under (unless ours is as new), then shown as our face, off the UI thread.
     fn take_own_avatar_give(&mut self, sealed: Vec<u8>, key: [u8; 32]) {
-        let (Some(root), Some(storage)) = (self.core.messenger_root(), self.core.storage.clone()) else {
+        let (Some(root), Some(storage)) = (self.messenger_root(), self.storage.clone()) else {
             return;
         };
-        let tx = self.core.avatar_dl_tx.clone();
+        let tx = self.avatar_dl_tx.clone();
         let wake = self.event_proxy.clone();
-        queue_job(&self.core.seal_job_tx, move || {
+        queue_job(&self.seal_job_tx, move || {
             let Some((av1, stamp)) = kete::decrypt_bytes(&sealed, &key).ok().and_then(|doc| crate::ui::avatar::own_avatar_from_sibling(&doc)) else {
                 return crate::log("AVATAR: a sibling's copy of our own picture did not open or read — dropped");
             };
@@ -1744,21 +1745,21 @@ impl PhotonApp {
 
     /// A sibling's copy of friend `who`'s avatar: opened, decoded (either form the cache holds) and kept here off the UI thread, then shown as any fetched avatar is.
     pub(super) fn take_avatar_give(&mut self, who: [u8; 32], sealed: Vec<u8>, sender: [u8; 32]) {
-        let Some(key) = self.core.sibling_avatar_key(&sender) else {
+        let Some(key) = self.sibling_avatar_key(&sender) else {
             return;
         };
-        if self.core.own_party_id() == Some(who) {
+        if self.own_party_id() == Some(who) {
             return self.take_own_avatar_give(sealed, key);
         }
-        let Some((hp, pin)) = self.core.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == who).map(|c| (c.handle_proof, c.avatar_pin)) else {
+        let Some((hp, pin)) = self.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == who).map(|c| (c.handle_proof, c.avatar_pin)) else {
             return;
         };
-        let Some(storage) = self.core.storage.clone() else {
+        let Some(storage) = self.storage.clone() else {
             return;
         };
-        let tx = self.core.avatar_dl_tx.clone();
+        let tx = self.avatar_dl_tx.clone();
         let wake = self.event_proxy.clone();
-        queue_job(&self.core.seal_job_tx, move || {
+        queue_job(&self.seal_job_tx, move || {
             let Ok(bytes) = kete::decrypt_bytes(&sealed, &key) else {
                 return crate::logf!("AVATAR: a sibling's copy of {}'s picture did not open — dropped", hex::encode(&who[..4]));
             };
@@ -1782,6 +1783,9 @@ impl PhotonApp {
             }
         });
     }
+}
+
+impl PhotonApp {
 
     /// Drain finished braid decrypts and commit each — the other half of the ChatMessage arm.
     pub(super) fn drain_braid_rx(&mut self) {
@@ -2345,7 +2349,7 @@ impl PhotonApp {
                     } else {
                         crate::logf!("CHAT: friend delete marker for ts {} — no matching live row (already tombstoned or never held)", target_ts);
                     }
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                 }
                 recv_seal_idx = contact_idx;
             } else if wire_control.is_none() && crate::types::row_control::is_legacy_prefixed(&message_text) {
@@ -2606,8 +2610,8 @@ impl PhotonApp {
                     // A bridge frame mutates an EXISTING row's content in place, which the wrap cache can't see — its key is (conversation, row counts, width, font size), so the count-preserving append/replace left stale wrapped lines on screen until a resize changed the width bits (field 2026-09-03: "the stream of text only updates when you resize the window"). Drop the cache like every edit path does; the next frame re-wraps.
                     self.msg_wrap = None;
                 }
-                self.scene_dirty = true;
-                super::RedrawAsk::here().note(&mut self.redraw_why, &mut self.frame_why);
+                self.core.scene_dirty = true;
+                super::RedrawAsk::here().note(&mut self.core.redraw_why, &mut self.core.frame_why);
                 // Promote a captured bridge command to an actual run ONLY on first receipt — a re-serve/duplicate/history-backfill must never re-execute (Nick 2026-08-22). A reset likewise fires once; a Stop press signals inline (bridge_interrupt_host bypasses the executor queue by design).
                 if is_new_row && contact_is_sibling {
                     if let (Some((crate::types::RefKind::BridgePigeon, _)), Some(p)) = (wire_reference, bridge_wire.as_ref().and_then(|b| b.pigeon.clone())) {
@@ -2755,9 +2759,9 @@ impl PhotonApp {
             self.core.persist_chains_then(snapshot, actions);
         }
         if let Some(id) = persist_molecule_conv {
-            self.persist_conversation_async(id);
+            self.core.persist_conversation_async(id);
         } else if let Some(ci) = persist_ci {
-            self.persist_messages_async(ci);
+            self.core.persist_messages_async(ci);
         }
         if let Some(pos) = conv_state_pos {
             self.core.persist_conv_state_async(pos);
@@ -2767,7 +2771,7 @@ impl PhotonApp {
             let sponsor = self.core.contacts.get(ci).map(|c| c.handle_hash);
             if let Some(gid) = self.core.bond_offers.iter().find(|o| Some(o.sponsor) == sponsor && o.row_osc == row_osc).map(|o| o.molecule_id) {
                 crate::logf!("MOLECULE: offer {} undone by its sponsor — forgotten here", hex::encode(&gid.0[..4]));
-                self.forget_offer(Some(ci), gid, row_osc);
+                self.core.forget_offer(Some(ci), gid, row_osc);
             }
         }
         if let Some((idx, m)) = sibling_push {
@@ -2811,7 +2815,7 @@ impl PhotonApp {
         }
         // BRIDGE host: dispatch the captured command (or a reset) LAST, past every borrow. The command's own bubble + ACK are already committed above, so the operator's row brightens (reached the terminal) before the reply lands. An empty cmd is the reset sentinel — the peer opened the bridge; drop our shell so their first command starts fresh. A Stop press signals the in-flight job's process group directly (never thru the executor queue — a busy worker must not delay its own interrupt).
         if let Some((ci, p)) = bridge_pigeon {
-            self.on_pigeon_announced(ci, p);
+            self.core.on_pigeon_announced(ci, p);
         }
         #[cfg(all(unix, not(target_os = "android")))]
         if let Some((ci, cmd, ts)) = bridge_run {
@@ -3069,7 +3073,7 @@ impl PhotonApp {
             } else {
                 crate::log("CHAIN-SYNC: adopted chain state for a conversation with no matching contact yet (roster lag) — chain parked under its fid");
             }
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
     }
 
@@ -3158,10 +3162,10 @@ impl PhotonApp {
                             }
                         }
                         if flagged && fresh.is_empty() {
-                            self.persist_conversation_async(fid);
+                            self.core.persist_conversation_async(fid);
                         }
                         if !fresh.is_empty() {
-                            self.persist_conversation_async(fid);
+                            self.core.persist_conversation_async(fid);
                             self.core.push_conversation_rows_to_siblings(fid, &fresh, Some(sender_pubkey.key));
                         }
                         // A frame for new rows the screen shows and the completion edge; a page that held nothing new, or only rows above the screen, asks for none (`ask_frame_for_rows`).
@@ -3370,7 +3374,7 @@ impl PhotonApp {
             // Persist the cursor off-thread (coalesced 13-byte record; the rows ride the coalescing message writer below).
             self.core.persist_conv_state_async(conv_pos);
             if !fresh.is_empty() {
-                self.persist_messages_async(idx);
+                self.core.persist_messages_async(idx);
                 // Gossip hop: anything genuinely fresh re-pushes to the OTHER online siblings (never back at the sender), so a message crosses the whole fleet even when only one device can reach its origin. Zero-fresh pages stop the echo.
                 self.core.push_rows_to_siblings(idx, &fresh, Some(sender_pubkey.key));
             }
@@ -3457,7 +3461,7 @@ impl PhotonApp {
                         if !self.ring_damage.contains(&r) {
                             self.ring_damage.push(r);
                         }
-                        self.note_redraw();
+                        self.core.note_redraw();
                         false
                     }
                 }
@@ -3469,7 +3473,7 @@ impl PhotonApp {
             _ => true,
         };
         if whole {
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
     }
 
@@ -3543,29 +3547,29 @@ impl super::app_core::Core {
         self.summary_chirp_and_flag(conv_pos, &batch);
         !batch.is_empty()
     }
-}
-
-impl PhotonApp {
 
     /// DROP-SWEEP: when a focus claim drops (retraction received, holder's presence void, or the ball stolen from the claim holder), any rows THIS device suppressed while honoring that claim are still undischarged — chirp them ONCE and flag, in any conversation the token names. The scan is bounded below by the claim's own osc (suppression-by-claim can only have happened while the claim stood; an unbounded scan would summary-ding ancient anomalies). No-ops when nothing was suppressed — the steady state.
     pub(super) fn sweep_undischarged(&mut self, conversation_token: [u8; 32], min_osc: i64) {
-        let Some(conv_id) = self.core.conversation_for_token(&conversation_token) else {
+        let Some(conv_id) = self.conversation_for_token(&conversation_token) else {
             return;
         };
-        if self.core.pair_contact_of(conv_id).is_some_and(|ci| self.core.contacts[ci].is_sibling) {
+        if self.pair_contact_of(conv_id).is_some_and(|ci| self.contacts[ci].is_sibling) {
             return;
         }
-        let Some(conv_pos) = self.core.conversations.iter().position(|c| c.id() == conv_id) else {
+        let Some(conv_pos) = self.conversations.iter().position(|c| c.id() == conv_id) else {
             return;
         };
-        let undischarged: Vec<i64> = self.core.conversations[conv_pos].messages.iter().filter(|m| !m.notified && !m.is_outgoing && m.timestamp >= min_osc && !m.is_control()).map(|m| m.timestamp).collect();
+        let undischarged: Vec<i64> = self.conversations[conv_pos].messages.iter().filter(|m| !m.notified && !m.is_outgoing && m.timestamp >= min_osc && !m.is_control()).map(|m| m.timestamp).collect();
         if undischarged.is_empty() {
             return;
         }
         crate::logf!("NOTIFY: claim dropped with {} suppressed row(s) in the crossing window — sweeping", undischarged.len());
-        self.core.summary_chirp_and_flag(conv_pos, &undischarged);
+        self.summary_chirp_and_flag(conv_pos, &undischarged);
         self.persist_conversation_async(conv_id);
     }
+}
+
+impl PhotonApp {
 
     pub(super) fn drain_avatar_downloads(&mut self) {
         let mut wanted_from_siblings: Vec<[u8; 32]> = Vec::new();
@@ -3587,7 +3591,7 @@ impl PhotonApp {
                             crate::logf!("Avatar: preferred name recovered from the wall blob (\"{}\") — restoring into fstate", name);
                             self.settings_set("profile.name", vsf::VsfType::x(name));
                             self.publish_profile_name();
-                            self.mark_dirty();
+                            self.core.mark_dirty();
                         }
                     }
                     Some(owner_hp) => {
@@ -3601,7 +3605,7 @@ impl PhotonApp {
                             if self.core.contacts[pos].published_name != name && !self.core.contacts[pos].holds_record(fgtw::profile::Field::Name) {
                                 self.core.contacts[pos].published_name = name;
                                 self.core.contacts[pos].published_name_dirty = true;
-                                self.mark_dirty();
+                                self.core.mark_dirty();
                             }
                         }
                     }
@@ -3628,7 +3632,7 @@ impl PhotonApp {
                 self.device_avatar_scaled = None;
                 self.device_avatar_scaled_diameter = 0;
                 // The picture is drawn on the Ready screen (and on ferros the orb, which update_orb rebuilds from it): a frame is owed.
-                self.mark_dirty();
+                self.core.mark_dirty();
                 crate::log("Avatar: own avatar installed (async vault load / recovery)");
                 continue;
             };
@@ -3642,8 +3646,8 @@ impl PhotonApp {
                 contact.avatar_scaled = None; // force rebuild at the current diameter on next render
                 contact.avatar_scaled_diameter = 0;
                 // The row draws it: a frame is owed.
-                self.scene_dirty = true;
-                super::RedrawAsk::here().note(&mut self.redraw_why, &mut self.frame_why);
+                self.core.scene_dirty = true;
+                super::RedrawAsk::here().note(&mut self.core.redraw_why, &mut self.core.frame_why);
                 // An install changes what the vault holds — drop the sweep's remembered probes (one re-probe each, rare edge).
                 self.avatar_probe_cache.clear();
                 crate::logf!(
@@ -3768,18 +3772,21 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// Recover the device's OWN avatar from the wall after a local clear (the vault load returned nothing). Needs the PIN — that is what addresses and decrypts the published copy — so it no-ops until settings carry one, and the tick retries. Off-thread (blocking FGTW round-trip); the result comes back over avatar_dl_tx with an EMPTY handle, which drain_avatar_downloads routes into device_avatar_pixels.
     pub(super) fn spawn_self_avatar_recover(&self, identity_seed: [u8; 32]) -> bool {
-        let Some(storage) = self.core.storage.as_ref().map(Arc::clone) else {
+        let Some(storage) = self.storage.as_ref().map(Arc::clone) else {
             return false;
         };
         // First our fleet-key scoped slot, signed by one of our own devices; then (RETIRE photon 0.133) the pin-addressed wall copy.
-        let (fleet_key, pin) = (self.core.fleet_key_cached(), self.core.ensure_avatar_pin_readonly());
+        let (fleet_key, pin) = (self.fleet_key_cached(), self.ensure_avatar_pin_readonly());
         if fleet_key.is_none() && pin.is_none() {
             return false;
         }
-        let own_devices = self.core.own_fleet_devices();
-        let tx = self.core.avatar_dl_tx.clone();
+        let own_devices = self.own_fleet_devices();
+        let tx = self.avatar_dl_tx.clone();
         #[cfg(not(target_os = "android"))]
         let proxy = self.event_proxy.clone();
         std::thread::spawn(move || {
@@ -3804,9 +3811,6 @@ impl PhotonApp {
         true
     }
 
-}
-
-impl super::app_core::Core {
     /// ACK every friend row in `rows` whose frame is still waiting in this conversation's gap buffer: the row's content is held now (a history page, a sibling's page), so the sender may stop retrying it.
     /// The ACK carries a stand-in hash (`stand_in_ack_hash`), which never equals the frame's own hash, so the sender clears that one row and implies nothing about any other (process_ack_by).
     /// The frame itself stays buffered so the lane can still follow it when its predecessor lands.

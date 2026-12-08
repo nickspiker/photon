@@ -39,7 +39,7 @@ impl PhotonApp {
         }
         tb.relabel_span(start, end, &label, url.clone(), *theme::LINK_PURPLE, text);
         crate::logf!("COMPOSE: link button — {} shown as {}", url, label);
-        self.mark_dirty();
+        self.core.mark_dirty();
     }
 
     /// The compose box's tagged links as wire marks (byte offsets over the box's text), taken at submit before the box clears.
@@ -106,7 +106,7 @@ impl PhotonApp {
                     if has_out_row { "present" } else { "none" },
                     exit_s
                 );
-                self.mark_dirty();
+                self.core.mark_dirty();
                 return;
             }
         }
@@ -116,7 +116,7 @@ impl PhotonApp {
                 | self.compose_edit_of.take().is_some()
                 | self.compose_react_to.take().is_some()
             {
-                self.mark_dirty();
+                self.core.mark_dirty();
                 return;
             }
             // Empty send = liveness probe of everyone in it we hold a contact for: optimistically mark each offline and ping them; a returning pong flips is_online back true (check_status_updates), so an empty send confirms who is actually reachable right now instead of doing nothing.
@@ -138,7 +138,7 @@ impl PhotonApp {
                 tb.clear();
             }
             self.pending_input_reset = true;
-            self.mark_dirty();
+            self.core.mark_dirty();
             return;
         }
         // An armed edit/reply rides as the TYPED reference; the text goes as-is — the row then takes every path (chain, ACK, fleet sync, pages, digest) as an ordinary message and the reference resolves at render.
@@ -246,10 +246,10 @@ impl PhotonApp {
         }
         if remotes == 0 {
             // WRITE-CONFIRM-THEN-SEND (2026-08-21 erasure ticket): with nobody else in the conversation the VAULT is the recipient, so the disk write IS the delivery — the row is born faint like every other send and the writer's durable verdict (drain_persist_done) flips it bright and releases the sibling push.
-            self.persist_conversation_signalled(id, vec![ts]);
+            self.core.persist_conversation_signalled(id, vec![ts]);
             return true;
         }
-        self.persist_conversation_async(id);
+        self.core.persist_conversation_async(id);
         // The wire half is DEFERRED to the next tick: the bubble above can only reach the screen when this handler returns, so running the transmit inline — crypto, chains persist, dispatch — held the frame hostage for its whole duration.
         self.core.pending_sends.push(super::PendingSend { conv: id, text: text.to_string(), ts, reference, bridge, control: None, queued: self.core.tick_serial });
         true
@@ -260,6 +260,9 @@ impl PhotonApp {
         self.chain_transmit_with(ci, "", eagle_time, None, None, None, None, Some(&control))
     }
 
+}
+
+impl super::app_core::Core {
     /// Persist a contact's conversation WITHOUT blocking the UI thread — the no-signal wrapper for saves nothing waits on.
     pub(super) fn persist_messages_async(&mut self, ci: usize) {
         self.persist_messages_signalled(ci, Vec::new());
@@ -272,7 +275,7 @@ impl PhotonApp {
 
     /// A contact's conversation, by the id it resolves to — the contact-index door into [`Self::persist_conversation_signalled`]. A contact whose conversation does not resolve answers its signal rows loudly.
     pub(super) fn persist_messages_signalled(&mut self, ci: usize, signal_rows: Vec<i64>) {
-        let Some(conv_id) = self.core.contacts.get(ci).and_then(|c| self.core.our_party_id(c).map(|us| c.conversation(&us).id())) else {
+        let Some(conv_id) = self.contacts.get(ci).and_then(|c| self.our_party_id(c).map(|us| c.conversation(&us).id())) else {
             crate::logf!("STORAGE: message persist SKIPPED — no conversation object resolves for contact index {} (rows live in RAM only until this is fixed)", ci);
             if !signal_rows.is_empty() {
                 crate::log_err!(self.persist_done.0.send(MessagesDurableVerdict { conv_id: crate::types::friendship::FriendshipId([0u8; 32]), rows: signal_rows, err: Some("no conversation object resolves".to_string()) }), "hand a message persist verdict to the UI");
@@ -285,7 +288,7 @@ impl PhotonApp {
     /// Persist a conversation's message table WITHOUT blocking the UI thread. Snapshots the conversation and hands it to one background writer that coalesces bursts (latest snapshot per conversation id wins — an older snapshot can never clobber a newer one because the drain keeps only the last). The write itself is the same `save_messages` full-table rewrite; only the thread changed. `signal_rows` names rows whose bright flip + sibling push WAIT on this write (the zero-remote path): their verdict rides back over `persist_done`, and every early exit below answers it immediately — a row waiting on a write that never starts must fail LOUDLY, not sit faint forever.
     pub(super) fn persist_conversation_signalled(&mut self, conv_id: crate::types::ConversationId, signal_rows: Vec<i64>) {
         // BRIDGE rows are EPHEMERAL — the terminal keeps NO history at rest. Safe because sibling frames are anchor-only (see the braid selection in send_chain_message): nothing weaves against a bridge row, so not persisting it can't produce a strand miss (the earlier ephemeral attempt DID break the braid precisely because frames still wove strands — field 2026-08-22, one reply resent 12× and never ACKed). Chain durability is untouched: lane positions, pending, and last_received_times live in friendship_chains (persisted separately), so retransmit/ACK/dedup and the is_new_row replay guard all still hold; only the display rows are transient.
-        let is_sibling_conv = self.core.contacts.iter().any(|c| c.is_sibling && self.core.our_party_id(c).is_some_and(|us| c.conversation(&us).id() == conv_id));
+        let is_sibling_conv = self.contacts.iter().any(|c| c.is_sibling && self.our_party_id(c).is_some_and(|us| c.conversation(&us).id() == conv_id));
         if is_sibling_conv {
             // Only the zero-remote branch passes signal rows and a self contact is never a sibling — this line firing means a caller broke that invariant, and its rows will sit faint.
             if !signal_rows.is_empty() {
@@ -294,13 +297,13 @@ impl PhotonApp {
             return;
         }
         // ROWS STILL LOADING after Ready (rows_load.rs): the write waits for the load edge, where RAM holds every stored row again; written now it would trip the hydration gate below and refuse the signalled rows.
-        if self.core.rows_loading() && self.core.conversations.iter().any(|v| v.id() == conv_id && v.rows_pending) {
+        if self.rows_loading() && self.conversations.iter().any(|v| v.id() == conv_id && v.rows_pending) {
             return self.hold_persist_for_rows(conv_id, signal_rows);
         }
         // LATE HYDRATION RESCUE: an un-hydrated conversation (the boot loader hit a load error, or the vault opened after materialize) re-attempts the load here and merges the disk rows UNDER the RAM rows via the (timestamp, content) collapse — a transient vault error costs one retry, not a whole session of refused persists whose RAM rows would then die at relaunch.
-        if self.core.conversations.iter().any(|v| v.id() == conv_id && !v.hydrated) {
-            if let Some(storage) = self.core.storage.as_ref().cloned() {
-                if let Some(conv) = self.core.conversations.iter_mut().find(|v| v.id() == conv_id) {
+        if self.conversations.iter().any(|v| v.id() == conv_id && !v.hydrated) {
+            if let Some(storage) = self.storage.as_ref().cloned() {
+                if let Some(conv) = self.conversations.iter_mut().find(|v| v.id() == conv_id) {
                     let mut fresh = if conv.is_molecule() {
                         crate::types::Conversation::new_molecule(crate::types::molecule::MoleculeId(*conv_id.as_bytes()), conv.participants().iter().copied())
                     } else {
@@ -319,7 +322,7 @@ impl PhotonApp {
             }
         }
         // EVERY exit below is LOUD (field 2026-08-21: a run's later sends vanished at relaunch while earlier ones persisted — three silent failure modes on the one path whose failure IS data loss, and the log couldn't say which fired).
-        let Some(conv) = self.core.conversations.iter().find(|v| v.id() == conv_id).cloned() else {
+        let Some(conv) = self.conversations.iter().find(|v| v.id() == conv_id).cloned() else {
             crate::logf!("STORAGE: message persist SKIPPED — no conversation {} (rows live in RAM only)", hex::encode(&conv_id.as_bytes()[..4]));
             if !signal_rows.is_empty() {
                 crate::log_err!(self.persist_done.0.send(MessagesDurableVerdict { conv_id, rows: signal_rows, err: Some("no conversation object resolves".to_string()) }), "hand a message persist verdict to the UI");
@@ -343,7 +346,7 @@ impl PhotonApp {
             }
             return;
         }
-        let Some(storage) = self.core.storage.as_ref().cloned() else {
+        let Some(storage) = self.storage.as_ref().cloned() else {
             crate::log("STORAGE: message persist SKIPPED — no storage (vault not open)");
             if !signal_rows.is_empty() {
                 crate::log_err!(self.persist_done.0.send(MessagesDurableVerdict {
@@ -363,8 +366,8 @@ impl PhotonApp {
         let done_tx = self.persist_done.0.clone();
         // The verdict must WAKE the loop, not just queue: on an idle app nothing else pumps events, so a posted verdict sat undrained until an unrelated ping or keystroke — the field's "self-notes stick or take forever to go bright" (2026-08-25). The bridge executor learned this edge first; same law here.
         let wake = self.event_proxy.clone();
-        let pending = self.core.durable_pending.clone();
-        let tx = self.core.persist_tx.get_or_insert_with(|| {
+        let pending = self.durable_pending.clone();
+        let tx = self.persist_tx.get_or_insert_with(|| {
             let (tx, rx) = std::sync::mpsc::channel::<PersistItem>();
             std::thread::spawn(move || {
                 while let Ok(first) = rx.recv() {
@@ -429,17 +432,14 @@ impl PhotonApp {
         {
             // The writer thread is dead. Respawn and retry once — the fresh channel's receiver is alive by construction, so the retry cannot loop.
             crate::log("STORAGE: message persist writer was DEAD — respawning and retrying");
-            self.core.persist_tx = None;
+            self.persist_tx = None;
             self.persist_conversation_snapshot(conv, signal_rows);
         } else {
             // Enqueue accounting for the quit drain (increment only on a SENT item — the respawn path above re-enters and counts its own retry).
-            *self.core.durable_pending.0.lock().unwrap() += 1;
+            *self.durable_pending.0.lock().unwrap() += 1;
         }
     }
 
-}
-
-impl super::app_core::Core {
     /// Block the quit edge until every queued message/chains durable write has landed. The 2026-09-02 vanish: a deliberate quit exits the process with a snapshot still in the writer queue — the typed row was never written and dies silently (the field's "important message wiped twice"). This is an EDGE wait (condvar signalled by the writers), not a timer: a healthy vault drains in milliseconds; a wedged vault holds the quit visibly (with a log saying what it waits for), which is the honest alternative to eating rows.
     pub(super) fn drain_durable_writers(&self) {
         let (lock, cv) = &*self.durable_pending;
@@ -462,12 +462,12 @@ impl PhotonApp {
 
     /// Apply the message writer's durable verdicts — the zero-remote commit point. The disk confirmed → the named rows flip bright, their sibling push releases, and the bright state re-persists (the ACK arm's exact discipline). The disk refused → the rows stay faint and the failure surfaces as a TOAST, not a log line (2026-08-21 erasure ticket: the silent version of this failure was indistinguishable from success until relaunch ate the rows; the faint row + resend pill are the honest state and the retry).
     pub(super) fn drain_persist_done(&mut self) {
-        while let Ok(verdict) = self.persist_done.1.try_recv() {
+        while let Ok(verdict) = self.core.persist_done.1.try_recv() {
             if let Some(err) = verdict.err {
                 crate::logf!("STORAGE CRITICAL: durable write refused for {} self row(s) — staying faint, sibling push withheld: {}", verdict.rows.len(), err);
                 self.ready_toast = Some(tr(Msg::MessageNotSaved).into_owned());
                 self.ready_toast_screen = None;
-                self.mark_dirty();
+                self.core.mark_dirty();
                 continue;
             }
             let Some(conv) = self
@@ -490,11 +490,11 @@ impl PhotonApp {
             if bright.is_empty() {
                 continue;
             }
-            self.mark_dirty();
+            self.core.mark_dirty();
             // The sibling push releases HERE, after durability — a copy this device never durably owned must never replicate out (the fleet-amplification half of the erasure). By conversation id: our notes atom has no contact behind it.
             self.core.push_conversation_rows_to_siblings(verdict.conv_id, &bright, None);
             // Record the bright state — un-signalled: nothing waits on the flag write, and a lost one re-converges at the next ACK-shaped persist.
-            self.persist_conversation_async(verdict.conv_id);
+            self.core.persist_conversation_async(verdict.conv_id);
         }
     }
 
@@ -794,7 +794,7 @@ impl PhotonApp {
                     self.core.push_conversation_rows_to_siblings(p.conv, std::slice::from_ref(&row), None);
                 }
             } else {
-                self.persist_conversation_async(p.conv);
+                self.core.persist_conversation_async(p.conv);
                 crate::logf!("CHAT: no chain yet for this conversation — message held undelivered, will send when the ceremony completes ({} queued)", self.core.conv_by_id(p.conv).map(|v| v.messages.iter().filter(|m| m.is_outgoing && !m.delivered).count()).unwrap_or(0));
             }
         }
@@ -988,7 +988,7 @@ impl PhotonApp {
                     &own_wire
                 }
             };
-            return self.transmit_core(fid, fid, routes, true, text, eagle_time, reference, bridge, era_kem, Some(wire), control);
+            return self.core.transmit_core(fid, fid, routes, true, text, eagle_time, reference, bridge, era_kem, Some(wire), control);
         }
         // A DERIVED conversation (a pair, our fleet's): its chains are the contact's, keyed once the conversation holds a lane root — or, for the old pair shape, once CLUTCH completed.
         let Some(ci) = self.core.pair_contact_of(id) else {
@@ -1012,7 +1012,7 @@ impl PhotonApp {
             return false;
         }
         let anchor_only = self.core.contacts.get(ci).map_or(false, |c| c.is_sibling);
-        self.transmit_core(friendship_id, id, routes, anchor_only, text, eagle_time, reference, bridge, era_kem, molecule, control)
+        self.core.transmit_core(friendship_id, id, routes, anchor_only, text, eagle_time, reference, bridge, era_kem, molecule, control)
     }
 
     /// Transmit a CONTROL row on the BOND with contact `ci` (docs/conversations.md §7): an invitation, a join, a join's era, a decline — never chat. The bond's own chains, token and hidden conversation; the route is the contact's, exactly as a pair send. Anchor-only: a bond's rows are control rows, nothing to weave against.
@@ -1034,7 +1034,7 @@ impl PhotonApp {
             crate::logf!("BOND: cannot send — no address or relay route to {}", self.core.contacts.get(ci).map(|c| crate::fp(&c.handle_proof)).unwrap_or_default());
             return false;
         };
-        self.transmit_core(bfid, bfid, vec![route], true, "", eagle_time, None, None, era_kem, molecule, Some(control))
+        self.core.transmit_core(bfid, bfid, vec![route], true, "", eagle_time, None, None, era_kem, molecule, Some(control))
     }
 
     /// The recipient half of a friendship send, split from the crypto (docs/molecules.md step 4): the one route a contact resolves to, plus the ids the core needs. Every refusal names its reason.
@@ -1096,6 +1096,9 @@ impl PhotonApp {
         self.conversation_transmit(crate::types::FriendshipId::from_bytes(gid.0), text, eagle_time, reference, None, era_kem, molecule, control)
     }
 
+}
+
+impl super::app_core::Core {
     /// The crypto half every send shares (docs/molecules.md step 4): the row's marks/attach, the in-flight and idempotency gates, the weave, the package, the off-thread braid encrypt — keyed on the conversation id, source-blind.
     #[allow(clippy::too_many_arguments)]
     fn transmit_core(
@@ -1114,12 +1117,12 @@ impl PhotonApp {
     ) -> bool {
         // PHOTON ON THE ALIAS ALONE SENDS A FRIEND NOTHING ITSELF (2026-11-18): it now holds every friendship's chains, and a friend's device drops a sender outside the fleet until contacts accept photons from the alias's device list.
         // A frame for anyone but our own siblings is refused here, the one door every chain send passes: a pair row then goes thru an alias sibling (drain_pending_sends' forward), a group row parks, and a control row (a probe, a wave signal, an era row, a bond's) is simply not sent.
-        let ours = routes.iter().all(|r| self.core.contacts.iter().any(|c| c.is_sibling && c.knows_device(&r.recipient_pubkey)));
-        if !super::alias::alias_may_send(self.core.alias_alone(), ours) {
+        let ours = routes.iter().all(|r| self.contacts.iter().any(|c| c.is_sibling && c.knows_device(&r.recipient_pubkey)));
+        if !super::alias::alias_may_send(self.alias_alone(), ours) {
             crate::logf!("CHAT: conversation {} — Photon on the alias alone sends a friend nothing itself; a sibling carries it", hex::encode(&conv_id.as_bytes()[..4]));
             return false;
         }
-        let conv = self.core.conversations.iter().find(|v| v.id() == conv_id);
+        let conv = self.conversations.iter().find(|v| v.id() == conv_id);
         // Read before any chains borrow: the row's own marks (a tagged phrase carries a destination the text cannot rebuild — a re-serve reads the row, 2026-09-09).
         let row_marks: Vec<crate::types::MessageMark> = conv
             .and_then(|c| c.messages.iter().find(|m| m.is_outgoing && m.timestamp == eagle_time))
@@ -1152,7 +1155,6 @@ impl PhotonApp {
         let is_control = control.is_some();
         if !is_control
             && self
-                .core
                 .friendship_chains
                 .iter()
                 .find(|(id, _)| *id == friendship_id)
@@ -1169,7 +1171,6 @@ impl PhotonApp {
 
         // IDEMPOTENT PER MESSAGE: if this eagle_time is ALREADY pending, it was sent once and is in flight — the retransmit sweep resends its FROZEN ciphertext. Re-encrypting here would mint a fresh random pad (a different plaintext_hash) AND, under advance-on-send, ratchet the lane a SECOND time — double-advancing the position and forking it, so the peer's ACK (bound to the first hash) can never clear the pending and the message retransmits forever (field, 2026-08-08: Emma re-ACKing one message every ~2s, Nick never once logging "ACK verified"). resend_held_messages re-invokes this for every undelivered row, so the guard lives here, not only at that caller.
         if self
-            .core
             .friendship_chains
             .iter()
             .find(|(id, _)| *id == friendship_id)
@@ -1187,7 +1188,6 @@ impl PhotonApp {
         // BRIDGE lanes are ANCHOR-ONLY: a sibling command/output frame weaves ZERO strands and requires none on receive. The braid's extra entropy is a friend-conversation property; a fleet-internal bridge is already fleet-key secured and still ratchets via the incorporated hp each step, so dropping the weave costs no real secrecy. The payoff is what Nick wants: with no strand dependency the terminal rows can be EPHEMERAL (wiped on open, never persisted) without ever producing a "braid strand miss" that holds a reply forever (field 2026-08-22). Anchor is an already-supported case (0 eligible → weave nothing) — this just forces it for siblings.
         // The braid this step weaves: the current era's version (we only ever send on the current era). v2 turns each strand into its 32-byte strand value; the receiver maps the same rows the same way from the times on the wire.
         let braid = self
-            .core
             .friendship_chains
             .iter()
             .find(|(id, _)| *id == friendship_id)
@@ -1231,7 +1231,7 @@ impl PhotonApp {
 
         // Build the MESSAGE PACKAGE the receiver parses: a complete framed VSF document (AGENT.md "COMPLETE VSF FILES ONLY") — body, incorporated hp, woven strand times, the typed reference, and a random pad, every one a named schema field. Describing something new about a message is adding a field, never an encoding trick.
         // ENCRYPT-IN-FLIGHT GATE: one braid encrypt per friendship at a time — a second dispatch would mint a second frame at the SAME lane position, and the commit CAS would void it. Returning false keeps the row held-undelivered (the bubble stays); the commit edge re-fires it thru resend_held_messages.
-        if self.core.send_encrypt_busy.contains(friendship_id.as_bytes()) {
+        if self.send_encrypt_busy.contains(friendship_id.as_bytes()) {
             crate::log("CHAT: braid encrypt already in flight for this friendship — row held for the commit edge");
             return false;
         }
@@ -1239,7 +1239,6 @@ impl PhotonApp {
         // Build the wire payload + snapshot the chains, then hand the memory-hard braid encrypt to a worker — the scratch ran inline here, on the Enter keypress. The commit (CAS + advance + pending + durable transmit) runs in drain_braid_tx when the worker posts back.
         let (snapshot, payload, salt_text, conversation_token) = {
             let Some((_, chains)) = self
-                .core
                 .friendship_chains
                 .iter_mut()
                 .find(|(id, _)| *id == friendship_id)
@@ -1293,12 +1292,12 @@ impl PhotonApp {
             let token = chains.conversation_token;
             (chains.clone(), payload, salt_text, token)
         };
-        self.core.send_encrypt_busy.insert(*friendship_id.as_bytes());
-        let tx = self.core.braid_tx_tx.clone();
+        self.send_encrypt_busy.insert(*friendship_id.as_bytes());
+        let tx = self.braid_tx_tx.clone();
         let wake = self.event_proxy.clone();
         let text_len = text.len();
         let control_owned = control.cloned();
-        queue_job(&self.core.braid_job_tx, move || {
+        queue_job(&self.braid_job_tx, move || {
             let era = snapshot.era_tag();
             let result = snapshot.prepare_send_encrypt(&payload, eagle_time).map(
                 |(ciphertext, prev_msg_hp, msg_hp, plaintext_hash, lane, expected_key)| {
@@ -1331,6 +1330,9 @@ impl PhotonApp {
 
         true
     }
+}
+
+impl PhotonApp {
 
     /// Just after a contact's CLUTCH reaches `Complete`, fire the one hidden chain-weave probe: a `RowControl::Probe` frame, sent once (guarded by `probe_sent`) with its UI bubble suppressed. When it lands the peer advances+ACKs the chain like any message, which is what proves the ratchet works end-to-end without the user seeing a decoy message. No-op if the contact isn't Complete, has no friendship chain yet, or already probed. Skips self-contacts (no peer to answer). Consolidates the transition-site logic so every `= ClutchState::Complete` path only needs one call.
     pub(super) fn maybe_send_chain_probe(&mut self, contact_idx: usize) {
@@ -1449,7 +1451,7 @@ impl PhotonApp {
             if let Some(c) = self.core.contacts.get_mut(contact_idx) {
                 c.roster_updated = vsf::eagle_time_oscillations();
             }
-            self.spawn_roster_push();
+            self.core.spawn_roster_push();
         }
         // Last, past every contact borrow: flush anything the user typed while the chain was missing (a re-key in flight). Those rows were HELD, not withdrawn, so they go out now with their ORIGINAL timestamps — the row identity stays one fleet-wide and the friend dedups a resend.
         self.core.resend_held_messages(contact_idx);

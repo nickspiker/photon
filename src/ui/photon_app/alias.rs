@@ -99,13 +99,13 @@ impl PhotonApp {
             }
         }
         // Every settle: the alias siblings' pair secrets, which their frames seal under (alias_seal_key).
-        self.refresh_alias_pairs();
+        self.core.refresh_alias_pairs();
         let joined = ready.joined;
         self.adopt_listed_locked(joined.listed_locked);
         if joined.self_locked {
             if self.core.alias_alone() {
                 crate::log("ALIAS: our chain has locked this Photon out; discarding its state here");
-                self.spawn_alias_sign_out(false);
+                self.core.spawn_alias_sign_out(false);
             }
             return true;
         }
@@ -117,7 +117,7 @@ impl PhotonApp {
             None => self.core.alias_owe(),
         }
         // The space as the settle left it, to the fleet siblings.
-        self.space_push(None, "the space settled");
+        self.core.space_push(None, "the space settled");
         self.redrive_alias_locks();
         // Our profile moved while that settle ran: one more carries it.
         if self.core.self_owed {
@@ -167,7 +167,7 @@ impl PhotonApp {
         self.core.alias_chains_owed.retain(|d| *d != pk);
         self.apply_locked_set();
         let (tx, rx) = std::sync::mpsc::channel();
-        let wake = self.event_proxy.clone();
+        let wake = self.core.event_proxy.clone();
         let spawned = std::thread::Builder::new().name("alias lock".into()).spawn(move || {
             let r = crate::network::fgtw::fleet::lock_listed_device_chain(&signer, &hp, &pk).map(|listed_locked| match keys {
                 Some(keys) => crate::network::fgtw::alias::join_list(&keys, &me, &kept),
@@ -207,20 +207,23 @@ impl PhotonApp {
             return;
         }
         self.alias_sign_out_armed = false;
-        self.spawn_alias_sign_out(true);
+        self.core.spawn_alias_sign_out(true);
     }
 
+}
+
+impl super::app_core::Core {
     /// Off the UI thread: leave the list (when `publish`, the sign out; a locked out device has nothing to publish), discard every entry of Photon's vault here, and mark this device signed out of this person, so the keys handed in at the next start do not join it again.
     pub(super) fn spawn_alias_sign_out(&mut self, publish: bool) {
-        if self.core.alias_sign_out_rx.is_some() {
+        if self.alias_sign_out_rx.is_some() {
             return;
         }
-        let (Some(keys), Some(kp)) = (self.core.photon_keys.clone(), self.core.device_keypair.as_ref()) else {
+        let (Some(keys), Some(kp)) = (self.photon_keys.clone(), self.device_keypair.as_ref()) else {
             return;
         };
         // The sign out is signed by this device's own key, the one the list names it by.
         let device_key = crate::network::fgtw::fleet::signer_for(kp);
-        let kept = self.core.alias_kept();
+        let kept = self.alias_kept();
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.event_proxy.clone();
         let spawned = std::thread::Builder::new().name("alias sign out".into()).spawn(move || {
@@ -232,10 +235,13 @@ impl PhotonApp {
             }
         });
         match spawned {
-            Ok(_) => self.core.alias_sign_out_rx = Some(rx),
+            Ok(_) => self.alias_sign_out_rx = Some(rx),
             Err(e) => crate::logf!("ALIAS: the sign out thread did not start ({})", e),
         }
     }
+}
+
+impl PhotonApp {
 
     /// Take a lock out's or a sign out's answer. True when one landed.
     pub(super) fn drain_alias_removal(&mut self) -> bool {
@@ -395,11 +401,14 @@ impl PhotonApp {
         self.keep_alias_list(binding, list, signouts);
     }
 
+}
+
+impl super::app_core::Core {
     /// The identity space as this device holds it, sealed under the fleet key, to each fleet sibling (a member, which holds that key), or `only` that one: fgtw.org's slot is the mirror (owner 2026-11-29). The vault read and the seal run off the UI thread; the frames come back thru SPACE_FRAMES for the tick to send.
     pub(super) fn space_push(&self, only: Option<[u8; 32]>, why: &str) {
-        let (Some(kp), Some(session), Some(fleet_key)) = (self.core.device_keypair.clone(), self.core.session.clone(), self.core.fleet_key_cached()) else { return };
-        let fleet = self.core.fleet_members_held();
-        let sibs: Vec<[u8; 32]> = self.core.contacts.iter().filter(|c| c.is_sibling && !c.locked_out).filter_map(|c| c.device_key()).filter(|d| only.is_none_or(|o| o == *d) && fleet.contains(d)).collect();
+        let (Some(kp), Some(session), Some(fleet_key)) = (self.device_keypair.clone(), self.session.clone(), self.fleet_key_cached()) else { return };
+        let fleet = self.fleet_members_held();
+        let sibs: Vec<[u8; 32]> = self.contacts.iter().filter(|c| c.is_sibling && !c.locked_out).filter_map(|c| c.device_key()).filter(|d| only.is_none_or(|o| o == *d) && fleet.contains(d)).collect();
         if sibs.is_empty() {
             return;
         }
@@ -425,7 +434,7 @@ impl PhotonApp {
 
     /// A fleet sibling's identity space: opened under the fleet key and merged into ours off the UI thread; a change runs a settle (SPACE_MOVED), which takes a person key this device lacked or a newer SELF.
     pub(super) fn take_space_push(&mut self, sealed: fgtw::space::Sealed, sender: [u8; 32]) {
-        let (Some(session), Some(fleet_key)) = (self.core.session.clone(), self.core.fleet_key_cached()) else { return };
+        let (Some(session), Some(fleet_key)) = (self.session.clone(), self.fleet_key_cached()) else { return };
         let wake = self.event_proxy.clone();
         std::thread::spawn(move || {
             match crate::network::fgtw::alias::merge_space(&session.identity_seed, &session.identity_seed, &session.handle_proof, &fleet_key, &sealed) {
@@ -442,9 +451,6 @@ impl PhotonApp {
         });
     }
 
-}
-
-impl super::app_core::Core {
     /// The tick's share of the mesh exchange: space frames built off the UI thread go to their siblings, and a space a sibling changed runs a settle.
     pub(super) fn alias_mesh_tick(&mut self) {
         let frames: Vec<(Vec<u8>, Vec<[u8; 32]>)> = SPACE_FRAMES.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
@@ -542,26 +548,22 @@ impl super::app_core::Core {
         }
         self.alias_chains_owed.push(device);
     }
-}
-
-impl PhotonApp {
 
     /// Read the pair secrets of every alias sibling into `alias_pairs`, off the UI thread (a vault read each): on the alias's settle, on resume, and when a sibling ceremony completes.
     pub(super) fn refresh_alias_pairs(&mut self) {
-        let fleet = self.core.fleet_members_held();
+        let fleet = self.fleet_members_held();
         let devices: Vec<[u8; 32]> = self
-            .core
             .contacts
             .iter()
             .filter(|c| c.is_sibling && !c.locked_out)
             .filter_map(|c| c.device_key())
-            .filter(|d| self.core.alias_sibling_root(d, &fleet).is_some())
+            .filter(|d| self.alias_sibling_root(d, &fleet).is_some())
             .collect();
-        let (Some(ours), Some(storage)) = (self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()), self.core.storage.clone()) else {
+        let (Some(ours), Some(storage)) = (self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()), self.storage.clone()) else {
             return;
         };
         if devices.is_empty() {
-            self.core.alias_pairs.clear();
+            self.alias_pairs.clear();
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -573,8 +575,11 @@ impl PhotonApp {
                 super::wake_ui(&w);
             }
         }), "spawn the alias pair read");
-        self.core.alias_pairs_rx = Some(rx);
+        self.alias_pairs_rx = Some(rx);
     }
+}
+
+impl PhotonApp {
 
     /// Take the pair secrets the worker read. True when they landed.
     pub(super) fn drain_alias_pairs(&mut self) -> bool {

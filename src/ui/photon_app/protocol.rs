@@ -61,11 +61,11 @@ impl PhotonApp {
         // The same edges and channels the draw tick runs (`core_edges`, `drain_core_channels`): a screenless Photon is still a whole Photon.
         crate::network::traverse::set_our_public(&[self.core.our_reflexive, self.core.our_reflexive_other]);
         self.core.give_phonebook_friends();
-        self.core_edges(now);
+        self.core.core_edges(now);
         let drained = self.drain_core_channels();
         let advanced = self.advance_protocol(now) || resumed || landed || drained;
         // Whatever this left unrendered, the next draw tick owes a frame for (see `scene_owed`).
-        if self.scene_dirty {
+        if self.core.scene_dirty {
             self.scene_owed = true;
         }
         advanced
@@ -147,7 +147,7 @@ impl PhotonApp {
         if self.fleet_refold_due_at(now).is_some_and(|at| now >= at) {
             if let Some(our_hp) = self.core.our_handle_proof() {
                 self.core.last_fleet_refold = Some(now);
-                self.refold_own_chain(our_hp);
+                self.core.refold_own_chain(our_hp);
                 // Roster-pull backstop (B4): an exhausted pull used to wait on "the next fleet event", which never comes with the WebSocket down — no roster until relaunch. This edge re-arms a small budget at the refold cadence; success clears the flag, failure re-exhausts and the next sweep tries again.
                 if self.core.roster_pull_exhausted && self.core.roster_pull_rx.is_none() {
                     self.core.roster_pull_exhausted = false;
@@ -279,15 +279,15 @@ impl PhotonApp {
             }
             // Apply whatever the seed answered (a resolve spawned on an earlier tick).
             if self.drain_pb_resolve() {
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
             // Deferred wire half of sends whose bubbles rendered last frame.
             if self.drain_pending_sends() {
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
             // GROUP posts (docs/molecules.md step 4): chat rows and control rows, same frame fence, fanned to every standing member.
             if self.drain_molecule_posts() {
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
 
@@ -295,7 +295,7 @@ impl PhotonApp {
         let __r = Instant::now();
         // Drain per-contact presence + CLUTCH ceremony updates (pongs → is_online/ip; offers/KEM/complete → ceremony progress), plus the three background-job result channels (keygen / KEM-encap / ceremony-expand). The `timed!` macro (hoisted to the top of this fn) logs any arm blocking the UI thread > 50ms.
         if timed!("check_status_updates", self.check_status_updates()) {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         self.tick_prof_add("proto: status (timed)", __r.elapsed().as_secs_f32() * 1000.0);
         let __r = Instant::now();
@@ -316,36 +316,36 @@ impl PhotonApp {
                         for r in rects {
                             if !self.ring_damage.contains(&r) {
                                 self.ring_damage.push(r);
-                                self.note_redraw();
+                                self.core.note_redraw();
                             }
                         }
                     }
                     None => {
-                        { needs_redraw = true; self.note_redraw(); }
+                        { needs_redraw = true; self.core.note_redraw(); }
                         // Marked here, not via the return: the Android service tick runs this headless and drops the bool — but it still updated painted_ring_tiers above, so on resume the diff read "already painted" and the ring stayed stale until a click (field, 2026-08-08). The dirty flag is state; it survives to the first visible frame.
-                        self.mark_dirty();
+                        self.core.mark_dirty();
                     }
                 }
             }
         }
         self.tick_prof_add("proto: ring tiers", __r.elapsed().as_secs_f32() * 1000.0);
         let __r = Instant::now();
-        if timed!("check_clutch_keygens", self.check_clutch_keygens()) {
-            { needs_redraw = true; self.note_redraw(); }
+        if timed!("check_clutch_keygens", self.core.check_clutch_keygens()) {
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // Serialized keygen queue: once the in-flight keygen (if any) has completed and cleared its flag above, start the next Pending-keyless contact's keygen. One McEliece at a time keeps the UI responsive on a multi-contact launch instead of spawning them all at once.
         timed!(
             "spawn_next_pending_keygen",
             self.spawn_next_pending_keygen()
         );
-        if timed!("check_clutch_kem_encaps", self.check_clutch_kem_encaps()) {
-            { needs_redraw = true; self.note_redraw(); }
+        if timed!("check_clutch_kem_encaps", self.core.check_clutch_kem_encaps()) {
+            { needs_redraw = true; self.core.note_redraw(); }
         }
-        if timed!("check_clutch_kem_decaps", self.check_clutch_kem_decaps()) {
-            { needs_redraw = true; self.note_redraw(); }
+        if timed!("check_clutch_kem_decaps", self.core.check_clutch_kem_decaps()) {
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         if timed!("check_clutch_ceremonies", self.check_clutch_ceremonies()) {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Deferred own-avatar recovery: the pin arrives with the fleet settings, after the session restore that wanted it.
@@ -355,7 +355,7 @@ impl PhotonApp {
                 self.core.self_avatar_recover_pending = None;
             } else {
                 self.want_own_avatar_from_siblings();
-                if self.core.mesh_silent() && self.spawn_self_avatar_recover(seed) {
+                if self.core.mesh_silent() && self.core.spawn_self_avatar_recover(seed) {
                     self.core.self_avatar_recover_pending = None;
                 }
             }
@@ -385,7 +385,7 @@ impl PhotonApp {
         // A sibling pair just became egged — a consent edge worth a GROW so its wrap exists without waiting for the sponsor's confirm path (docs/fleet-key.md: growth never mints). Edge-driven off the ceremony drain, never polled.
         if std::mem::take(&mut self.core.fanout_grow_pending) {
             crate::log("FANOUT: newly egged sibling — growing so it gets a wrap");
-            self.spawn_fleet_key_grow();
+            self.core.spawn_fleet_key_grow();
             // The same edge is the first a new sibling can open a chain push: the whole push at its fold went out before its pair existed and was marked sent (Emma's 3a, 2026-11-24: her desktop pushed its group to the 3a 13 s before their ceremony, and the group never reached it). Every chain, group rosters with them, goes again now.
             crate::log("CHAIN-SYNC: a sibling's pair just completed — every chain goes to it again");
             self.core.lane_pushed_pos.clear();
@@ -416,15 +416,15 @@ impl PhotonApp {
             }
         }
         if online_moved {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         for result in drained {
             timed!("on_query_result", self.on_query_result(result));
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         for search in drained_searches {
             self.on_search_result(search);
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // The fleet machines' jobs (fgtw::flow): signed frames and approve publishes for Depart; signed frames, the registry read, the bind and the grow for Add; back from their threads.
@@ -442,16 +442,16 @@ impl PhotonApp {
                 FlowDone::AddBound { device, result } => self.add_step(fgtw::flow::Event::Bound { device, result: result.as_ref().map(|_| ()).map_err(|e| e.as_str()) }),
                 FlowDone::AddGrown { device, result } => self.add_step(fgtw::flow::Event::Grown { device, result: result.as_deref().map_err(|e| e.as_str()) }),
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Ideas page: acks and statuses from the gripe threads (ideas.rs).
         if self.drain_gripe_events() {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // The Octopus page: the word typed into the Diagnostics note opens it, and its one request's answer lands here.
         if self.octopus_unlock_check() | self.drain_octopus() {
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // Diagnostics log-submit results (off-thread FGTW upload).
         let log_submit_updates: Vec<Result<(), String>> = self
@@ -479,7 +479,7 @@ impl PhotonApp {
                     crate::logf!("DIAG: log submit failed: {}", e);
                 }
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         self.tick_prof_add("proto: drains", __r.elapsed().as_secs_f32() * 1000.0);
@@ -493,7 +493,7 @@ impl PhotonApp {
             if self.settings_set("updates.auto", vsf::VsfType::u0(checked)) {
                 crate::logf!("SETTINGS: updates.auto = {} (linked write)", checked);
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Vibrate/ring toggles (Notifications): fleet-wide linked writes. Enforcement is the alert paths' side (ring gate in ring_alert; vibration rides Kotlin — follow-up).
@@ -523,7 +523,7 @@ impl PhotonApp {
                     crate::logf!("SETTINGS: {} = {} (linked write)", key, checked);
                 }
                 self.sync_notify_prefs();
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
 
@@ -538,7 +538,7 @@ impl PhotonApp {
             if self.settings_set("chat.history", vsf::VsfType::u0(checked)) {
                 crate::logf!("SETTINGS: chat.history = {} (linked write)", checked);
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Hard-logs toggle: arm THIS device for 24h (the value stored is the arm time; the sink self-expires) — device-local via unlink, mirroring the display.zoom pattern. Arming flips the sink NOW (a flush edge).
@@ -560,13 +560,13 @@ impl PhotonApp {
                     self.core.persist_and_push_settings();
                 }
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // The ideas ticker: device-local, default OFF (ideas.rs).
         let ticker_toggle = self.settings_ideas_ticker_check.as_mut().map(|cb| (cb.take_toggle(), cb.is_checked()));
         if let Some((true, checked)) = ticker_toggle {
             self.set_ideas_ticker(checked);
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // The phone's voice processing: device-local (unlinked) bool, default OFF; the switch flips now and applies at the next stream open (the next wave).
         let voice_dsp_toggle = self
@@ -586,7 +586,7 @@ impl PhotonApp {
                     self.core.persist_and_push_settings();
                 }
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // Save beam video: a beam key like the page's others (this device, or the fleet when it follows), default OFF; applies from the next wave.
         let beam_save_toggle = self
@@ -595,7 +595,7 @@ impl PhotonApp {
             .map(|cb| (cb.take_toggle(), cb.is_checked()));
         if let Some((true, checked)) = beam_save_toggle {
             self.write_beam("beam.save_video", vsf::VsfType::u0(checked));
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // A wave is a call to Android: device-local (unlinked) bool, default ON; flips now, applies at the next wave start.
         let in_call_toggle = self
@@ -615,7 +615,7 @@ impl PhotonApp {
                     self.core.persist_and_push_settings();
                 }
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         let hardlogs_toggle = self
             .settings_hardlogs_check
@@ -643,7 +643,7 @@ impl PhotonApp {
                     self.core.persist_and_push_settings();
                 }
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // You-page default-share toggles: checked = the field auto-shares with NEW contacts (the always-shared display name has no box). Poll-then-set keeps the borrow simple; the key syncs fleet-wide like the value it gates.
@@ -660,7 +660,7 @@ impl PhotonApp {
             if self.settings_set(&format!("share.{fid}"), vsf::VsfType::u0(checked)) {
                 crate::logf!("SETTINGS: share.{} = {} (default-share)", fid, checked);
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Desktop resident-mode toggle: the OS autostart artifact IS the stored setting (platform::autostart — nothing in the vault to desync), and the live flag follows it immediately, so unchecking makes the very next close a real quit. A write failure reverts the box and says why.
@@ -687,7 +687,7 @@ impl PhotonApp {
                             if checked { "written" } else { "removed" }
                         );
                         if checked && !self.tray_spawned {
-                            if let Some(proxy) = self.event_proxy.clone() {
+                            if let Some(proxy) = self.core.event_proxy.clone() {
                                 crate::platform::tray::spawn(proxy);
                                 self.tray_spawned = true;
                             }
@@ -701,7 +701,7 @@ impl PhotonApp {
                         self.ready_toast = Some(tr(Msg::CouldntChangeLoginItem(&e)).into_owned());
                     }
                 }
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
 
@@ -734,7 +734,7 @@ impl PhotonApp {
                         self.ready_toast = Some(tr(Msg::LifelineChangeFailed(&e)).into_owned());
                     }
                 }
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
 
@@ -744,12 +744,12 @@ impl PhotonApp {
             && self.release_confirm_tb.as_ref().is_some_and(|tb| !tb.chars.is_empty())
         {
             self.depart_step(fgtw::flow::Event::User(fgtw::flow::UserOp::Remove));
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
         // The shred's mismatch line clears the same way.
         if self.security_wrong && self.release_confirm_tb.as_ref().is_some_and(|tb| !tb.chars.is_empty()) {
             self.security_wrong = false;
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Clear the "handle didn't match" line as soon as the operator edits the confirm box again — event-shown, interaction-cleared, no timers.
@@ -761,7 +761,7 @@ impl PhotonApp {
                 .unwrap_or(false);
             if has_text {
                 self.unattended_confirm_failed = false;
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
 
@@ -782,7 +782,7 @@ impl PhotonApp {
                 let id = tb.hit_id();
                 self.change_focus(Some(id));
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         self.tick_prof_add("proto: toggles", __r.elapsed().as_secs_f32() * 1000.0);
@@ -797,7 +797,7 @@ impl PhotonApp {
             if text != self.add_device_wordcheck_text {
                 self.add_device_wordcheck_text = text.clone();
                 self.add_step(fgtw::flow::Event::Words { text: &text });
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
 
@@ -842,12 +842,12 @@ impl PhotonApp {
                         self.add_join_words = None;
                         self.add_join_status.clear();
                         self.joiner_selected = true;
-                        self.mark_dirty();
+                        self.core.mark_dirty();
                         let (tx, rx) = std::sync::mpsc::channel();
                         self.add_join_rx = Some(rx);
                         let hp = session.handle_proof;
                         let kp = self.core.device_keypair.clone();
-                        let wake = self.event_proxy.clone();
+                        let wake = self.core.event_proxy.clone();
                         let fanout_slot = self.add_join_fanout.clone();
                         std::thread::spawn(move || {
                             let Some(kp) = kp else { return };
@@ -880,7 +880,7 @@ impl PhotonApp {
                                 }
                             }
                         });
-                        { needs_redraw = true; self.note_redraw(); }
+                        { needs_redraw = true; self.core.note_redraw(); }
                         continue;
                     }
                     // The confirm landed — leave the green hold and run the normal attest (it now passes the fleet gate). Stash the fleet key to persist once attest sets the vault up.
@@ -905,7 +905,7 @@ impl PhotonApp {
                     self.add_join_status = tr(Msg::JoinFailed(&e)).into_owned();
                 }
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // THE SEED IS THE LAST RUNG for what our own devices hold (owner 2026-11-29): a live sibling pushes its fleet state to a device that comes online (fstate_push) and hands our avatar over on its ask, so fgtw.org's copies are read only when no sibling can: none in the fleet, or none heard once every contact has had its verdict (mesh_silent).
@@ -919,7 +919,7 @@ impl PhotonApp {
         // Our own avatar's seed sync (newest wins between the slot and ours, and ours published): the same gate.
         if self.core.needs_avatar_sync && no_sibling_can {
             self.core.needs_avatar_sync = false;
-            self.spawn_avatar_sync();
+            self.core.spawn_avatar_sync();
         }
         // The network moved: a peer's echo names our public address first; fgtw.org only once nobody here answers.
         if let Some(at_move) = self.core.reflexive_reseed_wanted {
@@ -928,7 +928,7 @@ impl PhotonApp {
             } else if self.core.mesh_silent() {
                 self.core.reflexive_reseed_wanted = None;
                 crate::log("TRAVERSE: nobody here echoed our address after the move — asking fgtw.org");
-                self.reseed_reflexive_from_fgtw();
+                self.core.reseed_reflexive_from_fgtw();
             }
         }
 
@@ -993,7 +993,7 @@ impl PhotonApp {
                             self.core.spawn_roster_pull()
                         }
                         "fleet" => {
-                            self.spawn_fleet_key_sync();
+                            self.core.spawn_fleet_key_sync();
                             // Membership changed: re-fold our own chain so sibling contacts reconcile (fleet weave) — this is how existing members learn about a freshly-added device within ~a second.
                             if !refresh_contacts.contains(evt_hp) {
                                 refresh_contacts.push(*evt_hp);
@@ -1010,9 +1010,9 @@ impl PhotonApp {
                 }
             }
             if !refresh_contacts.is_empty() {
-                self.spawn_contact_fleet_refresh(refresh_contacts);
+                self.core.spawn_contact_fleet_refresh(refresh_contacts);
             }
-            { needs_redraw = true; self.note_redraw(); }
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Scheme facts off our own chain (spawn_scheme_refresh): latest wins.
@@ -1029,12 +1029,13 @@ impl PhotonApp {
                     facts.locked.len()
                 );
                 self.core.fleet_schemes = Some(facts);
-                self.mark_dirty();
+                self.core.mark_dirty();
             }
         }
 
         // Contact-fleet refresh results: fold-and-honour a friend's current device set, and ARM the fold-respecting trust rule. OUR OWN hp routes to sibling reconcile FIRST and never into any contact's fleet_members — the self-contact and every sibling contact carry our hp, and folding our own fleet into one of them would make it swallow sibling pongs/paths via first-match `knows_device` routing.
         let member_updates: Vec<([u8; 32], Vec<[u8; 32]>, i64, [u8; 32], bool, bool)> = self
+            .core
             .contact_members_rx
             .as_ref()
             .map(|rx| rx.try_iter().collect())
@@ -1070,28 +1071,28 @@ impl PhotonApp {
                     self.reconcile_fleet_siblings(&members);
                     self.core.recompute_fleet_retired();
                     // Our records in our groups that a departed device of ours signed go out again under a current one (a friend refuses the old signer).
-                    self.resign_departed_own_records();
+                    self.core.resign_departed_own_records();
                     // The chain moved: re-read what it says about schemes (a Declare, a Lock, a join) for the Fleet page.
-                    self.spawn_scheme_refresh(&hp);
+                    self.core.spawn_scheme_refresh(&hp);
                     // Cutover: OUR fold is the primary registry's truth — converge on the fold-change edge (any member may; writes are idempotent and epoch-guarded, so racing siblings settle).
                     // A device of ours left (an approved departure, fgtw::security UNBIND's rotate step): the fleet key turns over now, on this edge, whichever surviving member sees it first (the worker's epoch guard settles racing siblings), never waiting on fgtw.org's hub notice. The mint wraps the fold after the Remove, so the leaver opens nothing sealed from here on.
                     let ours = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes());
                     let left: Vec<[u8; 32]> = self.core.registry_converged_fold.iter().filter(|m| !members.contains(m)).copied().collect();
                     if !left.is_empty() && ours.is_some_and(|me| members.contains(&me)) {
                         crate::logf!("FLEET: {} device(s) left our fleet ({}); turning the fleet key over", left.len(), left.iter().map(|d| crate::fp(d)).collect::<Vec<_>>().join(", "));
-                        self.spawn_fleet_key_sync_owing(true);
+                        self.core.spawn_fleet_key_sync_owing(true);
                     }
                     if self.core.registry_converged_fold != members {
                         // The first fold of a session is the edge our chain loaded: only now can a sibling be told a fleet member from an alias one (alias::alias_only_sibling), so the alias siblings' pair secrets are read again.
                         if self.core.registry_converged_fold.is_empty() && self.core.photon_keys.is_some() {
-                            self.refresh_alias_pairs();
+                            self.core.refresh_alias_pairs();
                         }
                         self.core.registry_converged_fold = members.clone();
                         self.core.spawn_registry_converge(hp, members.clone());
                     }
                     // The fold is stored: the computed ceremony owner follows it (era.rs).
-                    self.recompute_ceremony_owners("fold adopt");
-                    { needs_redraw = true; self.note_redraw(); }
+                    self.core.recompute_ceremony_owners("fold adopt");
+                    { needs_redraw = true; self.core.note_redraw(); }
                     continue;
                 }
                 let Some((idx, c)) = self
@@ -1219,7 +1220,7 @@ impl PhotonApp {
                 // A fold moved: a device still answered for by a sibling device after this is news again, so its refresh edge re-arms.
                 self.core.cross_answer_refreshed.clear();
                 self.core.reseed_contact_pubkeys(); // rebuild answerable set BEFORE persist: an in-flight pong this tick already sees the revoked device gone
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
             // Persist the adopted folded set + arm flag + tip ts so a restart resumes fold-respecting trust immediately (no bootstrap regression, no trust-nobody window).
             if !to_persist.is_empty() {
@@ -1238,13 +1239,13 @@ impl PhotonApp {
             // Succession probes for the mismatching folds — one network thread per contact, deduped by the in-flight guard (cleared when its result drains below).
             for (hp, pinned_genesis) in successor_checks {
                 if !self.core.successor_inflight.contains(&hp) {
-                    self.spawn_successor_check(hp, pinned_genesis);
+                    self.core.spawn_successor_check(hp, pinned_genesis);
                 }
             }
             // A fold landed: roster records parked on a fold we did not hold get their verdict again (verify-or-withhold, docs/conversations.md Phase 0).
             if !self.core.molecule_parked.is_empty() {
                 self.remerge_parked_records();
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
         }
 
@@ -1274,8 +1275,8 @@ impl PhotonApp {
                 }
             }
             // Re-fold the new chain now that its genesis is the pinned one — the fold that arrives adopts the re-founded member set.
-            self.spawn_contact_fleet_refresh(vec![hp]);
-            { needs_redraw = true; self.note_redraw(); }
+            self.core.spawn_contact_fleet_refresh(vec![hp]);
+            { needs_redraw = true; self.core.note_redraw(); }
         }
 
         // Roster-push completion edge: release the in-flight slot; if any push edge fired mid-flight, run the ONE coalesced follow-up now (it re-snapshots the roster, so it carries everything that landed meanwhile).
@@ -1285,7 +1286,7 @@ impl PhotonApp {
         ) {
             self.core.roster_push_rx = None;
             if std::mem::take(&mut self.core.roster_push_queued) {
-                self.spawn_roster_push();
+                self.core.spawn_roster_push();
             }
         }
 
@@ -1307,7 +1308,7 @@ impl PhotonApp {
                 self.core.roster_pull_parked_under = None;
                 // The slot read (recovery, or this device's first state): the same merge a sibling's push takes.
                 self.adopt_fleet_state(state, None);
-                { needs_redraw = true; self.note_redraw(); }
+                { needs_redraw = true; self.core.note_redraw(); }
             }
             Some(Ok(Err(ref _e))) => {
                 // Pull failed to fetch/decrypt. On a fresh join this is the pairing key still being a pre-rotation generation; the in-flight fan-out key sync writes the current key within ~150ms, so re-arm and retry until the budget runs out (the pull's own round-trip spaces the attempts).
@@ -1325,8 +1326,8 @@ impl PhotonApp {
                     if have_friend_state {
                         crate::log("FLEET: the slot cannot be decrypted under the current key — syncing the key from the fan-out, and pushing to re-seal only if ours is the live key");
                         // The push re-seals only when the fan-out publishes our key (merge_into_slot); when it publishes another, the sync adopts that one.
-                        self.spawn_fleet_key_sync();
-                        self.spawn_roster_push();
+                        self.core.spawn_fleet_key_sync();
+                        self.core.spawn_roster_push();
                         // Re-pull AFTER our re-seal lands so the merged slot round-trips (the push also fires the worker's fstate event, which re-pulls every sibling).
                         self.core.needs_initial_roster_pull = true;
                         broke = true;
@@ -1354,7 +1355,7 @@ impl PhotonApp {
         // Every needs_redraw in this function is content (protocol state — presence, roster, ceremony; the blinkey-narrow discipline lives in tick, not here), so convert it to scene_dirty HERE rather than trusting the caller: the Android service tick calls this headless and drops the return, and any content change it applied must still paint on the first visible frame.
         self.tick_prof_add("proto: flows", __r.elapsed().as_secs_f32() * 1000.0);
         let __r = Instant::now();
-        self.scene_dirty |= needs_redraw;
+        self.core.scene_dirty |= needs_redraw;
         needs_redraw
     }
 
@@ -1427,23 +1428,23 @@ impl PhotonApp {
     }
 }
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// THE CORE'S EDGES THAT NEED NO SCREEN (stage 0 of the core/view split, 2026-12-07). Until now these ran only in the draw tick, so a Photon with no window (the lifeline, an Android phone in the background) never pushed a mutated chain to its siblings, never seeded the roster, never loaded or published its phonebook record, and never ran the fleet history sweep.
     /// Every one is its own edge or a one-shot flag, so running them from both ticks costs a few compares.
     pub(super) fn core_edges(&mut self, now: Instant) {
         // Fleet chain replication push: any friendship chain that mutated since its last push ships to the siblings. Constant-time no-op when nothing changed.
-        self.core.drive_chain_replication();
+        self.drive_chain_replication();
 
         // SETTINGS ARE LOCAL-FIRST. A launch pushes NOTHING: settings live in this device's vault, and the fleet slot is consulted only when the vault has no value for a key. They travel outward exactly when the user adjusts one (`save_*_setting` → `persist_and_push_settings`) — never on a timer, never "just to be safe".
         // The old unconditional re-push here treated every launch as an edit. That is what made a launch able to damage the fleet: the push is pull-merge-push, so a pull that failed for ANY reason (network blip, AEAD failure across a key rotation, a roster tag the reader didn't know) rebased the whole slot on empty and the push overwrote everyone's settings with this device's view. Observed on the PRST2→PRST3 bump — "state pulled — 8 roster entries, 0 global settings, 0 device maps". A device that never edits anything must never be able to do that.
         // The ROSTER still re-pushes: it is a CRDT of contacts this device genuinely holds, its merge is union-by-handle_proof with per-entry LWW, and a fleet formed before roster-sync existed needs a seed. Settings have no such need — a value nobody changed is not news.
-        if !self.core.settings_repushed
-            && self.core.session.is_some()
-            && self.core.fleet_key_cached().is_some()
-            && self.core.our_handle_proof().is_some()
-            && self.core.device_keypair.is_some()
+        if !self.settings_repushed
+            && self.session.is_some()
+            && self.fleet_key_cached().is_some()
+            && self.our_handle_proof().is_some()
+            && self.device_keypair.is_some()
         {
-            self.core.settings_repushed = true;
+            self.settings_repushed = true;
             crate::log(
                 "FLEET: session roster re-push — keys settled (settings stay local until edited)",
             );
@@ -1451,39 +1452,38 @@ impl PhotonApp {
         }
 
         // Load the persisted phonebook once the vault and session are both up. One-shot per session; the flag also stops a failed read retrying every tick.
-        if !self.core.peer_store_loaded
-            && self.core.storage.is_some()
-            && self.core.session.is_some()
-            && self.core.peer_store.is_some()
+        if !self.peer_store_loaded
+            && self.storage.is_some()
+            && self.session.is_some()
+            && self.peer_store.is_some()
         {
-            self.core.peer_store_loaded = true;
-            self.core.load_peer_store();
+            self.peer_store_loaded = true;
+            self.load_peer_store();
         }
 
         // Keep our own signed record current. Cheap no-op once published for the current address; re-fires when the address moves or when attestation finally supplies the handle_proof an earlier reflexive echo had to wait for. Timed because this edge USED to trigger the multi-second phonebook freeze (via the every-beacon persist) — if any residue survives the off-thread move, it surfaces as a PERF line here rather than a silent gap.
         {
             let t_phase = std::time::Instant::now();
-            if self.core.our_reflexive.is_some() && self.core.our_reflexive != self.core.self_record_published_for
+            if self.our_reflexive.is_some() && self.our_reflexive != self.self_record_published_for
             {
-                self.core.publish_self_peer_record();
+                self.publish_self_peer_record();
                 // …and tell the few peers who are wrong RIGHT NOW, over the relay, instead of waiting for them to ask.
-                self.core.push_address_change();
+                self.push_address_change();
                 // Our own row changed, so the persisted copy is stale. Mark it dirty — the debounce gate below writes it off-thread, coalescing with any gossip-growth edge. The phonebook is a cache, so a gossiped row we lose to a crash arrives again on the next exchange.
-                self.core.request_peer_persist();
+                self.request_peer_persist();
             }
 
             // Debounced phonebook flush: at most one off-thread write per interval, coalescing the own-address and gossip-growth edges. The write itself (verify + encode + vault IO) runs on the peer-persist worker — this only gates how often it's kicked, sparing flash wear and CPU on a store that grows a row at a time.
-            if self.core.peer_persist_dirty {
+            if self.peer_persist_dirty {
                 const PEER_PERSIST_DEBOUNCE: std::time::Duration =
                     std::time::Duration::from_secs(30);
                 let due = self
-                    .core
                     .last_peer_persist
                     .is_none_or(|t| t.elapsed() >= PEER_PERSIST_DEBOUNCE);
                 if due {
-                    self.core.peer_persist_dirty = false;
-                    self.core.last_peer_persist = Some(now);
-                    self.core.persist_peer_store();
+                    self.peer_persist_dirty = false;
+                    self.last_peer_persist = Some(now);
+                    self.persist_peer_store();
                 }
             }
             let ms = t_phase.elapsed().as_millis();
@@ -1497,21 +1497,24 @@ impl PhotonApp {
 
         // The fleet-history sweep: re-arm history recovery for every conversation so devices converge even when an edge-triggered kick (a roster merge, a sibling online) was missed.
         // EDGES, NOT A CADENCE (Nick 2026-11-07, "no timer unless proof"): the sweep runs once per session and again after the network changes under us (a moved reflexive on the desktop, ConnectivityManager on Android, each clearing `last_fleet_sweep`); every other kick is its own edge (a sibling online, a roster merge, a gap). The ~5-minute repeat cost 1,142 history requests in six idle hours.
-        if self.core.signed_in() {
-            let due = self.core.last_fleet_sweep.is_none();
+        if self.signed_in() {
+            let due = self.last_fleet_sweep.is_none();
             if due {
-                self.core.last_fleet_sweep = Some(now);
-                self.core.kick_fleet_history_sweep("periodic backstop");
-                self.core.reserve_fleet_forwards();
+                self.last_fleet_sweep = Some(now);
+                self.kick_fleet_history_sweep("periodic backstop");
+                self.reserve_fleet_forwards();
             }
         }
     }
+}
+
+impl PhotonApp {
 
     /// THE CORE'S OWN CHANNELS, drained with or without a screen (stage 0 of the core/view split): what a sibling asked us to hold, the alias and its pairs, the identity space, retention, the bonds every friend is owed, a kept wave's row, and route reports. Returns whether anything a screen shows changed (the scene is already marked where it did).
     pub(super) fn drain_core_channels(&mut self) -> bool {
         let mut shown = false;
         if self.drain_holdings() {
-            self.mark_dirty();
+            self.core.mark_dirty();
             shown = true;
         }
         #[cfg(target_os = "ferros")]
@@ -1520,19 +1523,19 @@ impl PhotonApp {
             self.core.alias_retry_edge("a peer answered");
         }
         if self.drain_alias() {
-            self.mark_dirty();
+            self.core.mark_dirty();
             shown = true;
         }
         self.drain_alias_pairs();
         if self.drain_alias_removal() {
-            self.mark_dirty();
+            self.core.mark_dirty();
             shown = true;
         }
         // The fleet key moved (a mint, a sync, a recovery): settle again while the key it replaced is kept, so the person key is sealed under the new one (network/fgtw/alias.rs). Taken only when a settle can start.
         if self.core.alias_rx.is_none() && crate::network::fgtw::alias::FLEET_KEY_MOVED.swap(false, std::sync::atomic::Ordering::AcqRel) {
             self.core.spawn_alias_settle("the fleet key moved");
         }
-        self.drain_space();
+        self.core.drain_space();
         self.drain_keep();
         // Every friend holds a bond beside its conversation (docs/conversations.md §7): split the missing ones on the edge the registry moved.
         self.core.ensure_bonds();

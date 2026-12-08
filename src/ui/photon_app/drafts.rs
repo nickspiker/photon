@@ -272,7 +272,7 @@ impl PhotonApp {
                 self.drafts_loading = true;
                 let (tx, rx) = std::sync::mpsc::channel();
                 self.drafts_rx = Some(rx);
-                let wake = self.event_proxy.clone();
+                let wake = self.core.event_proxy.clone();
                 queue_job(&self.core.seal_job_tx, move || {
                     let loaded = crate::storage::drafts::load_drafts(&storage);
                     crate::log_err!(tx.send(loaded), "the loaded drafts to the UI thread");

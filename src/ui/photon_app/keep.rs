@@ -153,7 +153,7 @@ impl PhotonApp {
         }
         if limits != self.core.keep_limits {
             self.core.keep_limits = limits;
-            self.keep_trim("the limits changed");
+            self.core.keep_trim("the limits changed");
         }
     }
 
@@ -217,37 +217,33 @@ impl super::app_core::Core {
         let age = vsf::eagle_time_oscillations().saturating_sub(m.timestamp);
         m.star_osc > 0 || self.keep_limits.age[k.index()].is_none_or(|a| !past(age, a))
     }
-}
-
-impl PhotonApp {
 
     /// The trim, on an edge (the session up, a limit changed, a recording or file landed or kept): the candidates go to a worker, which reads what is held here and lets go of what is past a limit.
     pub(super) fn keep_trim(&mut self, why: &str) {
-        if !self.core.keep_limits.any() || self.core.session.is_none() {
+        if !self.keep_limits.any() || self.session.is_none() {
             return;
         }
         // The trim weighs every held row of a kind together, oldest first; while the rows still load after Ready (rows_load.rs) it would let go of the oldest rows it can SEE, which are not the oldest held. The last conversation landing runs it.
-        if self.core.rows_loading() {
+        if self.rows_loading() {
             return;
         }
-        if self.core.keep_rx.is_some() {
-            self.core.keep_again = true;
+        if self.keep_rx.is_some() {
+            self.keep_again = true;
             return;
         }
         let rows: Vec<KeepRow> = self
-            .core
             .conversations
             .iter()
             .flat_map(|c| c.messages.iter())
             .filter(|m| !m.deleted && m.star_osc <= 0)
             .filter_map(|m| Some((KeepKind::of(m)?, m.timestamp, m.file.as_ref()?.addr(), m.file.as_ref()?.size)))
-            .filter(|r| !self.core.space_evicted.contains(&r.2))
+            .filter(|r| !self.space_evicted.contains(&r.2))
             .collect();
         if rows.is_empty() {
             return;
         }
         crate::logf!("KEEP: weighing {} held rows against the limits ({})", rows.len(), why);
-        let limits = self.core.keep_limits;
+        let limits = self.keep_limits;
         let now = vsf::eagle_time_oscillations();
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.event_proxy.clone();
@@ -261,8 +257,11 @@ impl PhotonApp {
                 wake_ui(&w);
             }
         }), "spawn the keep worker");
-        self.core.keep_rx = Some(rx);
+        self.keep_rx = Some(rx);
     }
+}
+
+impl PhotonApp {
 
     /// A finished trim, once per tick: its hashes join the evicted list. True when something was let go.
     pub(super) fn drain_keep(&mut self) -> bool {
@@ -290,7 +289,7 @@ impl PhotonApp {
             self.persist_space_evicted();
         }
         if std::mem::take(&mut self.core.keep_again) {
-            self.keep_trim("again, an edge came in during the last trim");
+            self.core.keep_trim("again, an edge came in during the last trim");
         }
         freed
     }

@@ -198,18 +198,21 @@ impl PhotonApp {
         self.core.release_unsynced = counted;
     }
 
+}
+
+impl super::app_core::Core {
     /// LEAVER, on arming Release (or at launch while a copy-then-release is pending): list every attachment the rows point at and hand the presence probe to a worker; the ask goes out when it lands ([`Self::drain_holdings`]).
     pub(super) fn holdings_check_start(&mut self) {
         // The row warning recounts on the same edge: the arm, or the rows landing for an armed Release.
-        self.core.release_unsynced_dirty = true;
+        self.release_unsynced_dirty = true;
         // The list is every attachment the rows point at: while they still load after Ready (rows_load.rs) it would be short, and the last landing starts it again for an armed Release.
-        if self.core.rows_loading() {
+        if self.rows_loading() {
             crate::log("HOLDINGS: the rows are still loading; the check runs when they land");
             return;
         }
         // Every candidate row in order, then ONE sort keeps the first row per blob (an insert per row into a sorted set shifted it every time — quadratic over a long history).
         let mut all: Vec<HeldItem> = Vec::new();
-        for conv in &self.core.conversations {
+        for conv in &self.conversations {
             for m in &conv.messages {
                 if m.deleted || m.is_control() {
                     continue;
@@ -237,7 +240,7 @@ impl PhotonApp {
             }
         }), "the holdings-probe thread spawn");
         crate::logf!("HOLDINGS: check started over {} attachments", items.len());
-        self.core.holdings_check = Some(HoldingsCheck {
+        self.holdings_check = Some(HoldingsCheck {
             nonce: rand::random::<[u8; 32]>(),
             items,
             held: None,
@@ -251,6 +254,9 @@ impl PhotonApp {
             pull: None,
         });
     }
+}
+
+impl PhotonApp {
 
     /// The holdings edges, once per tick: the leaver's probe landing (send the ask), a sibling's finished probes (answer, or start a pull), a silent sibling heard from again (its one re-ask), and a pending copy-then-release after launch (start the check). True when the page should repaint.
     pub(super) fn drain_holdings(&mut self) -> bool {
@@ -270,7 +276,7 @@ impl PhotonApp {
             && self.core.fleet_key_ram_only().is_some()
         {
             crate::log("HOLDINGS: copy-then-release pending from before — checking again");
-            self.holdings_check_start();
+            self.core.holdings_check_start();
             changed = true;
         }
         let landed = self.core.holdings_check.as_ref().and_then(|c| c.probe_rx.as_ref()).and_then(|rx| rx.try_recv().ok());
@@ -348,17 +354,20 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// SIBLING, on a `holdings_ask` or `holdings_pull` (sender already gated as a live member): open the list and probe it on a worker; [`Self::drain_holdings`] answers, or starts the fetches of a pull. A pull we are already working on just re-answers where it stands.
     pub(super) fn holdings_serve(&mut self, kind: HoldingsKind, nonce: [u8; 32], sealed: Vec<u8>, from: [u8; 32], addr: std::net::SocketAddr) {
         let pull = kind == HoldingsKind::Pull;
         if pull {
-            if let Some(job) = self.core.holdings_pulls.iter().find(|j| j.leaver == from && j.nonce == nonce) {
+            if let Some(job) = self.holdings_pulls.iter().find(|j| j.leaver == from && j.nonce == nonce) {
                 let missing: Vec<[u8; 32]> = job.missing.iter().copied().collect();
-                self.core.holdings_send_missing(nonce, from, addr, &missing);
+                self.holdings_send_missing(nonce, from, addr, &missing);
                 return;
             }
         }
-        let Some(key) = self.core.fleet_key_ram_only() else {
+        let Some(key) = self.fleet_key_ram_only() else {
             crate::log("HOLDINGS: a sibling asked but no fleet key in RAM — unanswered");
             return;
         };
@@ -366,7 +375,7 @@ impl PhotonApp {
             crate::logf!("HOLDINGS: frame from {} did not open — dropped", crate::fp(&from));
             return;
         };
-        let tx = self.core.holdings_serve_tx.clone();
+        let tx = self.holdings_serve_tx.clone();
         let wake = self.event_proxy.clone();
         crate::log_err!(std::thread::Builder::new().name("holdings-serve".into()).spawn(move || {
             let missing: Vec<[u8; 32]> = asked.into_iter().filter(|h| !crate::storage::blob_present_probe_now(h)).collect();
@@ -377,9 +386,6 @@ impl PhotonApp {
         }), "the holdings-serve thread spawn");
     }
 
-}
-
-impl super::app_core::Core {
     fn holdings_send_missing(&self, nonce: [u8; 32], to: [u8; 32], addr: std::net::SocketAddr, missing: &[[u8; 32]]) {
         let (Some(key), Some(kp), Some(checker)) = (self.fleet_key_ram_only(), self.device_keypair.as_ref(), self.status_checker.as_ref()) else {
             return;

@@ -98,7 +98,7 @@ impl PhotonApp {
         self.core.contacts[ci].ping_backoff = 0;
         self.core.contacts[ci].last_pinged = None;
         self.core.ping_contact(ci);
-        self.want_avatar_peers_first(ci);
+        self.core.want_avatar_peers_first(ci);
         let party = self.core.contacts[ci].handle_hash;
         self.goto_conversation_page(ConversationPage::Person(party));
         self.person_return = PersonReturn::Ready;
@@ -139,17 +139,17 @@ impl PhotonApp {
         // Any press other than the armed pill disarms it.
         if self.contact_boot_armed && hit_id != base + SLOT_BOOT {
             self.contact_boot_armed = false;
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
         if let Some(all) = self.contact_clear_armed {
             if hit_id != base + if all { SLOT_CLEAR_ALL } else { SLOT_CLEAR_WAVES } {
                 self.contact_clear_armed = None;
-                self.mark_dirty();
+                self.core.mark_dirty();
             }
         }
         if self.molecule_leave_armed && hit_id != base + SLOT_LEAVE {
             self.molecule_leave_armed = false;
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
         let rail = self.conversation_rail();
         if self.conv_nav_base != HIT_NONE && hit_id >= self.conv_nav_base && hit_id < self.conv_nav_base + rail.len() as HitId {
@@ -169,7 +169,7 @@ impl PhotonApp {
                     self.molecule_leave_armed = false;
                     // Leaving means gone from the list: back to the contacts, nothing to look at here any more. A conversation with only us in it that is still a contact row leaves by removing that row.
                     let left = match gid {
-                        Some(gid) => self.leave_molecule(gid),
+                        Some(gid) => self.core.leave_molecule(gid),
                         None => {
                             self.boot_active_contact();
                             true
@@ -190,7 +190,7 @@ impl PhotonApp {
             SLOT_RENAME => {
                 if let Some(gid) = gid {
                     let title: String = self.molecule_title_textbox.as_ref().map(|t| t.chars.iter().collect()).unwrap_or_default();
-                    self.rename_molecule(gid, &title);
+                    self.core.rename_molecule(gid, &title);
                     self.change_focus(None);
                 }
             }
@@ -212,7 +212,7 @@ impl PhotonApp {
             }
             SLOT_AVATAR_REMOVE => {
                 if let Some(gid) = gid {
-                    self.remove_molecule_avatar(gid);
+                    self.core.remove_molecule_avatar(gid);
                 }
             }
             SLOT_MESSAGE => {
@@ -293,7 +293,7 @@ impl PhotonApp {
             }
             _ => {}
         }
-        self.mark_dirty();
+        self.core.mark_dirty();
         true
     }
 }

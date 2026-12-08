@@ -636,6 +636,24 @@ pub struct Core {
     pub(super) vault_data_lost: bool,
     /// Fleet ATTENTION holder (2026-08-18): the device with the human's newest input, (device_pubkey, osc), LWW by osc with device-byte tie-break, Lamport-bumped at the sender so local input supersedes any clock skew. `None` = bootstrap/single-device — every gate defaults to legacy behavior. Frames flow only on the transition edge (a NON-holder receives qualifying input), so the fleet is silent while the human stays put. Both ding-suppression gates require holding attention: a parked-but-focused screen must not silently discharge alert duty while the human is demonstrably at another device. RAM-only; dies with the session. Mutate ONLY thru set_fleet_attention (it mirrors the desktop banner-gate atomic).
     pub(super) fleet_attention: Option<([u8; 32], i64)>,
+    pub(super) event_proxy: Option<Arc<dyn WakeSender<PhotonEvent>>>,
+    /// The message writer's durable verdicts riding back to the UI thread — drained each status pass (drain_persist_done): success flips the named rows bright + releases their sibling push; failure toasts and leaves them faint. The (tx, rx) pair lives for the whole app so a respawned writer keeps the same return path.
+    pub(super) persist_done: (std::sync::mpsc::Sender<MessagesDurableVerdict>, std::sync::mpsc::Receiver<MessagesDurableVerdict>),
+    /// Off-thread contact-fleet refresh results: (contact handle_proof, current member pubkeys folded from their chain, chain-tip eagle time). Drained in tick into the matching contact's `fleet_members`, gated on the tip being fresher than the last adopted one, then `reseed_contact_pubkeys`. Lets a friend's NEW device be honoured — and a REMOVED device revoked — without waiting for our next launch.
+    pub(super) contact_members_rx: Option<std::sync::mpsc::Receiver<([u8; 32], Vec<[u8; 32]>, i64, [u8; 32], bool, bool)>>,
+    /// Sender half of the contact-fleet-refresh channel, kept alive so successive refreshes reuse one channel (the receiver is drained in tick). The tuple: handle proof, members, tip stamp (display and the tripwire only), genesis, existed, and whether the read ADOPTS against the held chain (FGTW-03).
+    pub(super) contact_members_tx: Option<std::sync::mpsc::Sender<([u8; 32], Vec<[u8; 32]>, i64, [u8; 32], bool, bool)>>,
+    /// The bell string this session last published to the worker (Android: `fcm:<project>:<token>`), so the ping-cycle publish is a no-op until the token rotates. `None` = nothing published yet. Read+written only on Android (the doorbell publish is `#[cfg(target_os = "android")]`); the field exists on every platform to keep the struct shape uniform.
+    #[allow(dead_code)]
+    pub(super) published_bell: Option<String>,
+    /// Android keep hold: +1 = a keep transcode started (hold a partial wake lock), −1 = it finished (release), 0 = nothing; polled by Kotlin each frame like the session broadcast.
+    pub(super) pending_keep_hold: i8,
+    pub(super) group_faces_dirty: bool,
+    /// True when anything OTHER than self-damage-tracking widget state changed since the last render — screen content is immediate-mode (contact rows, bubbles, banners, toasts all re-rasterize as a function of app state), so any state change that could move content claims the full viewport in `damage_rect`. What stays narrow: pure widget frames (blinkey flips, drag-select growth) where the widgets' own `damage_rect`s are the whole story. Set by every event except `CursorMoved` (hover lives in the host overlay pass; drag-select is textbox-tracked), by every content-flavoured `needs_redraw` in `tick`, and cleared at the end of `render`. Starts true so the first frame paints everything.
+    pub(super) scene_dirty: bool,
+    /// REDRAW-STORM forensics (2026-09-10, Nick's phone at 100% CPU on Ready with nothing moving): the source lines that asked for a redraw since the last report (`RedrawAsk`: file and line), and the tick/dirty counters behind the once-per-five-seconds report in `tick`.
+    pub(super) redraw_why: Vec<RedrawAsk>,
+    pub(super) frame_why: Vec<RedrawAsk>,
 }
 
 impl Core {
@@ -1012,6 +1030,16 @@ impl Core {
             vault_degraded_latched: false,
             vault_data_lost: false,
             fleet_attention: None,
+            event_proxy: None,
+            persist_done: std::sync::mpsc::channel(),
+            contact_members_rx: None,
+            contact_members_tx: None,
+            published_bell: None,
+            pending_keep_hold: 0,
+            group_faces_dirty: true,
+            scene_dirty: true,
+            redraw_why: Vec::new(),
+            frame_why: Vec::new(),
         }
     }
 }

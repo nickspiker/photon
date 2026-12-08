@@ -167,7 +167,7 @@ impl PhotonApp {
                 None => {
                     crate::log("UPDATE: manifest ahead of the system clock and no consensus verdict in hand — requesting one, deferring");
                     #[cfg(not(target_os = "android"))]
-                    if let Some(proxy) = self.event_proxy.clone() {
+                    if let Some(proxy) = self.core.event_proxy.clone() {
                         crate::network::spawn_clock_check(self.core.clock_check_tx.clone(), Some(proxy));
                     }
                     #[cfg(target_os = "android")]
@@ -330,7 +330,7 @@ impl PhotonApp {
             row.version_string()
         );
         let tx = self.core.update_sender();
-        let wake = self.event_proxy.clone();
+        let wake = self.core.event_proxy.clone();
         std::thread::spawn(move || {
             // Progress rides the same channel, throttled to whole-percent changes (~100 events for a 40 MiB binary) so the wake path isn't an event storm. The tick drain renders it as the download bar.
             let last_pct = std::sync::atomic::AtomicU64::new(u64::MAX);
@@ -698,7 +698,7 @@ impl PhotonApp {
         self.publish_profile_name();
         self.publish_avatar_pin();
         if pin_moved {
-            self.spawn_avatar_sync();
+            self.core.spawn_avatar_sync();
             self.want_own_avatar_from_siblings();
         }
     }
@@ -1128,7 +1128,7 @@ impl PhotonApp {
         if self.vault_stats_rx.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
             self.vault_stats_rx = Some(rx);
-            let wake = self.event_proxy.clone();
+            let wake = self.core.event_proxy.clone();
             crate::log_err!(std::thread::Builder::new().name("vault-stats".into()).spawn(move || {
                 crate::log_err!(tx.send(crate::storage::vault_stats_view()), "hand vault stats to the UI");
                 if let Some(w) = wake {
@@ -1146,7 +1146,7 @@ impl PhotonApp {
                 if let Some(v) = view {
                     self.vault_stats = Some(v);
                 }
-                self.mark_dirty();
+                self.core.mark_dirty();
                 true
             }
             None => false,
@@ -1403,7 +1403,7 @@ impl PhotonApp {
                 self.wave_measure_rx = None;
                 self.drain_audio_cal();
                 self.wave_profiles = self.core.voice_profiles();
-                self.mark_dirty();
+                self.core.mark_dirty();
                 true
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -1673,7 +1673,7 @@ impl PhotonApp {
             }
             _ => {}
         }
-        self.mark_dirty();
+        self.core.mark_dirty();
     }
 
     /// Build the You-page field boxes ONCE (HitId is a scarce u16 — never rebuild): the standard taxonomy, then any custom fields registered as `profile._custom.<id>` per-key entries (value = the verbatim label). Idempotent; values are loaded separately by [`Self::load_you_fields`]; expandable-field instances (addr2, email3, …) are appended by [`Self::sync_expandable_fields`].
@@ -2087,38 +2087,34 @@ impl super::app_core::Core {
             }
         });
     }
-}
-
-impl PhotonApp {
 
     /// Publish this device's contact roster to the fleet slot (off-thread, best-effort). No-op if we have no contacts to share or lack the key/membership. COALESCED: one push in flight at a time — a request landing mid-flight queues exactly one follow-up that re-snapshots the roster on the completion edge, so back-to-back launch edges (re-push, weave claims, keepalive stamps, pong adoptions, reconciles) become one or two round trips instead of a concurrent racer per edge.
     pub(super) fn spawn_roster_push(&mut self) {
         use crate::network::fgtw::fleet;
         // The change goes straight to our devices; the slot write below is the backup.
-        self.core.fleet_state_push(None);
-        if self.core.roster_push_rx.is_some() {
-            self.core.roster_push_queued = true;
+        self.fleet_state_push(None);
+        if self.roster_push_rx.is_some() {
+            self.roster_push_queued = true;
             return;
         }
-        let entries = self.core.current_roster();
+        let entries = self.current_roster();
         if entries.is_empty() {
             return;
         }
         let (Some(hp), Some(kp), Some(fleet_key)) = (
-            self.core.our_handle_proof(),
-            self.core.device_keypair.clone(),
-            self.core.fleet_key_cached(),
+            self.our_handle_proof(),
+            self.device_keypair.clone(),
+            self.fleet_key_cached(),
         ) else {
             return;
         };
         // Live settings ride along so a race-losing push can't revert them (the boot pin-mint vs reconcile race).
         let live = self
-            .core
             .fleet_settings
             .as_ref()
             .map(|fs| (fs.global.clone(), fs.devices.clone()));
         let (tx, rx) = std::sync::mpsc::channel::<()>();
-        self.core.roster_push_rx = Some(rx);
+        self.roster_push_rx = Some(rx);
         let wake = self.event_proxy.clone();
         std::thread::spawn(move || {
             if let Err(e) = fleet::push_roster_with_settings(&hp, &kp, &fleet_key, &entries, live) {
@@ -2140,7 +2136,7 @@ impl PhotonApp {
             self.settings_preview = false;
             crate::wave::beam_session::preview_stop();
             crate::log("SETTINGS: camera preview stopped");
-            self.mark_dirty();
+            self.core.mark_dirty();
             return;
         }
         if self.core.active_wave.is_some() || self.core.group_wave.is_some() {
@@ -2152,7 +2148,7 @@ impl PhotonApp {
         self.settings_preview = true;
         crate::wave::beam_session::preview_start();
         crate::log("SETTINGS: camera preview started");
-        self.mark_dirty();
+        self.core.mark_dirty();
     }
 
     /// Settings → Beam's Next camera pill: the next lens or device, the preview reopening on it.
@@ -2175,7 +2171,7 @@ impl PhotonApp {
                 crate::wave::beam_session::preview_start();
             }
         }
-        self.mark_dirty();
+        self.core.mark_dirty();
     }
 
     /// Settings → Wave's Test pill: the microphone opened and metered on the page (nothing is sent anywhere), or closed again.
@@ -2197,7 +2193,7 @@ impl PhotonApp {
         } else {
             crate::log("SETTINGS: microphone test — no audio device opened");
         }
-        self.mark_dirty();
+        self.core.mark_dirty();
     }
 
     fn stop_mic_test(&mut self) {
@@ -2205,7 +2201,7 @@ impl PhotonApp {
             self.mic_test = false;
             crate::platform::audio::stop();
             crate::log("SETTINGS: microphone test stopped");
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
     }
 
@@ -2241,7 +2237,7 @@ impl PhotonApp {
             if !wave {
                 crate::wave::beam_session::preview_stop();
             }
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
         if self.mic_test && (wave || self.state != AppState::Settings(SettingsPage::Wave) || self.settings_root()) {
             // A wave reuses the open session; only a page left closes it.

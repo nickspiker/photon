@@ -281,27 +281,27 @@ pub(crate) fn newly_locked_rows(contacts: &[crate::types::Contact], locked: &[[u
         .collect()
 }
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// THE BALL STAYS WITH WHOEVER GRABBED IT (Nick 2026-10-01: "pin that to the first device to grab the ball, rather than a low hash … for a device that may not be online very often"). Per friendship: the CLAIM on the roster entry (`ceremony_owner`, set by the adding device, synced LWW thru the roster) stands while that device is live (`device_live`); only a dead or absent claim falls back to the computed lowest-live device — and when the fallback is THIS device it TAKES OVER by writing a fresh claim and pushing the roster, so the sleepy claimant does not reclaim the ball when it wakes (it adopts the newer entry instead). Deterministic across the fleet because every device reads the same claim; the two places presence views can still disagree are arbitrated as before — the peer takes the first Init, and the loser discards on park.
     /// Called on the evidence EDGES (a sibling's presence verdict, a fold adopt, a locked-set change, a roster adopt) — never on a timer. A round this device holds for a friendship that just moved to another owner is discarded (fleet-sync.md §4.2 discard-on-park), so the friend never sees two instances from one fleet.
     pub(super) fn recompute_ceremony_owners(&mut self, why: &str) {
         // Photon on the alias alone (ferros) runs no friend ceremony, so it never takes the ball: the claims stay as its siblings' roster carries them.
         // Until 2026-11-18 the Pro took all fifteen at each launch (its claimants not yet heard), stamped each row's roster clock with now, pushed that claim to the siblings, and then skipped every sibling entry as older, the names they carried included.
-        if self.core.alias_alone() {
+        if self.alias_alone() {
             return;
         }
-        let Some(ours) = self.core.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else { return };
-        let locked = self.core.locked_devices();
-        let siblings = super::sibling_presence_snapshot(&self.core.contacts);
-        let locked_out: Vec<[u8; 32]> = self.core.contacts.iter().filter(|c| c.is_sibling && c.locked_out).filter_map(|c| c.device_key()).collect();
-        let fold = self.core.registry_converged_fold.clone();
+        let Some(ours) = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else { return };
+        let locked = self.locked_devices();
+        let siblings = super::sibling_presence_snapshot(&self.contacts);
+        let locked_out: Vec<[u8; 32]> = self.contacts.iter().filter(|c| c.is_sibling && c.locked_out).filter_map(|c| c.device_key()).collect();
+        let fold = self.registry_converged_fold.clone();
         let fallback = era_owner(ours, &fold, &locked, &siblings, &locked_out);
         let mut moved = 0usize;
         let mut discarded = 0usize;
         let mut took_over = 0usize;
         let now = vsf::eagle_time_oscillations();
         let mut to_persist: Vec<usize> = Vec::new();
-        for (i, c) in self.core.contacts.iter_mut().enumerate().filter(|(_, c)| !c.is_sibling) {
+        for (i, c) in self.contacts.iter_mut().enumerate().filter(|(_, c)| !c.is_sibling) {
             let owner = match c.ceremony_owner {
                 Some(d) if device_live(d, ours, &fold, &locked, &siblings, &locked_out) => d,
                 _ => fallback,
@@ -328,9 +328,9 @@ impl PhotonApp {
             }
         }
         if !to_persist.is_empty() {
-            if let Some(storage) = self.core.storage.as_ref() {
+            if let Some(storage) = self.storage.as_ref() {
                 for i in to_persist {
-                    crate::log_err!(crate::storage::contacts::save_contact(&self.core.contacts[i], storage), "the contact save after an era change");
+                    crate::log_err!(crate::storage::contacts::save_contact(&self.contacts[i], storage), "the contact save after an era change");
                 }
             }
             self.spawn_roster_push();
@@ -347,6 +347,9 @@ impl PhotonApp {
             );
         }
     }
+}
+
+impl PhotonApp {
 
     /// Build the input, decide, log one line, and act on the verdicts built so far. The rest log their intent and nothing else — never a destructive fallback.
     pub(super) fn repair_dispatch(&mut self, ci: usize, trigger: RepairTrigger) {
@@ -530,7 +533,7 @@ impl PhotonApp {
                     let them = self.core.contacts[ci].handle_hash;
                     if self.core.era_reclutched.insert(them) {
                         crate::logf!("ERA: {} Init ratchets from our RETIRED era {:08x} — their fleet lost our era; healing with a fresh ceremony", fp, prior_tag);
-                        self.rekey_without_chains(ci);
+                        self.core.rekey_without_chains(ci);
                     } else {
                         crate::logf!("ERA: {} Init from our retired era again — the fresh ceremony is already under way", fp);
                     }

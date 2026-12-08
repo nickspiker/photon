@@ -96,7 +96,7 @@ impl PhotonApp {
             self.ready_toast = Some(tr(Msg::AttachDropHint).into_owned());
             self.ready_toast_screen = None;
         }
-        self.mark_dirty();
+        self.core.mark_dirty();
     }
 
     /// Send a dropped/picked file as an attachment (path entry — desktop drop). Reads and forwards to [`Self::send_attachment_from_bytes`].
@@ -270,7 +270,7 @@ impl PhotonApp {
             }
         }
         self.msg_wrap = None;
-        self.mark_dirty();
+        self.core.mark_dirty();
         crate::logf!(
             "attach: sent {} ({} bytes)",
             crate::deglyph_for_log(&name),
@@ -825,7 +825,7 @@ impl PhotonApp {
         if !std::mem::take(&mut self.core.replicate_dirty) || !self.core.signed_in() {
             return;
         }
-        if !self.rewrap_gate() {
+        if !self.core.rewrap_gate() {
             // The sweep is owed, and runs on the tick after the re-wrap job ends.
             self.core.replicate_dirty = true;
             return;
@@ -871,20 +871,23 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// THE RE-WRAP PASS, ahead of every sweep (v146; storage `rewrap_raw_copies`): a v122–145 row (`fw` ≠ `fh`) addresses its original by the wrapper hb, but this device may hold only the RAW copy — one an older build delivered by `fh`, or one kept raw here — and the sweep would fetch the wrapper from the fleet for nothing.
     /// Rows not handed to the pass yet go to the attach worker (the UI thread makes no vault call), which rebuilds each wrapper it can from the raw bytes; true once no job is in flight, false while one runs.
     fn rewrap_gate(&mut self) -> bool {
-        if let Some(rx) = self.core.rewrap_rx.as_ref() {
+        if let Some(rx) = self.rewrap_rx.as_ref() {
             if matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
                 return false;
             }
-            self.core.rewrap_rx = None;
+            self.rewrap_rx = None;
         }
-        let Some(seed) = self.core.messenger_root() else { return true };
+        let Some(seed) = self.messenger_root() else { return true };
         let mut pairs: Vec<([u8; 32], [u8; 32])> = Vec::new();
-        for m in self.core.conversations.iter().flat_map(|c| c.messages.iter()).filter(|m| !m.deleted) {
+        for m in self.conversations.iter().flat_map(|c| c.messages.iter()).filter(|m| !m.deleted) {
             let Some(f) = m.file.as_ref() else { continue };
-            if f.addr() != f.hash && self.core.rewrap_seen.insert(f.addr()) {
+            if f.addr() != f.hash && self.rewrap_seen.insert(f.addr()) {
                 pairs.push((f.hash, f.addr()));
             }
         }
@@ -893,7 +896,7 @@ impl PhotonApp {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.event_proxy.clone();
-        queue_job(&self.core.attach_job_tx, move || {
+        queue_job(&self.attach_job_tx, move || {
             let (rebuilt, mismatched) = crate::storage::rewrap_raw_copies(&seed, &pairs);
             crate::logf!("REWRAP: {} v122–145 file(s) checked — {} wrapper(s) rebuilt from a raw copy held here, {} raw copy(ies) that wrap to another hb left as they are", pairs.len(), rebuilt, mismatched);
             // Each rebuilt wrapper's presence was forgotten by its store; the sweep re-probes it before arming anything.
@@ -902,9 +905,12 @@ impl PhotonApp {
                 super::wake_ui(&w);
             }
         });
-        self.core.rewrap_rx = Some(rx);
+        self.rewrap_rx = Some(rx);
         false
     }
+}
+
+impl PhotonApp {
 
     /// Move each fetch whose asked device went QUIET ([`Self::fetch_quiet`]) to the next candidate, and let go after MAX_TRIES asks in a row that brought none of the blob. A device still sending is never left for another, and a blob that lands leaves the map on its own edge (drain_attach_installed).
     pub(super) fn attach_fetch_retry_tick(&mut self) {
@@ -996,7 +1002,7 @@ impl PhotonApp {
         #[cfg(not(any(target_os = "android", target_os = "ferros")))]
         let Some(dir) = dirs::download_dir() else { return };
         let (tx, rx) = std::sync::mpsc::channel();
-        let wake = self.event_proxy.clone();
+        let wake = self.core.event_proxy.clone();
         self.ready_toast = Some(tr(Msg::ExportingWave).into_owned());
         crate::log_err!(std::thread::Builder::new().name("wave-export".into()).spawn(move || {
             let out = (|| {
@@ -1122,7 +1128,7 @@ impl PhotonApp {
             if let Some((held, total)) = r.manifest {
                 self.core.attach_chunk_progress.insert(r.content_hash, (held, total));
                 self.msg_wrap = None;
-                self.mark_dirty();
+                self.core.mark_dirty();
                 continue;
             }
             // A chunk: count it toward the bar; only the LAST one is an install (attach_have + re-sniff below).
@@ -1138,7 +1144,7 @@ impl PhotonApp {
                 } else if idx % 16 == 0 {
                     crate::logf!("ATTACH: chunk {} of {} stored", idx + 1, total);
                 }
-                self.mark_dirty();
+                self.core.mark_dirty();
             } else {
                 crate::logf!("ATTACH: blob received + stored ({} bytes)", r.len);
             }
@@ -1175,19 +1181,19 @@ impl PhotonApp {
                     rp.video_want = None;
                     rp.video = crate::wave::replay_video::ReplayVideo::start(seed, r.content_hash);
                     crate::logf!("BEAM: replay — the kept beam {}… arrived; its frames start", hex::encode(&r.content_hash[..4]));
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                 }
             }
             // A group's picture may be what landed (group_avatar.rs).
-            self.group_faces_dirty = true;
+            self.core.group_faces_dirty = true;
             // A blob a leaver asked us to take (holdings.rs): one fewer item at risk on its screen.
             self.core.holdings_pull_settled(&r.content_hash, true);
             // A recording landing is the disk's edge (space.rs).
             if self.core.conversations.iter().flat_map(|c| c.messages.iter()).any(|m| m.is_wave_recording() && m.file.as_ref().is_some_and(|f| f.addr() == r.content_hash)) {
-                self.space_check("a recording landed");
+                self.core.space_check("a recording landed");
             }
             // Any held kind landing may put its kind over a size limit (keep.rs).
-            self.keep_trim("bytes landed");
+            self.core.keep_trim("bytes landed");
             if let (Some(kp), Some(checker)) =
                 (self.core.device_keypair.as_ref(), self.core.status_checker.as_ref())
             {
@@ -1208,7 +1214,7 @@ impl PhotonApp {
                 }
             }
             self.msg_wrap = None;
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
     }
 }

@@ -1776,7 +1776,6 @@ pub struct PhotonApp {
     core: app_core::Core,
     chrome: Option<DefaultChrome<Px>>,
     hit_counter: HitId,
-    event_proxy: Option<Arc<dyn WakeSender<PhotonEvent>>>,
     /// Every wheel and drag step summed — turns the chromatic wave's phase (until 2026-11-08 it also drove the noise's shimmer, which the rolled field dropped). MouseWheel events in `on_event` mutate this; everything else reads it.
     bg_scroll: isize,
     /// What zooms have moved the main pane's scroll by, in whole pixels, kept out of the noise's roll so the background stays still under a pinch (owner 2026-11-20).
@@ -1868,8 +1867,6 @@ pub struct PhotonApp {
     front8: Vec<fluor::pixel::Argb8>,
     /// "Were both brackets held last frame?" — read in `damage_rect` so the frame following a release still includes the chord-hint bbox (one extra paint to clear stale hint pixels), and the toggle is debounced thru a full frame.
     last_chord_held: bool,
-    /// True when anything OTHER than self-damage-tracking widget state changed since the last render — screen content is immediate-mode (contact rows, bubbles, banners, toasts all re-rasterize as a function of app state), so any state change that could move content claims the full viewport in `damage_rect`. What stays narrow: pure widget frames (blinkey flips, drag-select growth) where the widgets' own `damage_rect`s are the whole story. Set by every event except `CursorMoved` (hover lives in the host overlay pass; drag-select is textbox-tracked), by every content-flavoured `needs_redraw` in `tick`, and cleared at the end of `render`. Starts true so the first frame paints everything.
-    scene_dirty: bool,
     /// Green confirmation band on the Ready screen ("Device added \u{221a}"). Event-shown, interaction-cleared (clear_hints), NEVER time-based. Stacks above the amber warning bands.
     ready_toast: Option<String>,
     /// The FULL screen state the toast was first RENDERED on — captured lazily by the tick; any mismatch means the user navigated, which clears the toast (screen change = acknowledgement). The whole AppState VALUE, not its discriminant: every Settings page shares one discriminant, so page-to-page navigation inside the panel never cleared ("changing from page to page in settings doesn't clear the toast").
@@ -1944,7 +1941,6 @@ pub struct PhotonApp {
     /// Dev instrument (the idle whole-frame hunt, ferros Pro 2026-11-17: Ready repainted whole about once a second at rest): the event that raised `scene_dirty` from clear, whether the previous render left it set, the redraw asks since the last frame (each a source file and line, `RedrawAsk`), and the whole frames logged this stats window.
     dirty_event: &'static str,
     dirty_after_render: bool,
-    frame_why: Vec<RedrawAsk>,
     whole_frames_logged: u32,
     /// SCROLL AS A MEMMOVE (Nick 2026-10-06, "how do we make it so it's just a mem move like we do with moving the window"): the scrollable pane's rigid shift this frame in viewport pixels (+ = content moved DOWN), accumulated by `pane_scroll` while the offset stays inside its bounds and read by `damage_rect`, which arms the hint below; zero when nothing scrolled rigidly. Cleared at the end of every render.
     scroll_shift: i32,
@@ -1960,15 +1956,11 @@ pub struct PhotonApp {
     compose_link_btn: Option<Button>,
     /// The PAPERCLIP: always beside send in the compose bar — Android opens the any-file picker, desktop points at drag-and-drop (typed attachments 2026-09-10; the old staged paperclip left with the resample card and nothing replaced it).
     compose_attach_btn: Option<Button>,
-    /// REDRAW-STORM forensics (2026-09-10, Nick's phone at 100% CPU on Ready with nothing moving): the source lines that asked for a redraw since the last report (`RedrawAsk`: file and line), and the tick/dirty counters behind the once-per-five-seconds report in `tick`.
-    redraw_why: Vec<RedrawAsk>,
     tick_stat_at: Option<std::time::Instant>,
     tick_stat_n: u32,
     tick_stat_dirty: u32,
     /// Per-section tick cost since the last report (label, summed ms) — the idle screen's 3 ms tick on a phone (2026-09-10) had to be named section by section.
     tick_prof: Vec<(&'static str, f32)>,
-    /// Android keep hold: +1 = a keep transcode started (hold a partial wake lock), −1 = it finished (release), 0 = nothing; polled by Kotlin each frame like the session broadcast.
-    pub pending_keep_hold: i8,
     /// The last frame the ACTIVE wave screen was repainted for its own sake: the timer, the live stats and the ring change at most once a second (Nick 2026-09-12: "wave screen should update at most every second").
     last_wave_redraw: Option<std::time::Instant>,
     /// The beam picture generation the compact bar's thumbnail last painted (`beam_session::PICTURE_GEN`): minimised, a new picture is the edge that repaints the scene, every fourth one, so the thumbnail moves without the whole frame redrawing at the camera's rate under someone typing.
@@ -2011,12 +2003,6 @@ pub struct PhotonApp {
     log_submitted_len: Option<u64>,
     /// Stop flag for the NEW device's join thread — set true when the user cancels join mode so the thread quits re-posting its request (a zombie re-poster would race a later attempt for the inbox slot).
     add_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// Off-thread contact-fleet refresh results: (contact handle_proof, current member pubkeys folded from their chain, chain-tip eagle time). Drained in tick into the matching contact's `fleet_members`, gated on the tip being fresher than the last adopted one, then `reseed_contact_pubkeys`. Lets a friend's NEW device be honoured — and a REMOVED device revoked — without waiting for our next launch.
-    contact_members_rx:
-        Option<std::sync::mpsc::Receiver<([u8; 32], Vec<[u8; 32]>, i64, [u8; 32], bool, bool)>>,
-    /// Sender half of the contact-fleet-refresh channel, kept alive so successive refreshes reuse one channel (the receiver is drained in tick). The tuple: handle proof, members, tip stamp (display and the tripwire only), genesis, existed, and whether the read ADOPTS against the held chain (FGTW-03).
-    contact_members_tx:
-        Option<std::sync::mpsc::Sender<([u8; 32], Vec<[u8; 32]>, i64, [u8; 32], bool, bool)>>,
     /// Launch add-mode (NEW device joining a fleet): orb on Launch toggles it, and a failed attest against an existing fleet auto-enters it. Enter the handle; this device then generates + displays its pairing words and waits for the other device to match and bind.
     launch_add_mode: bool,
     /// Join flow: the handle once entered; `None` while still awaiting it.
@@ -2133,11 +2119,6 @@ pub struct PhotonApp {
     /// The ONE long-lived OS clipboard handle (desktop). X11/Wayland clipboards are OWNERSHIP-based: the copying app must stay alive serving the selection, and arboard's ownership dies with the instance — the old create-set-drop pattern lost ~48 of every 50 copies (field 2026-09-02, Nick pressing copy fifty times); the strays that landed were a clipboard manager snatching the selection inside the drop window. Lazily created, recreated once on a set/get failure.
     #[cfg(not(any(target_os = "android", target_os = "ferros")))]
     clipboard: Option<arboard::Clipboard>,
-    /// The message writer's durable verdicts riding back to the UI thread — drained each status pass (drain_persist_done): success flips the named rows bright + releases their sibling push; failure toasts and leaves them faint. The (tx, rx) pair lives for the whole app so a respawned writer keeps the same return path.
-    persist_done: (
-        std::sync::mpsc::Sender<MessagesDurableVerdict>,
-        std::sync::mpsc::Receiver<MessagesDurableVerdict>,
-    ),
     /// Last zoom value actually persisted. A touch device saves on the pinch-release edge (FluorApp::on_zoom_end, from Android's onScaleEnd or ferros's first finger up); desktop saves on modifier release. This tracker suppresses redundant re-saves of the restored value.
     zoom_saved_ru: f32,
     /// This device's avatar in BT.2020 γ=2.0 u8 RGB, sized `crate::avatar::AVATAR_SIZE × AVATAR_SIZE × 3`. `None` until `on_query_result` pulls one from local storage (no saved avatar = stays `None`, Ready screen falls back to the grey placeholder).
@@ -2173,7 +2154,6 @@ pub struct PhotonApp {
     group_face_rx: std::sync::mpsc::Receiver<group_avatar::GroupFaceDone>,
     group_faces_decoding: Vec<[u8; 32]>,
     group_faces_unreadable: Vec<[u8; 32]>,
-    group_faces_dirty: bool,
     /// The group an Android picker pick is for (the tap on a group's big avatar); `None` = our own avatar.
     avatar_pick_for: Option<crate::types::molecule::MoleculeId>,
     /// The pointer is over a group's big avatar on its Manage page: the drag/drop hint shows (desktop).
@@ -2459,9 +2439,6 @@ pub struct PhotonApp {
     /// The taskbar and tray orb wear the magenta unread ring: the last edge pushed to the OS, so a change of "anything unread" is pushed once and nothing is pushed while it holds.
     #[cfg(not(any(target_os = "android", target_os = "ferros")))]
     unread_orb: bool,
-    /// The bell string this session last published to the worker (Android: `fcm:<project>:<token>`), so the ping-cycle publish is a no-op until the token rotates. `None` = nothing published yet. Read+written only on Android (the doorbell publish is `#[cfg(target_os = "android")]`); the field exists on every platform to keep the struct shape uniform.
-    #[allow(dead_code)]
-    published_bell: Option<String>,
     /// Launched with `--background` (the login-item invocation): the host creates the window invisible (`FluorApp::start_hidden`) and nothing shows until a ShowWindow surfaces it.
     start_in_background: bool,
     /// Diagnostics log viewer: `true` = the page body is the scrollable decoded-record list instead of the Clear/Snapshot/Submit controls. Toggled by the "View"/"Hide" pill.
@@ -2635,7 +2612,6 @@ impl PhotonApp {
             core: app_core::Core::new(),
             start_in_background,
             resident_mode,
-            published_bell: None,
             #[cfg(not(target_os = "android"))]
             tray_spawned: false,
             #[cfg(not(any(target_os = "android", target_os = "ferros")))]
@@ -2654,11 +2630,9 @@ impl PhotonApp {
             unattended_on: Self::unattended_enabled(),
             chrome: None,
             hit_counter: 0,
-            event_proxy: None,
             zoom_saved_ru: 1.0,
             #[cfg(not(any(target_os = "android", target_os = "ferros")))]
             clipboard: None,
-            persist_done: std::sync::mpsc::channel(),
             bg_scroll: 0,
             noise_pin: 0,
             noise_drawn: (0, None),
@@ -2715,7 +2689,6 @@ impl PhotonApp {
             debug_hit_colours: Vec::new(),
             front8: Vec::new(),
             last_chord_held: false,
-            scene_dirty: true,
             ready_toast: None,
             ready_toast_screen: None,
             // ~1 hour of unexplained wall-vs-monotonic skew triggers a re-check (loose enough to ignore NTP steps and short sleeps, tight enough to catch a day-scale set or long sleep).
@@ -2757,7 +2730,6 @@ impl PhotonApp {
             dirty_blame_line: 0,
             dirty_event: "",
             dirty_after_render: false,
-            frame_why: Vec::new(),
             whole_frames_logged: 0,
             scroll_shift: 0,
             scroll_hint_armed: None,
@@ -2767,12 +2739,10 @@ impl PhotonApp {
             message_send_btn: None,
             compose_link_btn: None,
             compose_attach_btn: None,
-            redraw_why: Vec::new(),
             tick_stat_at: None,
             tick_stat_n: 0,
             tick_stat_dirty: 0,
             tick_prof: Vec::new(),
-            pending_keep_hold: 0,
             last_wave_redraw: None,
             bar_picture_gen: 0,
             hourglass_angle: 0.0,
@@ -2794,8 +2764,6 @@ impl PhotonApp {
             log_submit_inflight: false,
             log_submitted_len: None,
             add_stop: None,
-            contact_members_rx: None,
-            contact_members_tx: None,
             launch_add_mode: false,
             add_join_handle: None,
             add_join_hp: None,
@@ -2878,7 +2846,6 @@ impl PhotonApp {
             group_face_rx,
             group_faces_decoding: Vec::new(),
             group_faces_unreadable: Vec::new(),
-            group_faces_dirty: true,
             avatar_pick_for: None,
             group_face_hovered: false,
             active_conversation: None,
@@ -3113,6 +3080,10 @@ impl PhotonApp {
     pub fn take_wiped_exit(&mut self) -> bool {
         self.core.take_wiped_exit()
     }
+
+    pub fn take_keep_hold(&mut self) -> i8 {
+        self.core.take_keep_hold()
+    }
 }
 
 impl app_core::Core {
@@ -3219,12 +3190,15 @@ impl PhotonApp {
 
     /// Mark the scene dirty from outside the tick, naming who did for the idle whole-frame log (`damage_rect`): the first to raise it from clear is the one named.
     pub(crate) fn dirty_from(&mut self, who: &'static str) {
-        if !self.scene_dirty {
+        if !self.core.scene_dirty {
             self.dirty_event = who;
         }
-        self.scene_dirty = true;
+        self.core.scene_dirty = true;
     }
 
+}
+
+impl app_core::Core {
     /// Remember where this tick's redraw was asked for (the caller's file and line, deduplicated, capped): read by the storm report in `tick` and by the idle whole-frame log in `damage_rect`.
     /// `#[track_caller]`, so every ask names its own source without a hand-written line code.
     #[track_caller]
@@ -3251,9 +3225,6 @@ impl PhotonApp {
         s
     }
 
-}
-
-impl app_core::Core {
     pub fn take_broadcast_signal(&mut self) -> i8 {
         let s = self.pending_broadcast_signal;
         self.pending_broadcast_signal = 0;
@@ -3366,7 +3337,7 @@ impl PhotonApp {
             .and_then(|fs| fs.effective("profile.name"))
             .and_then(crate::storage::fleet_settings::as_text)
             .filter(|n| !n.is_empty());
-        let wake = self.event_proxy.clone();
+        let wake = self.core.event_proxy.clone();
         std::thread::spawn(move || {
             crate::platform::lower_this_thread();
             let rgb_f32 = match crate::ui::avatar::image_to_avatar_rgb_f32(&image_bytes) {

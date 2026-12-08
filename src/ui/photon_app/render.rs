@@ -121,7 +121,7 @@ impl PhotonApp {
     /// The full frame paint — the body of [`FluorApp::render`], verbatim; the trait method in `driver.rs` delegates here so the paint code can live in its own file.
     pub(super) fn render_frame(&mut self, target: &mut [Px], ctx: &mut Context) {
         // The scene is about to be painted in full: clear the dirty flag NOW, so a flag raised DURING this render (a first-frame measurement that moved the rows) survives to claim the next frame instead of being wiped at the end of this one (field 2026-10-01: the contacts sat under the wrapped filter strip's second line until a scroll forced another frame — the correction frame was asked for and then forgotten).
-        self.scene_dirty = false;
+        self.core.scene_dirty = false;
         self.slide_dirty = false;
         // The rings this frame shows are kept afresh (a row off the screen is not among them: its ring is drawn as it is when a scroll brings it in).
         self.ready_rings.clear();
@@ -805,8 +805,8 @@ impl PhotonApp {
         let (noise_scroll, noise_base) = if whole_frame || noise_want == noise_on_screen {
             noise_want
         } else {
-            self.scene_dirty = true;
-            super::RedrawAsk::here().note(&mut self.redraw_why, &mut self.frame_why);
+            self.core.scene_dirty = true;
+            super::RedrawAsk::here().note(&mut self.core.redraw_why, &mut self.core.frame_why);
             ctx.window.request_redraw();
             noise_on_screen
         };
@@ -2419,8 +2419,8 @@ impl PhotonApp {
                 if (measured.max(row_h as f32) - self.ready_strip_h).abs() > 0.5 {
                     self.ready_strip_h = measured.max(row_h as f32);
                     // The extent and the scroll clamp above read LAST frame's height; ask for the frame that reads this one.
-                    self.scene_dirty = true;
-                    super::RedrawAsk::here().note(&mut self.redraw_why, &mut self.frame_why);
+                    self.core.scene_dirty = true;
+                    super::RedrawAsk::here().note(&mut self.core.redraw_why, &mut self.core.frame_why);
                     ctx.window.request_redraw();
                 }
                 measured.max(row_h as f32).ceil() as isize
@@ -4227,8 +4227,8 @@ impl PhotonApp {
                                 let meta_h = meta_lines.len() as f32 * meta_lh + msg_size * 0.4;
                                 // A frame that drew only part of the screen and found the meta a different height (the age's words wrapped to another line) moved the rows under it: the next frame is whole.
                                 if !whole_frame && meta_h != self.sel_meta_h {
-                                    self.scene_dirty = true;
-                                    super::RedrawAsk::here().note(&mut self.redraw_why, &mut self.frame_why);
+                                    self.core.scene_dirty = true;
+                                    super::RedrawAsk::here().note(&mut self.core.redraw_why, &mut self.core.frame_why);
                                     ctx.window.request_redraw();
                                 }
                                 self.sel_meta_h = meta_h;
@@ -4634,7 +4634,7 @@ impl PhotonApp {
                                                     self.wave_env_rx = Some(rx);
                                                 }
                                                 let tx0 = self.wave_env_tx.as_ref().unwrap().clone();
-                                                let wake0 = self.event_proxy.clone();
+                                                let wake0 = self.core.event_proxy.clone();
                                                 for eh in [env_ours_h, env_theirs_h].into_iter().flatten() {
                                                     if self.wave_env.contains_key(&eh) || self.wave_env_pending.contains(&eh) {
                                                         continue;
@@ -4811,7 +4811,7 @@ impl PhotonApp {
                                             }
                                             self.wave_env_pending.insert(ahash);
                                             let tx = self.wave_env_tx.as_ref().unwrap().clone();
-                                            let wake = self.event_proxy.clone();
+                                            let wake = self.core.event_proxy.clone();
                                             crate::log_err!(std::thread::Builder::new().name("music-env".into()).spawn(move || {
                                                 // The poison mark (storage::decode_mark): a song whose decode ended the process last launch is not decoded again, since this row is re-rendered at every start (the UPW-004 crash-loop shape).
                                                 let res = if crate::storage::decode_poisoned(&ahash) {
@@ -8096,9 +8096,9 @@ impl PhotonApp {
         self.scroll_shift = 0;
         self.scroll_hint_armed = None;
         // The idle whole-frame hunt (damage_rect's log): a flag this render raised for the next frame, and the asks this frame answered.
-        self.dirty_after_render = self.scene_dirty;
+        self.dirty_after_render = self.core.scene_dirty;
         self.dirty_event = "";
-        self.frame_why.clear();
+        self.core.frame_why.clear();
 
         // Development builds get the amber debug theme (orange bg tint / window hairline / title) via fluor's `amber` feature — pure theme-CONSTANT swaps, zero extra drawing steps. The old post-composite amber wash is gone: it wrote straight-RGB into fluor's α+darkness buffer, which inverted to blue.
 

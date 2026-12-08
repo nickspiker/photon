@@ -64,15 +64,15 @@ fn read_space() -> Option<SpaceReading> {
     Some(SpaceReading { disk_free, disk_total, vault_dead })
 }
 
-impl PhotonApp {
+impl super::app_core::Core {
     /// Look at the disk on a worker; [`Self::drain_space`] acts on the reading. A look already in flight takes this edge with it as one more look after.
     pub(super) fn space_check(&mut self, why: &str) {
-        if self.core.space_rx.is_some() {
-            self.core.space_recheck = true;
+        if self.space_rx.is_some() {
+            self.space_recheck = true;
             return;
         }
         crate::logf!("SPACE: checking the disk ({})", why);
-        self.core.space_rx = Some(self.space_spawn(Vec::new()));
+        self.space_rx = Some(self.space_spawn(Vec::new()));
     }
 
     /// The worker behind every look: delete `evict` first (an eviction's own look follows its deletes), then read.
@@ -94,28 +94,25 @@ impl PhotonApp {
     /// The space edges, once per tick: the first tick with a session looks once, and a landed reading is acted on. True when something changed.
     pub(super) fn drain_space(&mut self) -> bool {
         // The launch look waits for the rows (rows_load.rs): letting go of recordings needs every one of them in view.
-        if !self.core.space_launch_checked && self.core.session.is_some() && self.core.fleet_settings.is_some() && !self.core.rows_loading() {
-            self.core.space_launch_checked = true;
+        if !self.space_launch_checked && self.session.is_some() && self.fleet_settings.is_some() && !self.rows_loading() {
+            self.space_launch_checked = true;
             self.space_check("session up");
             self.keep_trim("session up");
         }
-        let landed = match self.core.space_rx.as_ref().map(|rx| rx.try_recv()) {
+        let landed = match self.space_rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(r)) => Some(r),
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Some(None),
             _ => None,
         };
         let Some(reading) = landed else { return false };
-        self.core.space_rx = None;
-        self.core.space_apply(reading);
-        if std::mem::take(&mut self.core.space_recheck) {
+        self.space_rx = None;
+        self.space_apply(reading);
+        if std::mem::take(&mut self.space_recheck) {
             self.space_check("again, an edge came in during the last look");
         }
         true
     }
 
-}
-
-impl super::app_core::Core {
     fn space_apply(&mut self, reading: Option<SpaceReading>) {
         let Some(r) = reading else {
             crate::log("SPACE: the disk could not be read — no change");
@@ -222,7 +219,7 @@ impl PhotonApp {
         if self.core.space_rx.is_some() {
             self.core.space_recheck = true;
         }
-        let rx = self.space_spawn(evict);
+        let rx = self.core.space_spawn(evict);
         if self.core.space_rx.is_none() {
             self.core.space_rx = Some(rx);
         } else {

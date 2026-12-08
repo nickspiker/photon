@@ -108,7 +108,7 @@ impl PhotonApp {
         if cleared.is_empty() {
             return;
         }
-        self.persist_conversation_async(conv_id);
+        self.core.persist_conversation_async(conv_id);
         for batch in cleared.chunks(CLEAR_PUSH_BATCH) {
             self.core.push_conversation_rows_to_siblings(conv_id, batch, None);
         }
@@ -122,7 +122,7 @@ impl PhotonApp {
         }
         self.selected_msg = None;
         self.msg_wrap = None; // the row set changed
-        self.mark_dirty();
+        self.core.mark_dirty();
     }
 }
 

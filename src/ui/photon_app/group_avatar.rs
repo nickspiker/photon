@@ -43,7 +43,7 @@ impl PhotonApp {
         }
         crate::logf!("GROUP AVATAR: making {}'s picture from {} bytes", hex::encode(&gid.0[..4]), image_bytes.len());
         let tx = self.group_face_tx.clone();
-        let wake = self.event_proxy.clone();
+        let wake = self.core.event_proxy.clone();
         crate::log_err!(
             std::thread::Builder::new().name("group-avatar".into()).spawn(move || {
                 crate::platform::lower_this_thread();
@@ -77,6 +77,9 @@ impl PhotonApp {
         );
     }
 
+}
+
+impl super::app_core::Core {
     /// Take group `gid`'s picture away: a record with no image, newer than the one it replaces, so every member draws the members' pie again.
     pub(super) fn remove_molecule_avatar(&mut self, gid: MoleculeId) -> bool {
         self.post_molecule_avatar(gid, None)
@@ -84,21 +87,21 @@ impl PhotonApp {
 
     /// Mint, merge, persist and post one avatar record (the rename pattern): the record alone rides the Records post, never the roster around it.
     fn post_molecule_avatar(&mut self, gid: MoleculeId, image: Option<[u8; 32]>) -> bool {
-        let (Some(our_pid), Some(seed)) = (self.core.own_party_id(), self.core.device_seed()) else {
+        let (Some(our_pid), Some(seed)) = (self.own_party_id(), self.device_seed()) else {
             return false;
         };
-        let Some(pos) = self.core.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
+        let Some(pos) = self.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
             return false;
         };
         let rec = crate::types::molecule::avatar_record(our_pid, image, &seed);
         let mut posted = crate::types::molecule::Roster::default();
         posted.merge_avatar(rec.clone());
-        if !self.core.molecule_rosters[pos].1.merge_avatar(rec) {
+        if !self.molecule_rosters[pos].1.merge_avatar(rec) {
             return false;
         }
         self.persist_molecule(&gid);
         let blob = crate::storage::molecule::roster_to_vsf_bytes(&gid, &posted).ok();
-        self.core.queue_molecule_post(super::molecules::MoleculePost { gid, signal: crate::types::molecule::MoleculeSignal::Records, blob, wrap: None, kem: None, text: None, queued: self.core.tick_serial, control: false });
+        self.queue_molecule_post(super::molecules::MoleculePost { gid, signal: crate::types::molecule::MoleculeSignal::Records, blob, wrap: None, kem: None, text: None, queued: self.tick_serial, control: false });
         match image {
             Some(h) => crate::logf!("GROUP AVATAR: {} now wears picture {}…", hex::encode(&gid.0[..4]), hex::encode(&h[..4])),
             None => crate::logf!("GROUP AVATAR: {}'s picture taken away", hex::encode(&gid.0[..4])),
@@ -106,6 +109,9 @@ impl PhotonApp {
         self.mark_dirty();
         true
     }
+}
+
+impl PhotonApp {
 
     /// The worker's answers: a picture we made is posted; a held picture is installed (or remembered as unreadable, so it is never decoded again this session).
     pub(super) fn drain_group_faces(&mut self) {
@@ -114,7 +120,7 @@ impl PhotonApp {
                 GroupFaceDone::Set(s) => {
                     self.group_faces.retain(|f| f.image != s.image);
                     self.group_faces.push(GroupFace { image: s.image, px: s.px, scaled: Vec::new() });
-                    self.post_molecule_avatar(s.gid, Some(s.image));
+                    self.core.post_molecule_avatar(s.gid, Some(s.image));
                 }
                 GroupFaceDone::Decoded(image, px) => {
                     self.group_faces_decoding.retain(|h| *h != image);
@@ -128,7 +134,7 @@ impl PhotonApp {
                             self.group_faces_unreadable.push(image);
                         }
                     }
-                    self.mark_dirty();
+                    self.core.mark_dirty();
                 }
             }
         }
@@ -136,7 +142,7 @@ impl PhotonApp {
 
     /// One pass per edge (`group_faces_dirty`: a roster changed, a blob landed, presence answers came back): every group picture a roster names and this device holds is decoded on a worker; one no roster names any more is let go. Fetching is the replication sweep's (it names each group's picture beside the group's files).
     pub(super) fn group_faces_tick(&mut self) {
-        if !std::mem::take(&mut self.group_faces_dirty) {
+        if !std::mem::take(&mut self.core.group_faces_dirty) {
             return;
         }
         let Some(seed) = self.core.messenger_root() else { return };
@@ -152,7 +158,7 @@ impl PhotonApp {
             }
             self.group_faces_decoding.push(image);
             let tx = self.group_face_tx.clone();
-            let wake = self.event_proxy.clone();
+            let wake = self.core.event_proxy.clone();
             crate::log_err!(
                 std::thread::Builder::new().name("group-avatar-read".into()).spawn(move || {
                     // WHY/PROOF: the picture is another member's blob — every setter encodes exactly AVATAR_SIZE square, and the scaled draw is handed that square; anything else is not a group picture and is refused, never resized into one.

@@ -169,10 +169,10 @@ impl PhotonApp {
             return;
         };
         if self.core.our_reflexive.map_or(true, |h| crate::network::traverse::is_lan_scope(&h)) {
-            self.reseed_reflexive_from_fgtw();
+            self.core.reseed_reflexive_from_fgtw();
         }
         // Every member's devices must be nameable for their joins to link: any member we never friended and hold no fold for is folded now.
-        self.fold_molecule_members("group wave offered");
+        self.core.fold_molecule_members("group wave offered");
         let wave_id: [u8; 16] = rand::random();
         let nonce: [u8; 32] = rand::random();
         let now = vsf::eagle_time_oscillations();
@@ -209,7 +209,7 @@ impl PhotonApp {
             return;
         }
         crate::logf!("WAVE: group wave {} offered in {}", hex::encode(&wave_id[..4]), hex::encode(&gid.0[..4]));
-        self.mark_dirty();
+        self.core.mark_dirty();
     }
 
     /// One signal on the group's lane, kept as our own hidden row (the fleet's ring/stop fan-out reads it from the sibling push).
@@ -354,7 +354,7 @@ impl PhotonApp {
                 self.core.group_signals_parked.remove(0);
             }
             self.core.group_signals_parked.push(ParkedGroupSignal { gid, ts, lane_key, sig, device, raw: bytes.to_vec() });
-            self.fold_molecule_members("a group signal from a device we cannot name");
+            self.core.fold_molecule_members("a group signal from a device we cannot name");
             return true;
         };
         crate::logf!("WAVE: group express {} from {} (device {}) in {} (jumped the lane; id {})", sig.kind(), crate::fp(&party), crate::fp(&device), hex::encode(&gid.0[..4]), hex::encode(&sig.wave_id()[..4]));
@@ -442,7 +442,7 @@ impl PhotonApp {
         let Some(device) = self.core.our_device() else {
             return;
         };
-        self.fold_molecule_members("joining a group wave");
+        self.core.fold_molecule_members("joining a group wave");
         let nonce: [u8; 32] = rand::random();
         if !self.send_group_wave_signal(gid, WaveSignal::Answer { wave_id, nonce, device: Some(device) }, vsf::eagle_time_oscillations()) {
             crate::log("WAVE: group join send failed — the group can't carry a frame right now");
@@ -474,7 +474,7 @@ impl PhotonApp {
             self.group_link_up(dev);
         }
         crate::logf!("WAVE: joined group wave {} — {} link(s) up", hex::encode(&wave_id[..4]), self.core.group_wave.as_ref().map_or(0, |w| w.links.len()));
-        self.mark_dirty();
+        self.core.mark_dirty();
     }
 
 }
@@ -632,7 +632,7 @@ impl PhotonApp {
                         }
                         self.freshen_clock_for_wave();
                         // The members we never friended fold while we ring, so their joins can be named and linked by the time we answer.
-                        self.fold_molecule_members("group wave ringing");
+                        self.core.fold_molecule_members("group wave ringing");
                         self.core.group_wave = Some(Self::ringing_group_wave(gid, wave_id, row_ts, key, GroupMember { device, party, nonce, at: row_ts }));
                         let guard = match ci {
                             Some(ci) => self.core.ring_alert_guard(ci),
@@ -649,7 +649,7 @@ impl PhotonApp {
                         }
                         self.change_focus(None);
                         crate::logf!("WAVE: RING — group wave {} from {} in {}", hex::encode(&wave_id[..4]), crate::fp(&party), hex::encode(&gid.0[..4]));
-                        self.mark_dirty();
+                        self.core.mark_dirty();
                     }
                 }
             }
@@ -697,7 +697,7 @@ impl PhotonApp {
                         self.core.send_group_express(gid, &WaveSignal::Answer { wave_id, nonce, device: Some(dev) }, vsf::eagle_time_oscillations(), None, Some(device));
                     }
                 }
-                self.mark_dirty();
+                self.core.mark_dirty();
             }
             WaveSignal::Hangup { wave_id } => {
                 self.core.note_live_leave(gid, wave_id, device);
@@ -718,7 +718,7 @@ impl PhotonApp {
                         GroupPhase::Joined => {}
                     }
                 }
-                self.mark_dirty();
+                self.core.mark_dirty();
             }
             // Decline, Busy, Taken, Anchor: a member's own business in a group — the wave goes on with whoever joins.
             _ => {}
@@ -733,7 +733,7 @@ impl PhotonApp {
                 self.core.ended_waves.insert(wave_id);
                 self.core.group_wave = None;
                 Self::stop_group_ring_platform();
-                self.mark_dirty();
+                self.core.mark_dirty();
                 return;
             }
             self.hand_off_group_wave(wave_id, device, row_ts);
@@ -763,7 +763,7 @@ impl PhotonApp {
             self.core.ended_waves.insert(wave_id);
             self.core.group_wave = None;
             Self::stop_group_ring_platform();
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
     }
 
@@ -899,7 +899,7 @@ impl PhotonApp {
             w.links.push(GroupLinkUp { device, slot, lead, engine, _beam_rx: beam_rx, reconnecting: false, probe: 0, last_probe_osc: 0, spool: ticket });
             w.ever_linked = true;
         }
-        self.mark_dirty();
+        self.core.mark_dirty();
     }
 
 }
@@ -969,7 +969,7 @@ impl PhotonApp {
         // Whether this was a beam, read before the camera is retired below: this device beaming, or a beam-video spool armed for it.
         let was_beam = w.beam_tx.is_some() || beam.is_some();
         if w.ever_linked && !spent.is_empty() {
-            self.spawn_group_keep(w.gid, w.offer_osc, w.wave_id, spent, beam);
+            self.core.spawn_group_keep(w.gid, w.offer_osc, w.wave_id, spent, beam);
         } else if let Some(b) = beam {
             crate::wave::spool::beam_discard(b);
         }
@@ -1011,8 +1011,8 @@ impl PhotonApp {
         if let Some(conv) = self.core.conv_by_id_mut(id) {
             conv.insert_message_sorted(row.clone());
         }
-        self.persist_and_push_rows(id, std::slice::from_ref(&row));
-        self.mark_dirty();
+        self.core.persist_and_push_rows(id, std::slice::from_ref(&row));
+        self.core.mark_dirty();
     }
 
     /// THE GROUP DROUGHT (docs/group-waves.md), the 1:1 wave's reconnect carried to each link: two seconds without an authenticated packet on a link marks it reconnecting and pushes our address to that device; a link that has never heard its peer walks the device's candidate addresses, one every two seconds; a link that has carried media keeps its path (a working path is never abandoned — the peer stopped, we are not aimed wrong). No give-up: a link waits until its peer leaves or we do.
@@ -1075,7 +1075,7 @@ impl PhotonApp {
             }
         }
         if changed {
-            self.mark_dirty();
+            self.core.mark_dirty();
         }
     }
 
@@ -1174,8 +1174,8 @@ impl PhotonApp {
             }
         };
         w.beam_opening = None;
-        self.scene_dirty = true;
-        super::RedrawAsk::here().note(&mut self.redraw_why, &mut self.frame_why);
+        self.core.scene_dirty = true;
+        super::RedrawAsk::here().note(&mut self.core.redraw_why, &mut self.core.frame_why);
         match got {
             Ok(tx) if w.phase == GroupPhase::Joined && w.beam_tx.is_none() => w.beam_tx = Some(tx),
             Ok(tx) => crate::wave::beam_session::retire(tx),
@@ -1269,12 +1269,15 @@ impl PhotonApp {
         }
     }
 
+}
+
+impl super::app_core::Core {
     /// The group keep, off the UI thread: wait for every link's engine (the fill drain may still be writing), merge the spools into one recording, store it; the drain lands the row.
     fn spawn_group_keep(&mut self, gid: MoleculeId, offer_osc: i64, wave_id: [u8; 16], spent: Vec<(crate::wave::spool::SpoolTicket, Option<std::thread::JoinHandle<()>>, [u8; 32])>, beam: Option<crate::wave::spool::BeamTicket>) {
-        let (Some(seed), Some(us)) = (self.core.messenger_root(), self.core.own_party_id()) else {
+        let (Some(seed), Some(us)) = (self.messenger_root(), self.own_party_id()) else {
             return;
         };
-        let tx = self.core.wave_keep_sender();
+        let tx = self.wave_keep_sender();
         let wake = self.event_proxy.clone();
         self.pending_keep_hold = 1;
         let wave_id8: [u8; 8] = wave_id[..8].try_into().unwrap();
@@ -1324,7 +1327,7 @@ impl PhotonApp {
         let mut row = ChatMessage::attachment(file, true, offer_osc + 2).with_reference(crate::types::RefKind::Wave, offer_osc + 1);
         row.notified = true;
         row.delivered = true;
-        row.author = self.core.own_party_id();
+        row.author = self.own_party_id();
         let mut pushed = vec![row.clone()];
         // A kept video is what makes this wave a beam on the row, for every device the row reaches.
         let kept_video = video.is_some();
@@ -1336,11 +1339,11 @@ impl PhotonApp {
             vrow.delivered = true;
             vrow.author = row.author;
             pushed.push(vrow.clone());
-            if let Some(conv) = self.core.conv_by_id_mut(id) {
+            if let Some(conv) = self.conv_by_id_mut(id) {
                 conv.insert_message_sorted(vrow);
             }
         }
-        if let Some(conv) = self.core.conv_by_id_mut(id) {
+        if let Some(conv) = self.conv_by_id_mut(id) {
             conv.insert_message_sorted(row);
             if let Some(w) = conv.messages.iter_mut().find(|m| m.timestamp == offer_osc + 1 && m.wave.is_some()) {
                 let before = w.wave;
@@ -1356,6 +1359,9 @@ impl PhotonApp {
         self.keep_trim("a group recording kept");
         self.mark_dirty();
     }
+}
+
+impl PhotonApp {
 
     fn stop_group_ring_platform() {
         #[cfg(target_os = "android")]
