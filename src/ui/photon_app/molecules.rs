@@ -881,6 +881,8 @@ impl PhotonApp {
             let fid = crate::types::FriendshipId::from_bytes(gid.0);
             let done = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid).map(|(_, c)| c.retarget_pendings(&standing_after)).unwrap_or_default();
             if !done.is_empty() {
+                // Rows left the lane's in-flight window: the rows parked behind them go out.
+                self.unpark_molecule_posts(gid);
                 if let Some(cp) = self.core.conversations.iter().position(|v| v.id() == fid) {
                     for m in self.core.conversations[cp].messages.iter_mut() {
                         if m.is_outgoing && done.contains(&m.timestamp) {
@@ -1764,6 +1766,8 @@ impl PhotonApp {
             }
             return changed;
         }
+        // A row left the lane's in-flight window: the rows parked behind it go out.
+        self.unpark_molecule_posts(gid);
         if let Some(cp) = self.core.conversations.iter().position(|v| v.id() == fid) {
             for m in self.core.conversations[cp].messages.iter_mut() {
                 if m.is_outgoing && !m.delivered && done.contains(&m.timestamp) {

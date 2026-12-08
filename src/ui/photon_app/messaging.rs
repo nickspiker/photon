@@ -765,7 +765,9 @@ impl PhotonApp {
                     continue;
                 }
                 // On the alias alone a keyed group still sends nothing itself (transmit_core): the row parks, as it did while this device held no root, instead of retrying every frame.
-                p.queued = if phase == crate::storage::molecule::MoleculePhase::Joining || !keyed || minting || self.alias_alone() { u64::MAX } else { serial };
+                // …and a row the lane's in-flight window refused parks for the ACK that frees a slot (`on_molecule_ack`, a departure's retarget, a cutover). Until 2026-12-07 it was re-queued for the next frame, so a group lane whose four rows in flight were never ACKed retried every held row on every other tick for good: 2,500 log lines a second and a redraw each time on the owner's desktop, which also rotated its whole log away in 34 s.
+                let window_full = self.core.friendship_chains.iter().any(|(id, c)| *id == p.conv && c.pending_messages.len() >= crate::types::friendship::IN_FLIGHT_WINDOW);
+                p.queued = if phase == crate::storage::molecule::MoleculePhase::Joining || !keyed || minting || window_full || self.alias_alone() { u64::MAX } else { serial };
                 self.core.pending_sends.push(p);
                 continue;
             }
