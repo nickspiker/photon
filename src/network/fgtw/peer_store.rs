@@ -650,7 +650,8 @@ mod tests {
     /// At the cap, friends first (owner, 2026-11-26): a friend's record takes a stranger's place however old it is, a stranger's never takes a friend's, and a stranger's replaces an older stranger's.
     #[test]
     fn at_the_cap_friends_come_first() {
-        let now = crate::network::time_base::now_osc();
+        // An hour back: the time-base tests move the process clock by up to ten minutes while this one runs, and a stamp the merge floors to an earlier now would lose its order against the stored ones.
+        let now = crate::network::time_base::now_osc() - crate::OSC_PER_SEC * 3600;
         let friend = [0xF1; 32];
         let mut store = full_store(MAX_PEERS / 2, now - 1000);
         assert!(store.merge_peer(routable(friend, 1, now - 5000)), "an older friend record still takes a stranger's place");
