@@ -428,7 +428,7 @@ impl PhotonApp {
             1.,
             1.,
             12.,
-            super::app_core::Core::unattended_enabled(),
+            crate::storage::launch_unattended().unwrap_or(false),
         ));
         self.settings_note_textbox = Some(Textbox::with_depth(&mut self.hit_counter, 0., 0., 1., 1., 12.));
         self.octopus_search_textbox = Some(Textbox::with_depth(&mut self.hit_counter, 0., 0., 1., 1., 12.));
@@ -3179,6 +3179,9 @@ impl FluorApp<Px> for PhotonApp {
         if self.poll_resume_vault() {
             { needs_redraw = true; self.core.note_redraw(); }
         }
+        if self.adopt_launch_facts() {
+            { needs_redraw = true; self.core.note_redraw(); }
+        }
         // The rows landing after Ready, a conversation at a time (rows_load.rs).
         if self.drain_rows_landed() {
             { needs_redraw = true; self.core.note_redraw(); }
@@ -4821,6 +4824,11 @@ impl PhotonApp {
         });
         // Hand the device secret to storage so the pre-identity device vault (D2 binding, opt-in flags, reboot capsule) resolves from here on — on Android this is the ONLY route (no in-Rust fingerprint oracle).
         crate::storage::install_device_secret(*keypair.secret.as_bytes());
+        // The vault's first open runs on a worker from that call; when its read of the launch facts lands, the screen is woken to draw them.
+        crate::storage::on_launch_facts(Box::new({
+            let w = proxy.clone();
+            move || super::wake_ui(&w)
+        }));
         #[cfg(not(target_os = "android"))]
         let hq = HandleQuery::new(keypair, proxy.clone());
         #[cfg(target_os = "android")]
@@ -5369,6 +5377,22 @@ impl PhotonApp {
             self.ping_contacts();
             // Signed in from local state: the hub subscription starts here too, not only on an online attest (2026-11-19: v155's release notice reached no device that had resumed locally, because nothing had subscribed).
             self.core.spawn_fleet_event_sub();
+    }
+
+    /// The launch facts the vault-open worker read (storage `launch_bound`, `launch_unattended`): true on the tick they land or move, when a frame is owed.
+    pub(super) fn adopt_launch_facts(&mut self) -> bool {
+        let now = (crate::storage::launch_bound(), crate::storage::launch_unattended());
+        if now == self.launch_facts_seen {
+            return false;
+        }
+        self.launch_facts_seen = now;
+        if let Some(on) = now.1 {
+            self.unattended_on = on;
+            if let Some(cb) = self.settings_unattended_check.as_mut() {
+                cb.set_checked(on);
+            }
+        }
+        true
     }
 
     /// Polls the vault-open worker; true when the resume finished this tick (a frame is owed).

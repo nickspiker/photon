@@ -53,13 +53,17 @@ pub fn bind(handle_proof: &[u8; 32]) {
     value[1..].copy_from_slice(&proof_key(handle_proof));
     if let Err(e) = vault.write_device(ENTRY, &value) {
         crate::logf!("BINDING: marker write failed: {}", e);
+    } else {
+        crate::storage::note_launch_bound(true);
     }
 }
 
 /// Unbind (wipe path). Deleting an absent entry is the goal state, not an error.
 pub fn clear() {
     if let Some(vault) = crate::storage::device_vault() {
-        crate::log_err!(vault.delete_device(ENTRY), "BINDING: marker delete");
+        if crate::log_err!(vault.delete_device(ENTRY), "BINDING: marker delete") {
+            crate::storage::note_launch_bound(false);
+        }
     }
 }
 

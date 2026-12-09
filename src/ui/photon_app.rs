@@ -2429,6 +2429,8 @@ pub struct PhotonApp {
     wave_export_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
     /// Auto-attest-on-reboot is armed — cached at construction and moved by the settings toggle, because the truth lives in a device-vault flag and the banner renders every frame (Nick 2026-08-25: a box that attests without a handle must SAY so on screen, always, or the arming gets forgotten).
     unattended_on: bool,
+    /// The launch facts (bound, auto-attest armed) as the tick last saw them in storage, so their landing is an edge that owes a frame.
+    launch_facts_seen: (Option<bool>, Option<bool>),
     /// Desktop resident mode: close hides the window instead of exiting (`FluorApp::on_close_requested`), the process keeps serving the network, and a second launch (or a future tray click) surfaces it via the control channel. True when launched `--background` or when the autostart artifact exists; the settings toggle moves it live.
     resident_mode: bool,
     /// The tray icon exists (once per process — a re-spawn would park a second orb). Set on the resident-at-launch spawn or the first toggle-on; toggle-off leaves the icon until exit (v1 — despawn needs a service handle plumb-thru).
@@ -2635,7 +2637,9 @@ impl PhotonApp {
             unattended_verify: None,
             wave_export_choosing: None,
             wave_export_rx: None,
-            unattended_on: app_core::Core::unattended_enabled(),
+            // From the vault-open worker's read, never from the vault here: `adopt_launch_facts` moves it when the read lands.
+            unattended_on: crate::storage::launch_unattended().unwrap_or(false),
+            launch_facts_seen: (None, None),
             chrome: None,
             hit_counter: 0,
             zoom_saved_ru: 1.0,

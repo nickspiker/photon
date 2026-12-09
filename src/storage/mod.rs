@@ -214,8 +214,81 @@ pub fn install_device_secret(secret: [u8; 32]) {
     // The static never moves, so it is pinned out of swap the first time it holds the secret (CSTV-08).
     static PINNED: std::sync::Once = std::sync::Once::new();
     PINNED.call_once(|| crate::crypto::pin_in_ram("the device secret", &DEVICE_SECRET));
-    if let Ok(mut g) = DEVICE_SECRET.lock() {
-        *g = Some(secret);
+    let fresh = match DEVICE_SECRET.lock() {
+        Ok(mut g) => {
+            let fresh = *g != Some(secret);
+            *g = Some(secret);
+            fresh
+        }
+        Err(_) => false,
+    };
+    // The vault's first open belongs to a worker, started the moment the secret is known (2026-12-08, a tester's phone: the two copies had diverged, the first open copied 353 MB between them inside the launch screen's draw, and the screen froze 15 s and then 10 s).
+    // Not under test: a test opens, retires and discards vaults in its own order, and a worker opening behind it would put a discarded ring back.
+    #[cfg(not(test))]
+    if fresh {
+        let spawned = std::thread::Builder::new().name("vault-open".into()).spawn(read_launch_facts);
+        crate::log_err!(spawned, "STORAGE: the vault-open worker's thread");
+    }
+    #[cfg(test)]
+    let _ = fresh;
+}
+
+/// What the screen shows about this device before anyone is attested, read from the device vault by a worker and held here so a draw never opens or waits on the vault: 0 not read yet, 1 no, 2 yes.
+static LAUNCH_BOUND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static LAUNCH_UNATTENDED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The UI's wake for the moment the facts land; unset on Android, whose Choreographer ticks regardless.
+static LAUNCH_FACTS_WAKE: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
+
+pub(crate) const UNATTENDED_FLAG: &str = "flags/unattended_reboot";
+
+fn fact(v: bool) -> u8 {
+    1 + v as u8
+}
+
+fn read_fact(a: &std::sync::atomic::AtomicU8) -> Option<bool> {
+    match a.load(std::sync::atomic::Ordering::Acquire) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Does this device already carry an identity? `None` until the vault's first open has read it.
+pub fn launch_bound() -> Option<bool> {
+    read_fact(&LAUNCH_BOUND)
+}
+
+/// Is auto-attest on reboot armed? `None` until the vault's first open has read it.
+pub fn launch_unattended() -> Option<bool> {
+    read_fact(&LAUNCH_UNATTENDED)
+}
+
+pub(crate) fn note_launch_bound(bound: bool) {
+    LAUNCH_BOUND.store(fact(bound), std::sync::atomic::Ordering::Release);
+}
+
+/// The UI names how it is woken when the facts land; called at once if they already have.
+pub fn on_launch_facts(wake: Box<dyn Fn() + Send>) {
+    if launch_bound().is_some() {
+        wake();
+    }
+    if let Ok(mut g) = LAUNCH_FACTS_WAKE.lock() {
+        *g = Some(wake);
+    }
+}
+
+/// The vault-open worker: opens the device vault (and heals its mirrors, however long that takes), reads the two facts, and wakes the screen.
+fn read_launch_facts() {
+    let t0 = std::time::Instant::now();
+    let bound = device_binding::binding().is_some();
+    let unattended = device_flag(UNATTENDED_FLAG);
+    LAUNCH_UNATTENDED.store(fact(unattended), std::sync::atomic::Ordering::Release);
+    note_launch_bound(bound);
+    crate::logf!("STORAGE: the device vault's first open and the launch facts took {} ms off the UI thread", t0.elapsed().as_millis() as u64);
+    if let Ok(g) = LAUNCH_FACTS_WAKE.lock() {
+        if let Some(wake) = g.as_ref() {
+            wake();
+        }
     }
 }
 
@@ -339,6 +412,9 @@ pub fn device_vault() -> Option<std::sync::Arc<FlatStorage>> {
 /// Off the UI thread (the Security-page wipe runs it on its device-wipe worker): the retire waits for the commit in flight.
 pub fn retire_and_discard_device_vault() -> Result<bool, String> {
     let held = DEVICE_VAULT.lock().map_err(|_| "the device vault lock is poisoned".to_string())?.take();
+    // A wiped device carries no identity and arms nothing.
+    note_launch_bound(false);
+    LAUNCH_UNATTENDED.store(fact(false), std::sync::atomic::Ordering::Release);
     let secret = match held {
         Some((secret, v)) => {
             v.retire();
@@ -411,6 +487,8 @@ pub fn set_device_flag(key: &str, on: bool) {
     let r = if on { v.write_device(key, &[1u8]) } else { v.delete_device(key) };
     if let Err(e) = r {
         crate::logf!("STORAGE: device flag {} write failed: {}", key, e);
+    } else if key == UNATTENDED_FLAG {
+        LAUNCH_UNATTENDED.store(fact(on), std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -437,9 +515,12 @@ fn census_sweep(device_secret: &[u8; 32]) {
         let mut keep: Vec<String> = Vec::new();
         let ring = tohu::device_vault_path_name(APP.id, device_secret);
         keep.push(format!("{}.vsf", ring));
+        // The mirror's name when the phone has no external files dir and both copies share the one directory (kete `vault_paths`): without it the census deleted the second copy after every open, and every open then rebuilt it whole.
+        keep.push(format!("{}.shadow.vsf", ring));
         if let Ok(legacy) = tohu::device::android_id() {
             let legacy_ring = tohu::device_vault_path_name(APP.id, &tohu::device::device_secret_from(&legacy));
             keep.push(format!("{}.vsf", legacy_ring));
+            keep.push(format!("{}.shadow.vsf", legacy_ring));
         }
         let Some((primary, shadow)) = android_vault_dirs() else {
             return;
@@ -1691,6 +1772,25 @@ mod tests {
         assert!(blob_write_file(&seed, &streamed_hash, &back).is_some(), "streams back out");
         assert_eq!(std::fs::read(&back).expect("read back"), bytes, "byte-identical after the round trip");
         std::fs::remove_dir_all(&dir).expect("remove scratch dir");
+    }
+
+    /// The launch screen draws from these, so every write that moves the truth moves them with it.
+    #[test]
+    fn the_launch_facts_follow_the_binding_and_the_unattended_flag() {
+        let _g = serial();
+        isolate_test_storage();
+        install_device_secret([0x5Cu8; 32]);
+        set_device_flag(UNATTENDED_FLAG, true);
+        assert_eq!(launch_unattended(), Some(true));
+        set_device_flag(UNATTENDED_FLAG, false);
+        assert_eq!(launch_unattended(), Some(false));
+        device_binding::bind(&[7u8; 32]);
+        assert_eq!(launch_bound(), Some(true));
+        device_binding::clear();
+        assert_eq!(launch_bound(), Some(false));
+        device_binding::bind(&[7u8; 32]);
+        assert!(retire_and_discard_device_vault().unwrap());
+        assert_eq!((launch_bound(), launch_unattended()), (Some(false), Some(false)), "a wiped device carries no identity and arms nothing");
     }
 
     /// THE census rule (Nick, verbatim, 2026-08-20): a file in the primary or secondary dir that doesn't match `<device token>.vsf` or the log "goes bye bye. no backey uppey, no convertey, no touchey." Strays don't need to be known by name to die, file-era artifacts included — nothing is imported into the vault.

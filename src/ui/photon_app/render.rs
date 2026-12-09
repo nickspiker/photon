@@ -1577,7 +1577,11 @@ impl PhotonApp {
             // ONE IDENTITY PER DEVICE (docs/lifecycle.md D2): if the binding marker exists this device already carries an identity, so the launch screen must offer only RESUME (type the bound handle) + WIPE.
             // Awareness lives at RENDER time here, mirroring the submit-time refusal at attest(): a bound device must never render fresh-attest-as-anyone / join-another-fleet / pairing-words UI, only get bounced after interacting.
             // Presence-only — no handle comparison happens here, so no oracle: the marker's existence gates the UI, its VALUE only ever meets a post-proof compare (2026-08-23 ticket).
-            let device_bound = crate::storage::device_binding::binding().is_some();
+            // Read by the vault-open worker and held in storage: a draw never opens the vault or waits on its open (2026-12-08: this line once did, and a mirror heal froze the launch screen for 15 s).
+            // Until the worker has read it, neither the bound device's words nor the join offers are drawn.
+            let bound_known = crate::storage::launch_bound();
+            let device_bound = bound_known == Some(true);
+            let device_unbound = bound_known == Some(false);
 
             // Status slot — `attest.error` rect above the textbox. Carries either the red error message (`LaunchState::Error`) or the white "Attesting…" indicator (`LaunchState::Attesting`); empty in Fresh. Same geometry for both so they swap in place; colour differentiates "something's wrong" from "we're working". Wave's 1-cycle/sec phase animation pairs with the "Attesting…" line as the secondary cue.
             let status: Option<(std::borrow::Cow<'_, str>, u32)> = if self.launch_add_mode
@@ -1668,7 +1672,7 @@ impl PhotonApp {
             // Suppressed when device_bound: a bound device can't join another fleet (the machine refuses it too).
             if matches!(launch_state, LaunchState::KnownHandle)
                 && !self.launch_add_mode
-                && !device_bound
+                && device_unbound
             {
                 let tb_h = (attest.textbox.y1 - attest.textbox.y0) as f32;
                 let line_h = (tb_h * 0.45).min(buf_w as f32 / 22.0);
@@ -1749,7 +1753,7 @@ impl PhotonApp {
             // The join screen (new device, past the yes; fgtw::flow::join): display-only. How to finish first (the two devices together, else the touch to add), this device's name, and the words only behind "Not in range?" (shoulder surfing), which is also what gives fgtw.org's registry the request. No textbox, no attest button.
             // Suppressed when device_bound: a bound device must never ask to join another fleet.
             let join_up = self.launch_add_mode && self.join_view.as_ref().is_some_and(|v| v.phase == fgtw::flow::join::Phase::Asking);
-            if join_up && !device_bound {
+            if join_up && device_unbound {
                 let cx = buf_w as f32 * 0.5;
                 // Size + anchor from the attest-block layout so the screen scales with ru/zoom like every other widget and sits BELOW the status slot. Width-capped so 4-word lines fit a narrow window.
                 let tb_h = (attest.textbox.y1 - attest.textbox.y0) as f32;
