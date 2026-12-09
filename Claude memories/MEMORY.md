@@ -167,3 +167,4 @@ Hooks are reminders; read the topic file before acting on one.
 - [aarch64 cross libs](reference_aarch64_cross_libs.md) · [Windows arm64 toolchain](reference_windows_arm64_toolchain.md) · [mingw features shim](reference_mingw_features_shim.md)
 - [site CV PDFs](reference_site_cv_pdfs.md) · [backups](reference_backups.md) · [keyring signing](reference_keyring_signing.md) — Android signing password in Code/keys
 - [First-run steps](project_first_run_steps.md) — IDEA 2026-12-08: fresh identity gets avatar, preferred name, the privacy promise, permissions (all at once or as needed); ferros undecided; not designed
+- [Ben mirror diverged](project_ben_mirror_diverged.md) — 2026-12-08 Android "storage degraded" = whole-vault mirror heal at open, twice, 15 s on the UI thread; cause + repeat NOT convicted; needs his next log
