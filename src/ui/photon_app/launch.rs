@@ -250,6 +250,8 @@ impl PhotonApp {
                         }
                     }
                 }
+                // The settings are in the vault and are read from it here, as a resume reads them: a typed attest used to wait for a sibling's or the seed's state to arrive before anything loaded them, so offline the base, the language and the zoom stood at their defaults (field 2026-12-09: "it went back to dozenal when I do not have network access").
+                self.core.ensure_fleet_settings();
                 // If we just joined a fleet, the vault is now open — persist the fleet key we recovered from the fan-out during pairing so this device shares the fleet's private state.
                 if let Some(k) = self.core.pending_fleet_key.take() {
                     // A fresh fleet key is an epoch-worthy edge: the next checkpoint folds it (rotation = the PCS boundary).
