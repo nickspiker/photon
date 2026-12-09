@@ -114,10 +114,19 @@ fn vault_salt(vault: &FlatStorage) -> Result<([u8; 32], Option<[u8; 32]>), Stora
     Ok((salt, None))
 }
 
+/// The one vault key root this process has stretched, beside the identity seed it came from.
+static ROOT: std::sync::Mutex<Option<([u8; 32], [u8; 32])>> = std::sync::Mutex::new(None);
+
+/// The cached root let go: a handle refused on this device leaves no key material behind it.
+pub fn forget_vault_key_root() {
+    if let Ok(mut g) = ROOT.lock() {
+        *g = None;
+    }
+}
+
 /// The identity's VAULT KEY ROOT (the audit's CSTV-02, built 2026-12-01): the memory-hard stretch (ihi::handle_proof, the handle proof's own primitive, about a second) of a derivation of the identity seed, so the vault's keys cannot be reached from a guessed handle at the speed of a hash.
 /// Computed once per process (the cache below) and carried in the session capsule's `vault_seed` slot, so a resume skips the stretch; the public handle proof is the same primitive over a DIFFERENT input, so neither gives the other away.
 pub fn vault_key_root(identity_seed: &[u8; 32]) -> [u8; 32] {
-    static ROOT: std::sync::Mutex<Option<([u8; 32], [u8; 32])>> = std::sync::Mutex::new(None);
     if let Some((seed, root)) = ROOT.lock().ok().and_then(|g| *g) {
         if seed == *identity_seed {
             return root;

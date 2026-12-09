@@ -553,7 +553,13 @@ impl HandleQuery {
                 if let QueryRequest::Probe(handle) = &req {
                     let identity_seed = crate::storage::contacts::derive_identity_seed(handle);
                     set_attest_stage(attest_stage::PROVING);
+                    // The vault key root is the same memory-hard stretch over a different input, and the attest needs both: it runs beside the proof on a core of its own, so the two cost one wait, not two.
+                    // Its result stays in storage's cache for the attest that follows; a refused handle's is forgotten below.
+                    let root_warm = thread::spawn(move || {
+                        crate::storage::vault_key_root(&identity_seed);
+                    });
                     let handle_proof = timed_handle_proof(handle); // ~1s
+                    crate::log_err!(root_warm.join().map_err(|_| "the worker panicked"), "the vault key root beside the proof");
                     let session = tohu::SessionIdentity {
                         identity_seed,
                         vault_seed: identity_seed,
@@ -565,6 +571,7 @@ impl HandleQuery {
                         &crate::crypto::clutch::identity_party_id(&identity_seed),
                     ) {
                         crate::log("attest: DEVICE BUSY — this device is bound to another identity; refused post-proof");
+                        crate::storage::forget_vault_key_root();
                         crate::log_err!(tx.send(QueryResult::Probe {
                             outcome: ProbeOutcome::DeviceBusy,
                             session,
