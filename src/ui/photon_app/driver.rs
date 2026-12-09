@@ -775,34 +775,7 @@ impl FluorApp<Px> for PhotonApp {
         // Unattended-confirm (Security page) ARM/DISARM/cancel — dispatched HERE, at the top of on_activate, BEFORE any state gate. (These pills previously sat inside the `AppState::Conversation` block and so never fired on the Settings page — the arm click reached on_activate but was skipped.)
         if self.unattended_confirm.is_some() {
             if self.unattended_confirm_base != HIT_NONE && hit_id == self.unattended_confirm_base {
-                let typed: String = self
-                    .unattended_confirm_tb
-                    .as_ref()
-                    .map(|tb| tb.chars.iter().collect())
-                    .unwrap_or_default();
-                // Verify the re-typed handle by its ~1s MEMORY-HARD proof, NOT the microsecond identity seed — arming "this box becomes you" must not be a cheap brute-force oracle. The proof runs OFF the UI thread (spawned here, verdict drained in tick) so the app doesn't freeze for the second; re-clicks are ignored while one is in flight. The verdict compares against the session's stored handle_proof (the same public artifact the attest lock/unlock gates on).
-                if self.unattended_verify.is_none() {
-                    let target_on = self.unattended_confirm.unwrap_or(false);
-                    let live_proof = self.core.session.as_ref().map(|s| s.handle_proof);
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let wake = self.core.event_proxy.clone();
-                    std::thread::spawn(move || {
-                        let ok = match live_proof {
-                            Some(lp) => crate::types::Handle::username_to_handle_proof(&typed) == lp,
-                            None => false,
-                        };
-                        crate::log_err!(tx.send(ok), "the handle check result to the UI thread");
-                        #[cfg(not(target_os = "android"))]
-                        if let Some(w) = wake.as_ref() {
-                            super::wake_ui(w);
-                        }
-                        #[cfg(target_os = "android")]
-                        // Android wakes thru JNI, not the proxy: the clone has nothing to do here.
-                        drop(wake);
-                    });
-                    self.unattended_verify = Some((rx, target_on));
-                    self.unattended_confirm_failed = false;
-                }
+                self.handle_gate_submit();
                 self.core.mark_dirty();
                 ctx.window.request_redraw();
                 return EventResponse::Handled;
@@ -2881,6 +2854,19 @@ impl FluorApp<Px> for PhotonApp {
                             ctx.window.request_redraw();
                             return EventResponse::Handled;
                         }
+                        // Enter in a handle box is its pill: the typed handle goes to its proof, and no newline lands in the box to spoil the match.
+                        if self.unattended_confirm.is_some() && self.unattended_confirm_tb.as_ref().is_some_and(|t| Some(t.hit_id()) == self.focused) {
+                            self.handle_gate_submit();
+                            self.core.mark_dirty();
+                            ctx.window.request_redraw();
+                            return EventResponse::Handled;
+                        }
+                        if self.security_box_open() && self.release_confirm_tb.as_ref().is_some_and(|t| Some(t.hit_id()) == self.focused) {
+                            self.security_box_submit();
+                            self.core.mark_dirty();
+                            ctx.window.request_redraw();
+                            return EventResponse::Handled;
+                        }
                         let focused_is_fleet_rename = self
                             .fleet_rename
                             .as_ref()
@@ -3944,6 +3930,11 @@ impl FluorApp<Px> for PhotonApp {
                     }
                 }
             } else {
+                // The wrong entry is cleared, as the shred's is, so the mismatch line stands until the next keystroke (the tick clears it once the box holds text again).
+                if let Some(tb) = self.unattended_confirm_tb.as_mut() {
+                    tb.clear();
+                }
+                crate::log("SECURITY: the handle typed at a switch's gate is not this identity's; nothing changed");
                 self.unattended_confirm_failed = true;
             }
             self.core.mark_dirty();

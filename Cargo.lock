@@ -7917,7 +7917,7 @@ dependencies = [
 
 [[package]]
 name = "vsf"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "aes-gcm 0.10.3",
  "bitvec",
@@ -7941,7 +7941,7 @@ dependencies = [
 
 [[package]]
 name = "vsf-derive"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "proc-macro2",
  "quote",

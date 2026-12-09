@@ -162,6 +162,35 @@ impl PhotonApp {
         }
     }
 
+    /// The handle gate's yes (its pill, or Enter in its box): the typed handle's ~1 s memory-hard proof runs OFF the UI thread, so the gate is never a cheap handle oracle and the app does not freeze.
+    /// A press while one is in flight, or on an empty box, does nothing; the verdict is drained in the tick and compared there against the session's proof.
+    pub(super) fn handle_gate_submit(&mut self) {
+        if self.unattended_verify.is_some() {
+            return;
+        }
+        let typed: String = self.unattended_confirm_tb.as_ref().map(|tb| tb.chars.iter().collect()).unwrap_or_default();
+        if typed.is_empty() {
+            return;
+        }
+        let target_on = self.unattended_confirm.unwrap_or(false);
+        let live_proof = self.core.session.as_ref().map(|s| s.handle_proof);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.core.event_proxy.clone();
+        std::thread::spawn(move || {
+            let ok = live_proof.is_some_and(|lp| crate::types::Handle::username_to_handle_proof(&typed) == lp);
+            crate::log_err!(tx.send(ok), "the handle check result to the UI thread");
+            #[cfg(not(target_os = "android"))]
+            if let Some(w) = wake.as_ref() {
+                super::wake_ui(w);
+            }
+            #[cfg(target_os = "android")]
+            // Android wakes thru JNI, not the proxy: the clone has nothing to do here.
+            drop(wake);
+        });
+        self.unattended_verify = Some((rx, target_on));
+        self.unattended_confirm_failed = false;
+    }
+
     /// A shred's typed handle: its ~1 s memory-hard proof runs OFF the UI thread, as attest's does, so the box is never a cheap handle oracle.
     fn security_verify_start(&mut self) {
         if self.security_verify.is_some() {

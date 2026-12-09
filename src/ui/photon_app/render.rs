@@ -6377,11 +6377,15 @@ impl PhotonApp {
                                     id,
                                 );
                             }
-                            if self.unattended_confirm_failed {
+                            // The proof takes about a second: the line says it is being checked and the pill waits, so one press is seen to have landed.
+                            let gate_checking = self.unattended_verify.is_some();
+                            if gate_checking {
+                                flow.line(&mut canvas, ctx.text, &tr(fgtw::text::Msg::RemoveChecking), hspan2, *theme::LABEL_COLOUR, 600);
+                            } else if self.unattended_confirm_failed {
                                 flow.line(&mut canvas, ctx.text, &tr(Msg::UnattendedMismatch), hspan2, *theme::ERROR_TEXT_COLOUR, 600);
                             }
                             flow_pills(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, ctx.pressed_hit, hspan2 * 0.9, &[
-                                (&gate_yes, self.unattended_confirm_base, true, Some(*theme::PILL_RED)),
+                                (&gate_yes, self.unattended_confirm_base, !gate_checking, Some(*theme::PILL_RED)),
                                 (&tr(Msg::SecurityCancel), (self.unattended_confirm_base + 1), true, None),
                             ], "Open Sans");
                             }};
