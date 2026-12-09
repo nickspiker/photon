@@ -6,6 +6,16 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **Quit and Kill really end Photon.** With Photon set to start with the computer, shift+close and Security's Kill ended the window but a background copy came straight back, with a tray icon that would not open anything. Both now stop it fully, and the next launch starts the background copy again.
+- **A quit forgets you unless auto-attest is on.** With "Auto-attest on reboot" off, shift+close now takes your session with it, so the next launch asks for your handle. With it on, Photon comes back attested as before. Updates and restarts Photon makes by itself still resume.
+- **The handle boxes on the Security page answer you.** A wrong handle showed nothing at all and looked like a press that had not landed; it now says the handle did not match, says "Checking the handle…" during the second the check takes, and Enter works as the button.
+- **A wrong handle at attest is told so.** On a device that already has an identity, another handle used to answer "this device already carries an identity"; it now says the handle is not this device's identity.
+- **Attesting is quicker.** Two slow key steps ran one after the other; they now run side by side, taking a couple of seconds off on a desktop.
+- **Your settings load without a network.** After typing your handle offline, the number base, language and zoom stood at their defaults until a connection came back. They are now read from this device at once.
+- **Photon opens without freezing on a slow disk.** The first read of this device's storage ran on the screen's own thread, which could hold a phone's launch screen still for many seconds; it now runs beside it.
+- **Device remote control is one switch, off by default.** Security has a single switch for this device answering commands from your other devices and from the command line here. It turns on or off only after you type your handle, and while it is off the command line answers nothing but its status.
+- **The command line takes no handles.** It no longer attests or adds contacts, so a handle is never typed into a shell where its history would keep it. Contacts are picked by their name or their place in the list.
+- **A storage repair says what it repaired.** When the two copies of this device's storage disagree at open, the log now records which copy was restored from which, for the rare report of a "storage degraded" banner.
 - **A conversation whose two sides drifted onto different keys heals itself.** If a friend's device had moved to newer keys that none of your online devices held, each side waited for the other and every photon both ways was silently dropped, even over a direct connection. Photon now re-keys that friendship once it has checked your own devices.
 - **The compose box cursor waves at both ends.** In a conversation it only ever showed its top wave and went dark between; it now alternates like every other text box.
 - **A group with a member who is not answering no longer spins.** Rows waiting behind it were retried every frame, costing CPU and battery; they now wait for the answer that frees a slot.
