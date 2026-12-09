@@ -20,9 +20,9 @@ One section, `cmd`:
 
 | field | type | meaning |
 |---|---|---|
-| `verb` | uint | the command: 1 status, 2 contacts, 3 messages, 4 send, 7 contact-add (5 and 6 were login and confirm, retired 2026-12-08 and never reused) |
+| `verb` | uint | the command: 1 status, 2 contacts, 3 messages, 4 send (5, 6 and 7 were login, confirm and contact-add, retired 2026-12-08 and never reused) |
 | `to` | text, optional | a contact: list index or case-insensitive exact name |
-| `text` | text, optional | a message body (send) or a handle (contact-add) |
+| `text` | text, optional | a message body (send); never a handle |
 | `count` | uint, optional | rows to return (messages; default 20) |
 
 The kind of command is the typed `verb`, never a word to parse, so a rename cannot turn one command into another. `text` carries only human words. An unknown verb, a missing `cmd` section or an unverifiable document is answered with a refusal.
@@ -53,12 +53,13 @@ Handles never appear in a reply, and contacts cannot be addressed by handle: han
 | `contacts` | `index name clutch online/offline [(your device)] [N unread]`; clutch is `keying`, `keying (proof)` or `keyed` |
 | `messages <contact> [n]` | newest `n` (default 20) non-deleted rows; `me ✓:` = ours and acknowledged, `them:` = theirs |
 | `send <contact> <text…>` | queue a message. Founds the pair conversation first if there is none (adding a friend creates only the bond; the GUI founds it on a Message tap). Says so if the key exchange is not finished |
-| `contact-add <handle>` | search the handle and add it |
 | `stop` | stop the daemon cleanly (the lifeline's `yield` handshake). Keeps the login session; the handle and vault are untouched. Refuses if no lifeline answers, so it never pokes a full-UI photon |
 
 ### The switch, and attesting
 
 Every command but `status` is refused while **device remote control** is off (Photon's Security page; off on a new device, and changed only by typing the handle there). The command socket is open to any process running as the user, so the switch is what says this device may be driven without its screen.
+
+No command takes a handle. `contact-add` took a friend's as a shell argument and was removed with the other two: a contact is added in Photon's window, on this device or any other of the fleet, and the daemon sees it from there.
 
 Nobody attests from the CLI. `login` and `confirm` took the handle as a shell argument, which leaves it in shell history and in the process list, and let a new handle be claimed with no screen; they were removed on 2026-12-08. A daemon is attested by a session already live on the machine (attest in Photon's window, then start the daemon) or by auto-attest on reboot.
 
@@ -66,15 +67,14 @@ Nobody attests from the CLI. `login` and `confirm` took the handle as a shell ar
 
 ## Contacts are mutual
 
-There is no "approve". A stranger who adds you is only an unresolvable token on your side; you cannot see who it is. Keys are exchanged (CLUTCH) only once **both** sides have added each other. So "accepting" someone means `contact-add`ing them back. After a one-sided add the contact shows under its pseudonym as `keying`/`offline`; after both sides add, it goes `keyed`/`online` in roughly 10–20 s.
+There is no "approve". A stranger who adds you is only an unresolvable token on your side; you cannot see who it is. Keys are exchanged (CLUTCH) only once **both** sides have added each other. So "accepting" someone means adding them back, in Photon's window. After a one-sided add the contact shows under its pseudonym as `keying`/`offline`; after both sides add, it goes `keyed`/`online` in roughly 10–20 s.
 
 ## Running it
 
 ```
 photon --lifeline &            # daemon; resumes the session attested in Photon's window, with remote control on
-photon-cli contact-add friend-handle
 photon-cli contacts
-photon-cli send friend-handle-or-index hello
+photon-cli send name-or-index hello
 photon-cli messages 0
 ```
 
@@ -86,7 +86,7 @@ photon-cli messages 0
 
 ## Verified
 
-Two live pairs on the real network (2026-12-06): alice↔bob (existing conversation) and carol↔alice, carol↔mallory (friendships made with `contact-add`, conversations founded by the first `send`). Messages flow both ways with delivered ticks, including rows queued before the conversation existed. Not verified: Windows, a release build, more than one device per identity.
+Two live pairs on the real network (2026-12-06): alice↔bob (existing conversation) and carol↔alice, carol↔mallory (friendships made with the since-removed `contact-add`, conversations founded by the first `send`). Messages flow both ways with delivered ticks, including rows queued before the conversation existed. Not verified: Windows, a release build, more than one device per identity.
 
 ## Constraints for testing two parties
 

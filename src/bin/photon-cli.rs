@@ -8,7 +8,7 @@ use std::time::Duration;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: photon-cli <command>\n  status                      is the daemon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  messages <contact> [count]  the newest messages with a contact (default 20)\n  send <contact> <text...>    send a message\n  contact-add <handle>        add a contact; the other side must add you back before keys are exchanged\n  stop                        stop the daemon cleanly (keeps the attested session; the vault is untouched)\nEverything but status needs remote control on (Photon, Security page). Attesting is done in Photon's window, never here.\n<contact> is a list index or the contact's name. PHOTON_DATA_DIR selects the daemon."
+        "usage: photon-cli <command>\n  status                      is the daemon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  messages <contact> [count]  the newest messages with a contact (default 20)\n  send <contact> <text...>    send a message\n  stop                        stop the daemon cleanly (keeps the attested session; the vault is untouched)\nEverything but status needs remote control on (Photon, Security page). Attesting and adding a contact are done in Photon's window, never here: no command takes a handle.\n<contact> is a list index or the contact's name. PHOTON_DATA_DIR selects the daemon."
     );
     std::process::exit(2)
 }
@@ -51,7 +51,6 @@ fn main() {
             Err(_) => usage(),
         },
         ["send", to, text @ ..] if !text.is_empty() => (build_request(verb::SEND, Some(to), Some(&text.join(" ")), None), 30),
-        ["contact-add", handle] => (build_request(verb::CONTACT_ADD, None, Some(handle), None), 10),
         _ => usage(),
     };
     let request = request.unwrap_or_else(|e| {

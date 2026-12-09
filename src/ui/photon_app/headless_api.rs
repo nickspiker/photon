@@ -12,9 +12,8 @@ pub mod verb {
     pub const CONTACTS: u64 = 2;
     pub const MESSAGES: u64 = 3;
     pub const SEND: u64 = 4;
-    // 5 and 6 were `login` and `confirm`, a handle typed at a shell (owner, 2026-12-08: "typing the handle in at the shell is super not a good idea"); the numbers are retired and never reused.
-    /// Add a contact by handle (`text`). Consent is MUTUAL: a stranger's knock is kept only as an unresolvable token, so the key exchange starts once BOTH sides have added each other.
-    pub const CONTACT_ADD: u64 = 7;
+    // 5, 6 and 7 were `login`, `confirm` and `contact-add`: each took a handle typed at a shell, which leaves it in the shell's history and in the process list (owner, 2026-12-08: "typing the handle in at the shell is super not a good idea"; "I don't see any reason to automate adding handles in any way").
+    // The numbers are retired and never reused; a handle is typed only in Photon's window.
 }
 
 const CMD_SECTION: &str = "cmd";
@@ -31,6 +30,7 @@ fn f(name: &str, v: VsfType) -> (String, VsfType) {
 }
 
 /// Build a request document. `to` names a contact (name or list index), `text` is the words of a message, `count` bounds a listing.
+/// No field ever carries a handle.
 pub fn build_request(verb: u64, to: Option<&str>, text: Option<&str>, count: Option<u64>) -> Result<Vec<u8>, String> {
     let mut fields = vec![f("verb", uint(verb))];
     if let Some(t) = to {
@@ -127,7 +127,6 @@ impl PhotonApp {
             Some(verb::CONTACTS) => self.core.cmd_contacts(),
             Some(verb::MESSAGES) => self.core.cmd_messages(to.as_deref(), req.count.unwrap_or(20)),
             Some(verb::SEND) => self.cmd_send(to.as_deref(), req.text.as_deref()),
-            Some(verb::CONTACT_ADD) => self.cmd_contact_add(req.text),
             _ => refuse("unknown verb"),
         }
     }
@@ -150,29 +149,7 @@ impl PhotonApp {
     fn cmd_status(&self) -> Vec<u8> {
         let mut msg = format!("{}; attested: {}, remote control: {}, contacts: {}", self.launch_words(), if tohu::session().is_some() { "yes" } else { "no" }, if self.core.bridge_shell { "on" } else { "off" }, self.core.contacts.len());
         msg.push_str(&format!("; unsent: {}", self.core.pending_sends.len()));
-        // The last add's verdict (found / not found / error) is the search status line the GUI would draw.
-        if let Some((words, _)) = self.search_status.as_ref() {
-            msg.push_str(&format!("; last add: {words}"));
-        }
         reply_doc(true, &msg, Vec::new())
-    }
-
-    fn cmd_contact_add(&mut self, handle: Option<String>) -> Vec<u8> {
-        let Some(handle) = handle.filter(|h| !h.is_empty()) else {
-            return refuse("no handle given");
-        };
-        if matches!(self.state, AppState::Launch(_)) {
-            return refuse("not logged in yet");
-        }
-        self.clear_toast();
-        self.search_status = None;
-        self.submit_add_friend_text(handle);
-        // A refusal (already a contact, your own handle) is a toast set at once; otherwise the search is in flight and its answer shows in `status`.
-        self.drain_core_events();
-        match self.ready_toast.take() {
-            Some(t) => refuse(&t),
-            None => reply_doc(true, "searching — see photon-cli status for the answer, then photon-cli contacts", Vec::new()),
-        }
     }
 
 }
@@ -338,21 +315,21 @@ mod tests {
     fn an_unknown_verb_decodes_but_matches_no_command() {
         let r = decode_request(&build_request(999, None, None, None).unwrap()).unwrap();
         assert_eq!(r.verb, Some(999));
-        let known = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::CONTACT_ADD];
+        let known = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND];
         assert!(!known.contains(&999));
     }
 
     #[test]
     fn verb_numbers_are_unique_and_stable() {
         // The numbers are the wire contract (docs/headless-cli.md): changing one changes what a command means.
-        let v = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::CONTACT_ADD];
-        assert_eq!(v, [1, 2, 3, 4, 7]);
+        let v = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND];
+        assert_eq!(v, [1, 2, 3, 4]);
     }
 
     #[test]
     fn with_remote_control_off_only_status_answers() {
         assert!(switch_allows(Some(verb::STATUS), false).is_ok());
-        for v in [verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::CONTACT_ADD, 5, 6, 999] {
+        for v in [verb::CONTACTS, verb::MESSAGES, verb::SEND, 5, 6, 7, 999] {
             assert!(switch_allows(Some(v), false).is_err());
             assert!(switch_allows(Some(v), true).is_ok());
         }
