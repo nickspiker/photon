@@ -62,6 +62,23 @@ pub fn disable() -> Result<(), String> {
     }
 }
 
+/// A DELIBERATE QUIT stops the watcher too (owner, 2026-12-08: shift+close and Kill ended the window's process and the lifeline took the lock five seconds later, so Photon "restarted").
+/// The watcher cannot tell a display that died from a person who quit, so the one who knows says so: the unit is stopped, not disabled, and it starts again at the next login or the next window launch ([`stand_up`]).
+#[cfg(target_os = "linux")]
+pub fn stand_down() {
+    if enabled() {
+        crate::log_err!(std::process::Command::new("systemctl").args(["--user", "stop", "photon-lifeline.service"]).status(), "LIFELINE: systemctl --user stop on a deliberate quit");
+    }
+}
+
+/// A window launch puts the watcher back after a deliberate quit stopped it; a watcher already running is left as it is.
+#[cfg(target_os = "linux")]
+pub fn stand_up() {
+    if enabled() {
+        crate::log_err!(std::process::Command::new("systemctl").args(["--user", "start", "--no-block", "photon-lifeline.service"]).status(), "LIFELINE: systemctl --user start at a window launch");
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn agent_path() -> Result<std::path::PathBuf, String> {
     std::env::var_os("HOME")
@@ -103,5 +120,25 @@ pub fn disable() -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("remove {}: {e}", path.display())),
+    }
+}
+
+/// A DELIBERATE QUIT stops the watcher too (see the Linux `stand_down`): unloaded without `-w`, so the agent stays enabled and loads again at the next login or the next window launch.
+#[cfg(target_os = "macos")]
+pub fn stand_down() {
+    if let Ok(path) = agent_path() {
+        if path.exists() {
+            crate::log_err!(std::process::Command::new("launchctl").arg("unload").arg(&path).status(), "LIFELINE: launchctl unload on a deliberate quit");
+        }
+    }
+}
+
+/// A window launch puts the watcher back after a deliberate quit unloaded it; loading a loaded agent changes nothing.
+#[cfg(target_os = "macos")]
+pub fn stand_up() {
+    if let Ok(path) = agent_path() {
+        if path.exists() {
+            crate::log_err!(std::process::Command::new("launchctl").arg("load").arg(&path).status(), "LIFELINE: launchctl load at a window launch");
+        }
     }
 }

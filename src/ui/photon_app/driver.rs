@@ -616,6 +616,9 @@ impl FluorApp<Px> for PhotonApp {
             // Quit is a flush edge for DATA first: block until the message/chains writers land their queues (the 2026-09-02 vanish — a queued self row died with the process), THEN flush the log batch (field 2026-08-21: freshly-recreated hang evidence evaporated on close because only panic/background/submit flushed).
             self.flush_draft();
             self.core.drain_durable_writers();
+            // The lifeline's watcher goes too, or it takes the lock the moment this process lets go and Photon is running again.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            crate::platform::lifeline::stand_down();
             crate::flush_log_buffer();
             return false;
         }
@@ -629,6 +632,9 @@ impl FluorApp<Px> for PhotonApp {
             // Same drain + flush edge as the deliberate-quit path above — non-resident close exits the process.
             self.flush_draft();
             self.core.drain_durable_writers();
+            // A close that exits is a quit, and the lifeline's watcher stands down with it; a display that dies never comes thru here.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            crate::platform::lifeline::stand_down();
             crate::flush_log_buffer();
             false
         }
@@ -1136,6 +1142,9 @@ impl FluorApp<Px> for PhotonApp {
                         { let phase = self.core.not_signed_in_phase(); self.enter(phase); }
                         self.clear_handle_for_reproof();
                         crate::log("SECURITY: kill — session cleared, vault kept; ending the process");
+                        // Kill ends Photon on this device: the lifeline's watcher is stopped first, or it would take the lock and run headless within seconds.
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        crate::platform::lifeline::stand_down();
                         crate::flush_log_buffer();
                         #[cfg(target_os = "android")]
                         {

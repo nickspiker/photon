@@ -22,7 +22,9 @@ const LIFELINE_TICK: std::time::Duration = std::time::Duration::from_millis(250)
 /// Run the lifeline until a full-UI launch asks for the lock (Yield) — the caller then returns from main, releasing the single-instance lock for the full instance to take.
 pub fn run_lifeline(mut app: PhotonApp) {
     let waker = std::sync::Arc::new(HeadlessWaker { queue: Default::default(), cv: std::sync::Condvar::new() });
-    // set_event_proxy spawns the control accept thread (the yield channel) exactly as the host would; resident-mode tray stays off (the field defaults false and nothing headless flips it).
+    // set_event_proxy spawns the control accept thread (the yield channel) exactly as the host would.
+    // No tray: resident mode is on whenever the autostart entry exists, so set_event_proxy would park the orb beside the clock, and a click on it reaches a process with no window to show (owner, 2026-12-08: after a quit Photon "stuck in the tray").
+    app.tray_spawned = true;
     fluor::host::app::FluorApp::set_event_proxy(&mut app, waker.clone());
     // The identical display-free startup the UI runs: network stack, job channels, unattended capsule → auto-attest, vault open + session resume. No capsule = the pump idles pre-attest and serves nothing sensitive — lifeline is exactly as available as unattended mode.
     // EMBEDDED takeover (Tier 2: the event loop died under a living app) arrives already initialized — re-running core_init would double-spawn the network stack; the pump alone is the whole job then.

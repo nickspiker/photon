@@ -193,6 +193,10 @@ fn main() {
         }
     };
 
+    // A deliberate quit stopped the lifeline's watcher; a window launch puts it back.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    photon_messenger::platform::lifeline::stand_up();
+
     photon_messenger::logf!("SIGNATURE CHECK PASSED");
     photon_messenger::logf!("Ed25519 signature: {}", signature_hex);
     photon_messenger::log("");
