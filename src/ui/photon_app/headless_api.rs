@@ -12,10 +12,7 @@ pub mod verb {
     pub const CONTACTS: u64 = 2;
     pub const MESSAGES: u64 = 3;
     pub const SEND: u64 = 4;
-    /// Attest this handle (`text`): the probe, then either a resume, the permanence interstitial, or a refusal. Never answers with the handle.
-    pub const LOGIN: u64 = 5;
-    /// Claim a brand-new handle: the SECOND entry of it (`text`), the deliberate act the permanence interstitial asks for.
-    pub const CONFIRM: u64 = 6;
+    // 5 and 6 were `login` and `confirm`, a handle typed at a shell (owner, 2026-12-08: "typing the handle in at the shell is super not a good idea"); the numbers are retired and never reused.
     /// Add a contact by handle (`text`). Consent is MUTUAL: a stranger's knock is kept only as an unresolvable token, so the key exchange starts once BOTH sides have added each other.
     pub const CONTACT_ADD: u64 = 7;
 }
@@ -80,6 +77,16 @@ fn refuse(msg: &str) -> Vec<u8> {
     reply_doc(false, msg, Vec::new())
 }
 
+/// The device remote control switch (Security page, handle-gated, off on a new device) covers the command socket: with it off only `status` answers, so a process running as this user reads no contact and no message and sends nothing.
+/// `status` stays open because it is how a person at the terminal learns why the rest is refused.
+fn switch_allows(verb: Option<u64>, remote_control_on: bool) -> Result<(), &'static str> {
+    if remote_control_on || verb == Some(verb::STATUS) {
+        Ok(())
+    } else {
+        Err("remote control is off on this device: turn it on in Photon, on the Security page")
+    }
+}
+
 /// A request document, read: the typed fields of its `cmd` section.
 struct Request {
     verb: Option<u64>,
@@ -112,13 +119,14 @@ impl PhotonApp {
             Err(why) => return refuse(why),
         };
         let to = req.to;
+        if let Err(why) = switch_allows(req.verb, self.core.bridge_shell) {
+            return refuse(why);
+        }
         match req.verb {
             Some(verb::STATUS) => self.cmd_status(),
             Some(verb::CONTACTS) => self.core.cmd_contacts(),
             Some(verb::MESSAGES) => self.core.cmd_messages(to.as_deref(), req.count.unwrap_or(20)),
             Some(verb::SEND) => self.cmd_send(to.as_deref(), req.text.as_deref()),
-            Some(verb::LOGIN) => self.cmd_login(req.text, false),
-            Some(verb::CONFIRM) => self.cmd_login(req.text, true),
             Some(verb::CONTACT_ADD) => self.cmd_contact_add(req.text),
             _ => refuse("unknown verb"),
         }
@@ -127,8 +135,8 @@ impl PhotonApp {
     /// Where the launch flow stands, in words for a person at a terminal.
     fn launch_words(&self) -> String {
         match &self.state {
-            AppState::Launch(LaunchState::Fresh) => "waiting for a handle (photon-cli login)".into(),
-            AppState::Launch(LaunchState::Confirm) => "this handle is NEW and claiming it is permanent — repeat it with photon-cli confirm to claim it".into(),
+            AppState::Launch(LaunchState::Fresh) => "nobody is attested on this device: attest in Photon's window, where auto-attest on reboot can also be turned on".into(),
+            AppState::Launch(LaunchState::Confirm) => "a new handle waits for its second entry in Photon's window".into(),
             AppState::Launch(LaunchState::KnownHandle) => "this handle has a fleet and this device is not in it — joining a device is not available from the CLI yet".into(),
             AppState::Launch(LaunchState::Attesting) => "attesting…".into(),
             AppState::Launch(LaunchState::Error(e)) => format!("refused: {e}"),
@@ -140,7 +148,7 @@ impl PhotonApp {
     }
 
     fn cmd_status(&self) -> Vec<u8> {
-        let mut msg = format!("{}; attested: {}, contacts: {}", self.launch_words(), if tohu::session().is_some() { "yes" } else { "no" }, self.core.contacts.len());
+        let mut msg = format!("{}; attested: {}, remote control: {}, contacts: {}", self.launch_words(), if tohu::session().is_some() { "yes" } else { "no" }, if self.core.bridge_shell { "on" } else { "off" }, self.core.contacts.len());
         msg.push_str(&format!("; unsent: {}", self.core.pending_sends.len()));
         // The last add's verdict (found / not found / error) is the search status line the GUI would draw.
         if let Some((words, _)) = self.search_status.as_ref() {
@@ -165,23 +173,6 @@ impl PhotonApp {
             Some(t) => refuse(&t),
             None => reply_doc(true, "searching — see photon-cli status for the answer, then photon-cli contacts", Vec::new()),
         }
-    }
-
-    /// LOGIN and CONFIRM share the launch flow's one submit path; they differ only in which state they are allowed from, so a claim of a new handle can never happen by a single login press.
-    fn cmd_login(&mut self, handle: Option<String>, confirm: bool) -> Vec<u8> {
-        let Some(handle) = handle.filter(|h| !h.is_empty()) else {
-            return refuse("no handle given");
-        };
-        let confirming = matches!(self.state, AppState::Launch(LaunchState::Confirm));
-        match (&self.state, confirm, confirming) {
-            (AppState::Launch(_), true, false) => return refuse("nothing to confirm — log in first"),
-            (AppState::Launch(_), false, true) => return refuse("a new handle is waiting for its confirmation — use photon-cli confirm, or restart the daemon to cancel"),
-            (AppState::Launch(LaunchState::Attesting | LaunchState::Locked | LaunchState::Opening | LaunchState::WaitingForIdentity), ..) => return refuse(&self.launch_words()),
-            (AppState::Launch(_), ..) => {}
-            _ => return refuse("already logged in"),
-        }
-        self.submit_handle_text(handle);
-        reply_doc(true, &self.launch_words(), Vec::new())
     }
 
 }
@@ -347,15 +338,25 @@ mod tests {
     fn an_unknown_verb_decodes_but_matches_no_command() {
         let r = decode_request(&build_request(999, None, None, None).unwrap()).unwrap();
         assert_eq!(r.verb, Some(999));
-        let known = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::LOGIN, verb::CONFIRM, verb::CONTACT_ADD];
+        let known = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::CONTACT_ADD];
         assert!(!known.contains(&999));
     }
 
     #[test]
     fn verb_numbers_are_unique_and_stable() {
         // The numbers are the wire contract (docs/headless-cli.md): changing one changes what a command means.
-        let v = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::LOGIN, verb::CONFIRM, verb::CONTACT_ADD];
-        assert_eq!(v, [1, 2, 3, 4, 5, 6, 7]);
+        let v = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::CONTACT_ADD];
+        assert_eq!(v, [1, 2, 3, 4, 7]);
+    }
+
+    #[test]
+    fn with_remote_control_off_only_status_answers() {
+        assert!(switch_allows(Some(verb::STATUS), false).is_ok());
+        for v in [verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::CONTACT_ADD, 5, 6, 999] {
+            assert!(switch_allows(Some(v), false).is_err());
+            assert!(switch_allows(Some(v), true).is_ok());
+        }
+        assert!(switch_allows(None, false).is_err());
     }
 
     #[test]

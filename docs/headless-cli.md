@@ -20,9 +20,9 @@ One section, `cmd`:
 
 | field | type | meaning |
 |---|---|---|
-| `verb` | uint | the command: 1 status, 2 contacts, 3 messages, 4 send, 5 login, 6 confirm, 7 contact-add |
+| `verb` | uint | the command: 1 status, 2 contacts, 3 messages, 4 send, 7 contact-add (5 and 6 were login and confirm, retired 2026-12-08 and never reused) |
 | `to` | text, optional | a contact: list index or case-insensitive exact name |
-| `text` | text, optional | a message body (send) or a handle (login, confirm, contact-add) |
+| `text` | text, optional | a message body (send) or a handle (contact-add) |
 | `count` | uint, optional | rows to return (messages; default 20) |
 
 The kind of command is the typed `verb`, never a word to parse, so a rename cannot turn one command into another. `text` carries only human words. An unknown verb, a missing `cmd` section or an unverifiable document is answered with a refusal.
@@ -43,7 +43,7 @@ Then zero or more item sections:
 
 ### What is never carried
 
-Handles never appear in a reply (`login`/`confirm` do not echo them), and contacts cannot be addressed by handle: handles are not stored at rest, so a contact is named by what it publishes (its name, else its voca pseudonym) or by list index. A name shared by two contacts is refused rather than guessed.
+Handles never appear in a reply, and contacts cannot be addressed by handle: handles are not stored at rest, so a contact is named by what it publishes (its name, else its voca pseudonym) or by list index. A name shared by two contacts is refused rather than guessed.
 
 ## Commands
 
@@ -54,9 +54,13 @@ Handles never appear in a reply (`login`/`confirm` do not echo them), and contac
 | `messages <contact> [n]` | newest `n` (default 20) non-deleted rows; `me ✓:` = ours and acknowledged, `them:` = theirs |
 | `send <contact> <text…>` | queue a message. Founds the pair conversation first if there is none (adding a friend creates only the bond; the GUI founds it on a Message tap). Says so if the key exchange is not finished |
 | `contact-add <handle>` | search the handle and add it |
-| `login <handle>` | existing handle: resume. New handle: parks at the Confirm interstitial |
-| `confirm <handle>` | type the handle the second time to claim it. **Permanent.** |
 | `stop` | stop the daemon cleanly (the lifeline's `yield` handshake). Keeps the login session; the handle and vault are untouched. Refuses if no lifeline answers, so it never pokes a full-UI photon |
+
+### The switch, and attesting
+
+Every command but `status` is refused while **device remote control** is off (Photon's Security page; off on a new device, and changed only by typing the handle there). The command socket is open to any process running as the user, so the switch is what says this device may be driven without its screen.
+
+Nobody attests from the CLI. `login` and `confirm` took the handle as a shell argument, which leaves it in shell history and in the process list, and let a new handle be claimed with no screen; they were removed on 2026-12-08. A daemon is attested by a session already live on the machine (attest in Photon's window, then start the daemon) or by auto-attest on reboot.
 
 `<contact>` is a list index or a case-insensitive exact name (published name or voca pseudonym). Handles are never stored at rest, so they cannot be used to address an existing contact.
 
@@ -67,8 +71,7 @@ There is no "approve". A stranger who adds you is only an unresolvable token on 
 ## Running it
 
 ```
-photon --lifeline &            # daemon; auto-resumes an attested session if there is one
-photon-cli login some-handle   # first run on this machine / identity
+photon --lifeline &            # daemon; resumes the session attested in Photon's window, with remote control on
 photon-cli contact-add friend-handle
 photon-cli contacts
 photon-cli send friend-handle-or-index hello
@@ -89,7 +92,7 @@ Two live pairs on the real network (2026-12-06): alice↔bob (existing conversat
 
 - **One identity per login session.** tohu keeps the session in `$XDG_RUNTIME_DIR/tohu`; two daemons under one user must have different `XDG_RUNTIME_DIR`s or the second resumes as the first.
 - **One party per host.** Photon listens on 4383 (fallback 3546); two instances on one host collide and peers address the wrong one.
-- **Logs** for all daemons of a user share `/tmp/photon-<user>/photon.log.vsf`; decode with `photonlog`. The file is written in blocks and only reliably complete after a clean stop (`photon-cli stop`); a SIGTERM'd daemon also loses its tohu session and needs `login` again.
+- **Logs** for all daemons of a user share `/tmp/photon-<user>/photon.log.vsf`; decode with `photonlog`. The file is written in blocks and only reliably complete after a clean stop (`photon-cli stop`); a SIGTERM'd daemon also loses its tohu session and needs an attest in Photon's window again.
 - Unix only (unix socket). Windows has no `serve_commands` path.
 
 ## Not done
