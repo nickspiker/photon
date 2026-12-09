@@ -616,6 +616,13 @@ impl FluorApp<Px> for PhotonApp {
             // Quit is a flush edge for DATA first: block until the message/chains writers land their queues (the 2026-09-02 vanish — a queued self row died with the process), THEN flush the log batch (field 2026-08-21: freshly-recreated hang evidence evaporated on close because only panic/background/submit flushed).
             self.flush_draft();
             self.core.drain_durable_writers();
+            // A deliberate quit takes the identity out of memory, and with "Auto-attest on reboot" off it must stay out (owner 2026-12-09): the session capsule would hand it back to the next launch with no handle typed.
+            // With the switch on the person chose a device that attests by itself, so the session is left for the next launch.
+            // An update's restart, a reload and a crash never pass here, so they resume as before.
+            if !self.unattended_on {
+                tohu::clear_session();
+                crate::log("EXIT: auto-attest is off, so the session is forgotten; the next launch asks for the handle");
+            }
             // The lifeline's watcher goes too, or it takes the lock the moment this process lets go and Photon is running again.
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             crate::platform::lifeline::stand_down();
