@@ -23,7 +23,7 @@ else
     # The macOS SDK for crates whose build scripts ask `xcrun` where it is (coreaudio-sys behind cpal): no xcrun on Linux, so the osxcross SDK is named outright — the same line deploy.sh carries (2026-09-17: the dev publish failed on 'AudioUnit/AudioUnit.h' not found without it).
     MACOS_SDK="$(ls -d /mnt/Harbor/Code/osxcross/target/SDK/MacOSX*.sdk | sort -V | tail -1)"
     [ -d "$MACOS_SDK" ] || { echo "ERROR: no macOS SDK under osxcross/target/SDK"; exit 1; }
-    CC_aarch64_apple_darwin=/mnt/Harbor/Code/osxcross/target/bin/aarch64-apple-darwin-clang-wrapper \
+    AR_aarch64_apple_darwin=/mnt/Harbor/Code/osxcross/target/bin/aarch64-apple-darwin23.5-ar CC_aarch64_apple_darwin=/mnt/Harbor/Code/osxcross/target/bin/aarch64-apple-darwin-clang-wrapper \
     COREAUDIO_SDK_PATH="$MACOS_SDK" \
     CXX_aarch64_apple_darwin=/mnt/Harbor/Code/osxcross/target/bin/aarch64-apple-darwin-clang-wrapper \
     CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=/mnt/Harbor/Code/osxcross/target/bin/aarch64-apple-darwin-clang-wrapper \

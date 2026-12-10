@@ -13,7 +13,7 @@ echo "android ok"
 CARGO_TARGET_DIR=target/win-check cargo check --target x86_64-pc-windows-gnu --lib --bins --color never > target/sl/chk-win.txt 2>&1 || { echo "windows FAILED (target/sl/chk-win.txt)"; exit 1; }
 echo "windows ok"
 SDK="$(ls -d /mnt/Harbor/Code/osxcross/target/SDK/MacOSX*.sdk | sort -V | tail -1)"
-CC_aarch64_apple_darwin=/mnt/Harbor/Code/osxcross/target/bin/aarch64-apple-darwin-clang-wrapper CXX_aarch64_apple_darwin=/mnt/Harbor/Code/osxcross/target/bin/aarch64-apple-darwin-clang-wrapper COREAUDIO_SDK_PATH="$SDK" OSXCROSS_TRIPLE=aarch64-apple-darwin CMAKE_TOOLCHAIN_FILE_aarch64_apple_darwin="$(pwd)/scripts/lib/osxcross-cmake.toolchain" PHOTON_ALLOW_RELEASE=1 cargo check --release --lib --target aarch64-apple-darwin --color never > target/sl/chk-mac.txt 2>&1 || { echo "mac FAILED (target/sl/chk-mac.txt)"; exit 1; }
+AR_aarch64_apple_darwin=/mnt/Harbor/Code/osxcross/target/bin/aarch64-apple-darwin23.5-ar CC_aarch64_apple_darwin=/mnt/Harbor/Code/osxcross/target/bin/aarch64-apple-darwin-clang-wrapper CXX_aarch64_apple_darwin=/mnt/Harbor/Code/osxcross/target/bin/aarch64-apple-darwin-clang-wrapper COREAUDIO_SDK_PATH="$SDK" OSXCROSS_TRIPLE=aarch64-apple-darwin CMAKE_TOOLCHAIN_FILE_aarch64_apple_darwin="$(pwd)/scripts/lib/osxcross-cmake.toolchain" PHOTON_ALLOW_RELEASE=1 cargo check --release --lib --target aarch64-apple-darwin --color never > target/sl/chk-mac.txt 2>&1 || { echo "mac FAILED (target/sl/chk-mac.txt)"; exit 1; }
 echo "mac ok"
 for g in comment arch; do bash -c "source scripts/lib/$g-gate.sh && ${g}_gate" > target/sl/chk-gate-$g.txt 2>&1 || { echo "$g gate FAILED"; exit 1; }; done
 echo "gates ok"
