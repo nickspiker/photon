@@ -11,7 +11,7 @@ const STALL_S: u8 = 1 << 4;
 /// The most one TCP receive asks for: 256 KiB, all one reply of the ip server carries (its RECV_MAX); the buffer holds the state byte ahead of it.
 const RECV_MOST: usize = 1 << 18;
 /// The most of a request one SEND carries: a call carries 4096 bytes (the kernel's limit), less the op and the handle.
-const SEND_MAX: usize = (1 << 12) - 2;
+const SEND_MAX: usize = (1 << 12) - 3;
 /// The most of a reply taken: 16 MiB (WHY: the length is the server's word; a reply past it is refused, never grown into).
 const REPLY_MOST: usize = 1 << 24;
 
@@ -47,7 +47,8 @@ fn resolve(host: &str) -> Result<(u8, [u8; 16]), String> {
 
 /// One connection on the ip server, closed when dropped.
 struct Conn {
-    handle: u8,
+    /// The ip server's handle for it, two bytes big-endian on the wire (ferros payloads/ip ops 4 to 7, since ferros 8089441c of 2026-11-27; one byte until then, and Photon sent one until 2026-12-10, so every send was answered "not a connection").
+    handle: [u8; 2],
 }
 
 impl Conn {
@@ -58,7 +59,7 @@ impl Conn {
         let mut r = [0u8; 16];
         let n = call(&req, &mut r).map_err(|e| e.to_string())?;
         match (n, r[0]) {
-            (2.., 0) => Ok(Conn { handle: r[1] }),
+            (3.., 0) => Ok(Conn { handle: [r[1], r[2]] }),
             (_, 2) => Err("no address yet".to_string()),
             (_, 4) => Err("the ip server has no free connection".to_string()),
             (_, 6) => Err("the ip server has no memory for another connection".to_string()),
@@ -70,8 +71,8 @@ impl Conn {
     fn send_all(&self, mut data: &[u8]) -> Result<(), String> {
         while !data.is_empty() {
             let part = &data[..data.len().min(SEND_MAX)];
-            let mut req = Vec::with_capacity(2 + part.len());
-            req.extend_from_slice(&[5, self.handle]);
+            let mut req = Vec::with_capacity(3 + part.len());
+            req.extend_from_slice(&[5, self.handle[0], self.handle[1]]);
             req.extend_from_slice(part);
             let mut r = [0u8; 16];
             let n = call(&req, &mut r).map_err(|e| e.to_string())?;
@@ -89,8 +90,8 @@ impl Conn {
 
     /// The reply, read as it comes: done once its length is in (Content-Length, or a chunked body's last chunk), or the server closes.
     fn reply(&self) -> Result<(u16, Vec<u8>), String> {
-        let mut ask = [6, self.handle, STALL_S, 0, 0, 0, 0];
-        ask[3..7].copy_from_slice(&(RECV_MOST as u32).to_be_bytes());
+        let mut ask = [6, self.handle[0], self.handle[1], STALL_S, 0, 0, 0, 0];
+        ask[4..8].copy_from_slice(&(RECV_MOST as u32).to_be_bytes());
         let mut rx = vec![0u8; 1 + RECV_MOST];
         let mut raw = Vec::new();
         let mut seen = 1u8;
@@ -136,7 +137,7 @@ impl Drop for Conn {
     fn drop(&mut self) {
         let mut r = [0u8; 4];
         // A close the ip server refuses leaves nothing to do here: it reaps a connection its app has not asked about for 32 s.
-        crate::log_err!(call(&[7, self.handle], &mut r), "FGTW: closing the HTTP connection");
+        crate::log_err!(call(&[7, self.handle[0], self.handle[1]], &mut r), "FGTW: closing the HTTP connection");
     }
 }
 
