@@ -659,7 +659,7 @@ impl PhotonApp {
                     crate::log_err!(tx.send(Err(crate::storage::StorageError::Vault("this device signed out of this person".to_string()))), "the sign out mark to the UI thread");
                     return;
                 }
-                crate::log_err!(tx.send(super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(root, crate::storage::vault_key_root(&root), device_secret), &pids, t_boot)), "the opened vault to the UI thread");
+                crate::log_err!(tx.send(super::rows_load::open_and_load_contacts(crate::storage::open_alias_vault(root, device_secret), &pids, t_boot)), "the opened vault to the UI thread");
             })
             .is_ok();
         if spawned {
@@ -667,7 +667,7 @@ impl PhotonApp {
             crate::log("RESUME: PhotonKeys in hand; the vault opens under the messenger root");
             self.show_opening();
         } else {
-            let opened = super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(root, crate::storage::vault_key_root(&root), device_secret), &pids, t_boot);
+            let opened = super::rows_load::open_and_load_contacts(crate::storage::open_alias_vault(root, device_secret), &pids, t_boot);
             self.finish_resume_load(None, opened, t_boot);
         }
     }

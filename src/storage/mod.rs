@@ -114,6 +114,53 @@ fn vault_salt(vault: &FlatStorage) -> Result<([u8; 32], Option<[u8; 32]>), Stora
     Ok((salt, None))
 }
 
+/// The vault opened for PhotonKeys with no identity seed (the alias's messenger root): on ferros the device vault as the kernel's vault keeps it, with the root set as its identity for the addresses and the blob names and nothing else; no salt, no domain key and no key root, since kete seals nothing there ([`device_vault`]).
+/// The key root's stretch was 7759 ms of every launch on the production Pro (2026-12-10), there being no session capsule on ferros to carry it.
+/// Anywhere else it is [`open_session_vault`] under the root's own key root.
+pub fn open_alias_vault(root: [u8; 32], device_secret: [u8; 32]) -> Result<std::sync::Arc<FlatStorage>, StorageError> {
+    #[cfg(target_os = "ferros")]
+    {
+        install_device_secret(device_secret);
+        let vault = device_vault().ok_or_else(|| StorageError::Vault("device vault unavailable".to_string()))?;
+        vault.set_identity(root)?;
+        blob_init_names(&root);
+        Ok(vault)
+    }
+    #[cfg(not(target_os = "ferros"))]
+    open_session_vault(root, vault_key_root(&root), device_secret)
+}
+
+/// ferros, once per domain: the entries a Photon before 2026-12-10 kept there under kete's own seals, which this build derives no key for, are discarded, and the mark that says the domain holds plain values is written.
+/// Dropped, never read (AGENT.md: a retired encoding's reader dies the same day): read as plain values they would be noise in every reader. The owner unstowed Photon from every ferros device before this build (2026-12-10), and a Photon fills from its person's other devices.
+#[cfg(target_os = "ferros")]
+fn discard_sealed_entries(vault: &FlatStorage) {
+    const MARK: &str = "vault/unsealed";
+    match vault.read_device(MARK) {
+        Ok(Some(_)) => return,
+        Ok(None) => {}
+        Err(e) => {
+            crate::logf!("STORAGE: the unsealed mark did not read ({}); nothing discarded", e);
+            return;
+        }
+    }
+    let addrs = match vault.live_addrs() {
+        Ok(a) => a,
+        Err(e) => {
+            crate::logf!("STORAGE: the domain's entries did not list ({}); nothing discarded, no mark written", e);
+            return;
+        }
+    };
+    if !addrs.is_empty() {
+        if let Err(e) = vault.delete_addr_batch(&addrs) {
+            crate::logf!("STORAGE: the entries sealed by an older Photon were not discarded ({}); no mark written", e);
+            return;
+        }
+        crate::logf!("STORAGE: {} entries sealed by an older Photon discarded; the domain holds plain values from here", addrs.len());
+    }
+    // One byte, set: an empty value and an absent one are not told apart by every store.
+    crate::log_err!(vault.write_device(MARK, &[1]), "STORAGE: the unsealed mark");
+}
+
 /// The one vault key root this process has stretched, beside the identity seed it came from.
 static ROOT: std::sync::Mutex<Option<([u8; 32], [u8; 32])>> = std::sync::Mutex::new(None);
 
@@ -396,8 +443,15 @@ pub fn device_vault() -> Option<std::sync::Arc<FlatStorage>> {
             return Some(v.clone());
         }
     }
-    match FlatStorage::open_device_shared(APP, secret) {
+    // ferros: the vault process already seals Photon's domain apart from every other kist's, under a key the kernel derives for Photon on this device (ferros VAULT-OUT.md), so kete adds no seal of its own there (owner, 2026-12-10: "Drop it and use the vault proper!").
+    #[cfg(target_os = "ferros")]
+    let opened = FlatStorage::open_device_shared_unsealed(APP, secret);
+    #[cfg(not(target_os = "ferros"))]
+    let opened = FlatStorage::open_device_shared(APP, secret);
+    match opened {
         Ok(v) => {
+            #[cfg(target_os = "ferros")]
+            discard_sealed_entries(&v);
             // A repair-open that pruned values booted the vault but LOST data — a severity above degraded (mirror healing loses nothing; a pruned pointer is a value gone). The red banner, not the amber one.
             if v.repaired_lost_values() > 0 {
                 crate::logf!("STORAGE: device vault opened via repair — {} value(s) lost to pruned dangling pointers (identities in the kete log lines above)", v.repaired_lost_values());
