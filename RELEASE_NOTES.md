@@ -6,6 +6,8 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+
+## v163
 - **Quit and Kill really end Photon.** With Photon set to start with the computer, shift+close and Security's Kill ended the window but a background copy came straight back, with a tray icon that would not open anything. Both now stop it fully, and the next launch starts the background copy again.
 - **A quit forgets you unless auto-attest is on.** With "Auto-attest on reboot" off, shift+close now takes your session with it, so the next launch asks for your handle. With it on, Photon comes back attested as before. Updates and restarts Photon makes by itself still resume.
 - **The handle boxes on the Security page answer you.** A wrong handle showed nothing at all and looked like a press that had not landed; it now says the handle did not match, says "Checking the handle…" during the second the check takes, and Enter works as the button.
@@ -31,6 +33,8 @@ One sentence per line, however long; plain language for the person who installs 
 - **Photon refuses to start over data it cannot read.** If this computer's security chip stops answering, you see the red storage warning instead of an empty contact list written over the real one.
 - **Library security fixes.** Three libraries Photon builds on moved to releases with their reported flaws fixed, and the post-quantum key exchange now checks every key it is handed the way the standard requires.
 - **You can leave a wave or beam without ending it.** The ‹ Contact button, Escape or the back gesture tuck the call into a bar at the top, and the rest of Photon is yours: go back to your contacts, open anyone, send a pigeon or a file. A beam shows a small live picture in the bar. Tap the bar to bring the call screen back; if the call ends while you are elsewhere, you stay where you are.
+
+Built from photon c66e8065 · chirp fdc25a82 · fgtw dffa71cd · fluor e6e508d3 · ihi 7e27be3f · kete cc87fe8f · limbus e6af94d9 · manifestus 01f367ff · nunc 15936740 · opsin b748b7ea · pt 0f82747e · rarangi 387b44ab · spirix ae593be3 · tapuwae 8ee062fa · tohu cb89d42c · voca 00b134a5 · vsf 66bc9013
 
 ## v162
 - **An automatic update waits until you are done.** The restart into a new version holds off while you are using Photon (two minutes past your last press or key) or a photon you sent is still unconfirmed, as it already did for a wave or a key ceremony, and a toast says it is coming.
