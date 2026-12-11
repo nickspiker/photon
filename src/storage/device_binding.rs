@@ -43,6 +43,15 @@ pub fn busy_for(handle_proof: &[u8; 32], party_id: &[u8; 32]) -> bool {
     }
 }
 
+/// Whether the marker names THIS identity: the device is bound, and to (handle_proof, party_id). After the memory-hard proof only, as [`busy_for`].
+pub fn bound_to(handle_proof: &[u8; 32], party_id: &[u8; 32]) -> bool {
+    match binding() {
+        Some(Binding::ProofKey(k)) => k == proof_key(handle_proof),
+        Some(Binding::LegacyPid(pid)) => pid == *party_id,
+        None => false,
+    }
+}
+
 /// Bind this device to the attested identity — writes the v1 hardened marker (upgrading any v0 pid in place). Best-effort — a failed write only weakens the EARLY gate; the worker index still enforces.
 pub fn bind(handle_proof: &[u8; 32]) {
     let Some(vault) = crate::storage::device_vault() else {

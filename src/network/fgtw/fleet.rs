@@ -177,8 +177,12 @@ pub fn held_member(handle_proof: &[u8; 32], me: &[u8; 32]) -> bool {
 
 /// Bring the chain the vault keeps for this identity (`fleet_chain`, stored by every fold) into the held set, so a verdict asked before any network answer has the device's own copy to fold. Off the UI thread: it opens the session vault.
 /// Nothing to do when a chain is already held, or the vault holds none (a first attest).
+/// Only for the identity this device is bound to: opening the session vault sets its identity for the life of the process, and a probe runs for every handle typed. On a device bound to nobody the first handle probed took the vault (a typo, or a look at the mint offer), and the person's own handle after it failed with "vault already bound to a different identity" (the owner's reinstalled phone, 2026-12-11). An unbound device's vault holds no chain to read.
 pub fn hold_vault_chain(identity_seed: &[u8; 32], handle_proof: &[u8; 32], device_secret: &[u8; 32]) {
     if held_chain(handle_proof).is_some() {
+        return;
+    }
+    if !crate::storage::device_binding::bound_to(handle_proof, &crate::crypto::clutch::identity_party_id(identity_seed)) {
         return;
     }
     let Ok(vault) = crate::storage::open_session_vault(*identity_seed, crate::storage::vault_key_root(identity_seed), *device_secret) else {
