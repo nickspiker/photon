@@ -16,7 +16,6 @@ My reading, not the owner's: this belongs with [[project_one_identity]] (About/A
 - Nothing is a hard gate: Photon runs with everything denied (About, settings, the vault's contents); a denied permission disables only its own feature, whose button says why and offers to ask again.
 - Two groups in the wording, without the word "required": what Photon needs to ring you (notifications), and what it asks for when first used (microphone at the first wave, camera at the first beam or avatar photo, files at the first attachment, Bluetooth/nearby at a device add, the battery exemption when it first matters, screen capture at the first screenshare).
 - The first-run steps may state that list as a declaration without prompting.
-- **No limit on asking again** (owner: "requesting permissions repeatedly, no limit"): each use of a denied feature may ask. Android stops showing its own dialog after two denials, so from then on Photon's ask is its own prompt that opens the system settings page.
-- **A setting that turns the asking off** (owner: "an option in to disable permission requests ... so they can manually go in and tell it to stop"): with it off, a denied feature only says it is unavailable and never prompts.
+- **ferros, not Photon** (owner 2026-12-11, correcting me: "That's a ferros ask, not a Photon ask"): asking again with no limit, and a setting that turns permission requests off so the person can tell it to stop, are asks of ferros's permission model. I had written them down as Photon behaviour; they are not. Passed to the ferros session the same day.
 - ferros: a kist's wants are declared in its capsule and answered at stow, changed on the kist's card; whether it gets any step of its own is still open.
 Nothing built.
