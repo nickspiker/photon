@@ -2576,6 +2576,8 @@ impl FluorApp<Px> for PhotonApp {
                     .map(|b| b.take_click())
                     .unwrap_or(false);
                 if clicked {
+                    // The press reached the button: with no probe line after this one, the submit itself returned (an empty box, or a state that takes no handle).
+                    crate::logf!("ATTEST: the button fired ({} characters in the box)", self.textbox.as_ref().map_or(0, |t| t.chars.len()));
                     self.submit_handle();
                     ctx.window.request_redraw();
                 }
@@ -3406,6 +3408,10 @@ impl FluorApp<Px> for PhotonApp {
         {
             let ime = crate::platform::jni_android::ime_inset_px();
             if ime != self.last_ime_inset {
+                // Said on the launch screen only, where the form rides the keyboard: a tap that lands as the attest button moves is read from these lines beside fluor's TOUCH lines.
+                if matches!(self.state, AppState::Launch(_)) {
+                    crate::logf!("IME: the keyboard's inset moved {} to {} px on the launch screen; the attest form is laid out again", self.last_ime_inset, ime);
+                }
                 self.last_ime_inset = ime;
                 self.update_widget_layout(ctx);
                 self.core.mark_dirty();
