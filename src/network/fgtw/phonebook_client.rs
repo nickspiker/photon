@@ -34,9 +34,20 @@ impl std::fmt::Display for PhonebookError {
     }
 }
 
+/// ferros: the same POST over plain HTTP; a record that comes back is verified by its own eggs, as anywhere.
 #[cfg(target_os = "ferros")]
-async fn post(_body: Vec<u8>) -> Result<Vec<u8>, PhonebookError> {
-    Err(PhonebookError::Network("no fgtw.org from ferros".to_string()))
+async fn post(body: Vec<u8>) -> Result<Vec<u8>, PhonebookError> {
+    let (status, bytes) = crate::network::http::seed_post_plain_async(body).await.map_err(|e| PhonebookError::Network(format!("post: {e}")))?;
+    if let Some((reason, detail)) = fgtw::client::error_frame(&bytes) {
+        return Err(match reason.as_str() {
+            "not_found" => PhonebookError::NotFound,
+            _ => PhonebookError::Rejected(format!("{reason}: {detail}")),
+        });
+    }
+    if !(200..300).contains(&status) {
+        return Err(PhonebookError::Network(format!("transport {status}")));
+    }
+    Ok(bytes)
 }
 
 #[cfg(not(target_os = "ferros"))]

@@ -30,10 +30,17 @@ fn signed_frame(
     Ok(signed)
 }
 
-/// The doorbell rings at fgtw.org; ferros does not speak to it.
+/// ferros: the same POST over plain HTTP.
 #[cfg(target_os = "ferros")]
-fn post(_vsf_bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    Err("no fgtw.org from ferros".to_string())
+fn post(vsf_bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    let (status, body) = crate::network::http::seed_post_plain(&vsf_bytes).map_err(|e| format!("send: {e}"))?;
+    if let Some((reason, detail)) = fgtw::client::error_frame(&body) {
+        return Err(format!("{}: {}", reason, detail));
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("transport {}", status));
+    }
+    Ok(body)
 }
 
 #[cfg(not(target_os = "ferros"))]

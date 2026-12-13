@@ -149,31 +149,17 @@ fn relay_target_locked(recipient: &[u8; 32]) -> bool {
         .any(|d| d == recipient)
 }
 
-/// The relay is fgtw.org; ferros does not speak to it — a peer with no direct path is out of reach from the phone for now.
-#[cfg(target_os = "ferros")]
-pub async fn send_via_relay(_keypair: &Keypair, _recipient_pubkey: &[u8; 32], _message_bytes: &[u8]) -> Result<(), String> {
-    Err("no relay from ferros".to_string())
-}
-
-#[cfg(target_os = "ferros")]
-pub async fn send_via_relay_always(_keypair: &Keypair, _recipient_pubkey: &[u8; 32], _message_bytes: &[u8]) -> Result<(), String> {
-    Err("no relay from ferros".to_string())
-}
-
 /// A frame someone is waiting on (a chat, its ACK, a ceremony step, a wave signal, the transport's own fallback): tried even when the relay last said the device had no open pipe.
 /// The device may have come back without sending us anything (a phone woken in a pocket), and only a send learns it; background traffic waits for the device to be heard from instead.
-#[cfg(not(target_os = "ferros"))]
 pub async fn send_via_relay_always(keypair: &Keypair, recipient_pubkey: &[u8; 32], message_bytes: &[u8]) -> Result<(), String> {
     relay_send(keypair, recipient_pubkey, message_bytes, false).await
 }
 
 /// Background traffic (a ping, a history page, a phonebook push): skipped while the relay's last word for the device was "no open pipe".
-#[cfg(not(target_os = "ferros"))]
 pub async fn send_via_relay(keypair: &Keypair, recipient_pubkey: &[u8; 32], message_bytes: &[u8]) -> Result<(), String> {
     relay_send(keypair, recipient_pubkey, message_bytes, true).await
 }
 
-#[cfg(not(target_os = "ferros"))]
 async fn relay_send(
     keypair: &Keypair,
     recipient_pubkey: &[u8; 32],
@@ -191,6 +177,7 @@ async fn relay_send(
     if honour_closed && pipe_known_closed(recipient_pubkey) {
         return Err("relay: recipient offline (frame discarded)".to_string());
     }
+    #[cfg(not(target_os = "ferros"))]
     let client = relay_client();
 
     // Build relay VSF
@@ -209,20 +196,28 @@ async fn relay_send(
         ],
     )?;
 
-    let response = client
-        .post(&format!("{}", FGTW_URL))
-        .header("Content-Type", "application/octet-stream")
-        .body(vsf_bytes)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to send relay: {}", crate::network::http::chain(&e)))?;
-
-    let status = response.status();
-    let body = response.bytes().await.unwrap_or_default();
+    #[cfg(not(target_os = "ferros"))]
+    let (transport_ok, status, body) = {
+        let response = client
+            .post(&format!("{}", FGTW_URL))
+            .header("Content-Type", "application/octet-stream")
+            .body(vsf_bytes)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to send relay: {}", crate::network::http::chain(&e)))?;
+        let status = response.status();
+        (status.is_success(), status.to_string(), response.bytes().await.unwrap_or_default().to_vec())
+    };
+    // ferros: the same envelope over plain HTTP (owner, 2026-12-13: "Totally fine with metadata going over http"): the sender's and the recipient's device keys are readable on the path, the payload is what a UDP send would have carried.
+    #[cfg(target_os = "ferros")]
+    let (transport_ok, status, body) = {
+        let (status, body) = crate::network::http::seed_post_plain_async(vsf_bytes).await.map_err(|e| format!("Failed to send relay: {e}"))?;
+        ((200..300).contains(&status), status.to_string(), body)
+    };
     if let Some((reason, detail)) = fgtw::client::error_frame(&body) {
         return Err(format!("Relay failed ({reason}): {detail}"));
     }
-    if !status.is_success() {
+    if !transport_ok {
         return Err(format!("Relay failed (transport {})", status));
     }
     let reached = relay_reached(&body);

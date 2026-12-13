@@ -84,6 +84,19 @@ impl RequestTimeout {
     }
 }
 
+/// ferros: one POST of a VSF document to the seed's root, over plain HTTP on port 80 (ferros has no TLS; every body is a signed VSF document and every answer that matters is verified on arrival): the status and the answer's bytes.
+/// Blocks in the ip server until the answer is whole, so never from the UI thread or a runtime's own task ([`seed_post_plain_async`] for those).
+#[cfg(target_os = "ferros")]
+pub fn seed_post_plain(body: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    crate::platform::ferros_http::post(SEED_HOST, 80, "/", "application/octet-stream", body)
+}
+
+/// [`seed_post_plain`] from async code, on one of the runtime's blocking threads.
+#[cfg(target_os = "ferros")]
+pub async fn seed_post_plain_async(body: Vec<u8>) -> Result<(u16, Vec<u8>), String> {
+    tokio::task::spawn_blocking(move || seed_post_plain(&body)).await.map_err(|_| "the post's thread ended before its answer".to_string())?
+}
+
 /// An error with every cause under it, outermost first ("error sending request for url (…): client error (Connect): dns error: …"): what the log needs to tell DNS, TCP, TLS and a dead pooled connection apart. reqwest's own Display stops at the outermost line, which is all the 3a's 52 failed puts said (2026-11-24). For logs, never for the person.
 pub fn chain(e: &dyn std::error::Error) -> String {
     let mut s = e.to_string();
