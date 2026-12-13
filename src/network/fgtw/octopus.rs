@@ -40,7 +40,6 @@ fn post_signed(_device: &Keypair, _hp: &[u8; 32], op: &str, _fields: Vec<(String
 }
 
 /// Sign `fields` as section `op` for identity `hp` with this device's key: the document the worker checks against the current members of that fleet (the Octopus ops, a log submit).
-#[cfg(not(target_os = "ferros"))]
 pub(super) fn member_signed(device: &Keypair, hp: &[u8; 32], op: &str, mut fields: Vec<(String, VsfType)>) -> Result<Vec<u8>, String> {
     fields.insert(0, ("hp".to_string(), VsfType::hP(hp.to_vec())));
     let pk = device.public.to_bytes();

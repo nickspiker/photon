@@ -299,13 +299,9 @@ pub fn put_blob_blocking(
 /// Submits the on-device diagnostic log to FGTW (the "press log → it lands where the dev can pull it" flow).
 /// The log and its note are sealed to the maintainer's log key alone ([`crate::crypto::log_seal`], ferros docs/PHOTON.md M6) and filed under this identity's handle proof, so the maintainer finds them by typing the handle and nobody else can open them.
 /// Sends `log_submit`, signed by this device for its identity: the worker files only for a current member of that fleet, or for a device joining it that carries its binding request (`join`). Storing on FGTW instead of on-device is deliberate for now: an outbound HTTPS POST is NAT-immune, so it works exactly where the P2P path is failing, and it needs no USB pull. Each submission is filed by its own time, so this ADDS to a device's log history rather than overwriting.
-#[cfg(target_os = "ferros")]
-pub fn put_log_blocking(_log_bytes: &[u8], _note: &str, _device_keypair: &Keypair, _handle_proof: &[u8; 32], _join: Option<&super::fleet::BindRequest>) -> Result<(), BlobError> {
-    unreachable_from_ferros()
-}
-
-#[cfg(not(target_os = "ferros"))]
+/// On ferros Photon is no fleet member (the identity service is): the worker files its log because the person's alias device list names this device (fgtw-bootstrap `alias_gate`), and the POST goes over plain HTTP, the log already sealed.
 pub fn put_log_blocking(log_bytes: &[u8], note: &str, device_keypair: &Keypair, handle_proof: &[u8; 32], join: Option<&super::fleet::BindRequest>) -> Result<(), BlobError> {
+    #[cfg(not(target_os = "ferros"))]
     let client = reqwest::blocking::Client::builder()
         // 300s: a capped-at-24MB log on a slow cellular uplink (1 Mbps up ≈ 3+ min) must finish, not die mid-body as "error sending request".
         .timeout(std::time::Duration::from_secs(300))
@@ -332,14 +328,22 @@ pub fn put_log_blocking(log_bytes: &[u8], note: &str, device_keypair: &Keypair, 
     loop {
         let body = super::octopus::member_signed(device_keypair, handle_proof, "log_submit", fields.clone()).map_err(BlobError::Network)?;
         let sent_at = std::time::Instant::now();
-        let response = client
-            .post(FGTW_URL)
-            .header("Content-Type", "application/octet-stream")
-            .body(body)
-            .send()
-            .map_err(|e| BlobError::Network(format!("log_submit request failed: {}", crate::network::http::chain(&e))))?;
-        let status = response.status();
-        let body = response.bytes().unwrap_or_default();
+        #[cfg(not(target_os = "ferros"))]
+        let (transport_ok, status, body) = {
+            let response = client
+                .post(FGTW_URL)
+                .header("Content-Type", "application/octet-stream")
+                .body(body)
+                .send()
+                .map_err(|e| BlobError::Network(format!("log_submit request failed: {}", crate::network::http::chain(&e))))?;
+            let status = response.status();
+            (status.is_success(), status.to_string(), response.bytes().unwrap_or_default().to_vec())
+        };
+        #[cfg(target_os = "ferros")]
+        let (transport_ok, status, body) = {
+            let (status, body) = crate::network::http::seed_post_plain(&body).map_err(|e| BlobError::Network(format!("log_submit request failed: {e}")))?;
+            ((200..300).contains(&status), status.to_string(), body)
+        };
         if let Some((reason, detail)) = fgtw::client::error_frame(&body) {
             if let (Some(server_now), false) = (crate::network::time_base::server_now_from_detail(&detail), retried) {
                 let rtt_osc = (sent_at.elapsed().as_secs_f64() * crate::OSC_PER_SEC as f64) as i64;
@@ -349,7 +353,7 @@ pub fn put_log_blocking(log_bytes: &[u8], note: &str, device_keypair: &Keypair, 
             }
             return Err(BlobError::ServerError(format!("{reason}: {detail}")));
         }
-        if !status.is_success() {
+        if !transport_ok {
             return Err(BlobError::ServerError(format!("transport {}", status)));
         }
         crate::logf!("FGTW: submitted diagnostic log ({} bytes){}", log_bytes.len(), if retried { " — on the second try, after the server re-anchored our clock" } else { "" });

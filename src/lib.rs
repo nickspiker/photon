@@ -989,8 +989,13 @@ pub fn log_size_bytes() -> u64 {
 /// Live size of the VSF log — the cheap "has anything been logged since?" probe (an atomic load + an uncontended lock, no I/O). File bytes PLUS the soft-mode RAM batch: records waiting in the batch are still records to submit, and counting only the file made the Submit pill grey out with a session's worth of unsent lines sitting in memory ("no logs to send"). The pill greys while this still equals the size captured at the last successful submit: identical size = identical bytes = a duplicate upload.
 #[cfg(feature = "logging")]
 pub fn log_size_bytes() -> u64 {
+    #[cfg(target_os = "ferros")]
+    return FERROS_LOG.lock().map(|r| r.1 as u64).unwrap_or(0);
+    #[cfg(not(target_os = "ferros"))]
+    {
     let pending = LOG_PENDING.lock().map(|p| p.len() as u64).unwrap_or(0);
     LOG_BYTES.load(std::sync::atomic::Ordering::Relaxed) + pending
+    }
 }
 
 // The structured VSF log sink: one COMPLETE VSF record per line — {creation_time (Eagle), section "log" {lvl, msg}} — appended to `photon.log.vsf` in `log_dir()` (Android: external filesDir, pullable via `adb pull`; desktop: the OS temp dir — volatile diagnostics, see log_dir). The log is thus a stream of self-describing, Eagle-time-stamped, vsfinfo-inspectable records; read it with the `photonlog` bin. Opens lazily and RETRIES until the dir is ready — a plain Mutex<Option<File>>, NOT a OnceLock, precisely so a pre-data-dir failure isn't cached forever (the first Kotlin/JNI lines predate Android's data_dir; they buffer in LOG_PENDING below and flush when the file opens).
@@ -1004,6 +1009,12 @@ static LOG_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(
 // Records that arrive before the sink can open (Android: everything logged before the JNI data dir lands, including the Kotlin bridge's earliest lifecycle lines) — held as already-built VSF record bytes so their creation stamps stay true, drained into the file the moment it opens. Bounded so a never-initializing process can't grow it unbounded; overflow drops the newest record (the earliest lines are the ones worth keeping).
 #[cfg(feature = "logging")]
 static LOG_PENDING: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+/// ferros: the log's records as built, newest last, with their bytes in all. There is no file there, so this ring in RAM is what the Diagnostics page submits (owner, 2026-12-13: "The Photon submit log on ferros should send it to fgtw.org bootstrap so I can troubleshoot"); it ends with the process, where the device's kept log still holds the console's lines.
+#[cfg(all(feature = "logging", target_os = "ferros"))]
+static FERROS_LOG: std::sync::Mutex<(std::collections::VecDeque<Vec<u8>>, usize)> = std::sync::Mutex::new((std::collections::VecDeque::new(), 0));
+/// The most the ferros ring holds: 4 MiB, the soft batch's own cap; past it the oldest records go.
+#[cfg(all(feature = "logging", target_os = "ferros"))]
+const FERROS_LOG_CAP: usize = 1 << 22;
 #[cfg(feature = "logging")]
 // The pending buffer doubles as the SOFT-mode batch (see LOG_HARD), so the cap is sized for that role; the pre-data-dir case it originally served never nears it.
 const LOG_PENDING_CAP: usize = 4 << 20;
@@ -1320,6 +1331,7 @@ pub fn flush_log_buffer() {
 pub fn flush_log_buffer() {}
 
 #[cfg(feature = "logging")]
+#[cfg_attr(target_os = "ferros", allow(unreachable_code))]
 fn append_log_record(level: LogLevel, msg: &str, vals: &[LogValue]) {
     use std::io::Write;
     // ferros: the console is the log — there is no file there, and the vault log comes later — so the template goes out with its values filled in, each `{…}` taking the next value.
@@ -1375,6 +1387,19 @@ fn append_log_record(level: LogLevel, msg: &str, vals: &[LogValue]) {
         .provenance_only()
         .add_section_direct(section)
         .build();
+    // ferros: the record joins the ring, the oldest leaving once it is over its cap.
+    #[cfg(target_os = "ferros")]
+    {
+        if let (Ok(bytes), Ok(mut ring)) = (record, FERROS_LOG.lock()) {
+            ring.1 += bytes.len();
+            ring.0.push_back(bytes);
+            while ring.1 > FERROS_LOG_CAP {
+                let Some(old) = ring.0.pop_front() else { break };
+                ring.1 -= old.len();
+            }
+        }
+        return;
+    }
     let Ok(mut guard) = LOG_FILE.lock() else {
         return;
     };
@@ -1559,6 +1584,11 @@ pub fn clear_log() {
         LOG_BYTES.store(0, std::sync::atomic::Ordering::Relaxed);
         LOG_OLDEST_OSC.store(i64::MAX, std::sync::atomic::Ordering::Relaxed);
     }
+    #[cfg(all(feature = "logging", target_os = "ferros"))]
+    if let Ok(mut ring) = FERROS_LOG.lock() {
+        ring.0.clear();
+        ring.1 = 0;
+    }
     // The soft-mode batch goes with the file — a clear that left buffered records would resurrect them on the next flush.
     if let Ok(mut pending) = LOG_PENDING.lock() {
         pending.clear();
@@ -1570,9 +1600,15 @@ pub fn clear_log() {
 /// Submission is a flush edge: the soft-mode batch drains first so the snapshot carries everything up to this moment. `None` if the log has nothing or can't be read.
 #[cfg(feature = "logging")]
 pub fn snapshot_log_bytes() -> Option<Vec<u8>> {
+    // ferros: the ring's records end to end, the same stream of whole VSF records a log file holds.
+    #[cfg(target_os = "ferros")]
+    return FERROS_LOG.lock().ok().map(|r| r.0.iter().flatten().copied().collect::<Vec<u8>>()).filter(|b| !b.is_empty());
+    #[cfg(not(target_os = "ferros"))]
+    {
     flush_log_buffer();
     let path = log_dir()?.join("photon.log.vsf");
     std::fs::read(&path).ok().filter(|b| !b.is_empty())
+    }
 }
 
 #[cfg(all(test, feature = "logging"))]
