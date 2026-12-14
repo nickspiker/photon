@@ -26,7 +26,7 @@ pub fn post(host: &str, port: u16, path: &str, content_type: &str, body: &[u8]) 
 }
 
 /// `host`'s address from the ip server's resolver: (family, address with IPv4 in its first 4 bytes).
-fn resolve(host: &str) -> Result<(u8, [u8; 16]), String> {
+pub(crate) fn resolve(host: &str) -> Result<(u8, [u8; 16]), String> {
     let mut req = vec![10u8, 0, RESOLVE_WAIT_S];
     req.extend_from_slice(host.as_bytes());
     let mut r = [0u8; 32];
@@ -46,13 +46,13 @@ fn resolve(host: &str) -> Result<(u8, [u8; 16]), String> {
 }
 
 /// One connection on the ip server, closed when dropped.
-struct Conn {
+pub(crate) struct Conn {
     /// The ip server's handle for it, two bytes big-endian on the wire (ferros payloads/ip ops 4 to 7, since ferros 8089441c of 2026-11-27; one byte until then, and Photon sent one until 2026-12-10, so every send was answered "not a connection").
     handle: [u8; 2],
 }
 
 impl Conn {
-    fn open(family: u8, address: [u8; 16], port: u16) -> Result<Conn, String> {
+    pub(crate) fn open(family: u8, address: [u8; 16], port: u16) -> Result<Conn, String> {
         let mut req = vec![4u8, family];
         req.extend_from_slice(&address);
         req.extend_from_slice(&port.to_be_bytes());
@@ -68,7 +68,7 @@ impl Conn {
     }
 
     /// The whole request into the connection's send buffer (256 KiB, empty on a fresh connection, which the ip server sends as the peer's window allows). A buffer that takes nothing is an error, never a retry loop: no request of Photon's comes near it.
-    fn send_all(&self, mut data: &[u8]) -> Result<(), String> {
+    pub(crate) fn send_all(&self, mut data: &[u8]) -> Result<(), String> {
         while !data.is_empty() {
             let part = &data[..data.len().min(SEND_MAX)];
             let mut req = Vec::with_capacity(3 + part.len());
@@ -86,6 +86,22 @@ impl Conn {
             data = &data[took..];
         }
         Ok(())
+    }
+
+    /// What the connection has taken in, appended to `into`: held by the ip server until data lands, the connection's state changes, or `wait_s` seconds pass with nothing (then the state alone). The state as the ip server names it: 1 connecting, 2 open, 3 the peer closed, 4 failed, 5 not a connection.
+    /// For a connection kept open (the relay's pipe, ferros_ws.rs): a held receive is its app asking, so the ip server does not reap it while this waits.
+    pub(crate) fn recv(&self, wait_s: u8, into: &mut Vec<u8>) -> Result<u8, String> {
+        let mut ask = [6, self.handle[0], self.handle[1], wait_s, 0, 0, 0, 0];
+        ask[4..8].copy_from_slice(&(RECV_MOST as u32).to_be_bytes());
+        let mut rx = vec![0u8; 1 + RECV_MOST];
+        let n = call(&ask, &mut rx).map_err(|e| e.to_string())?;
+        // WHY the min: the length is the kernel's, never past the buffer it was given.
+        let n = n.min(rx.len());
+        if n == 0 {
+            return Err("the ip server answered nothing (nobody present)".to_string());
+        }
+        into.extend_from_slice(&rx[1..n]);
+        Ok(rx[0])
     }
 
     /// The reply, read as it comes: done once its length is in (Content-Length, or a chunked body's last chunk), or the server closes.

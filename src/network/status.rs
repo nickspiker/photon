@@ -2062,6 +2062,96 @@ async fn run_checker(
         });
     }
 
+    // ferros: the same pipe over a plain `ws://` socket on port 80 (platform/ferros_ws.rs), read on a thread of its own since every wait there is a call the ip server holds.
+    // The same handshake, the same envelopes and the same inject channel as above; the keepalive is the wait itself running out.
+    #[cfg(target_os = "ferros")]
+    {
+        use crate::platform::ferros_ws::{Heard, Socket};
+        let our_dev_hex = hex::encode(our_device_pk);
+        let inject_tx_pipe = inject_tx.clone();
+        let pipe_keypair = keypair.clone();
+        let rt = tokio::runtime::Handle::current();
+        let spawned = std::thread::Builder::new().name("relay-pipe".into()).spawn(move || {
+            let path = format!("/pipe?dev={our_dev_hex}");
+            crate::logf!("PIPE: relay pipe task started (dev {}...), a plain socket on port 80", &our_dev_hex[..8]);
+            loop {
+                match Socket::open(crate::network::http::SEED_HOST, 80, &path, crate::network::fgtw::relay::RELAY_FRAME_LIMIT) {
+                    Ok(mut ws) => {
+                        crate::log("PIPE: connected — relay is a live socket now");
+                        crate::network::wfd::set_relay_reachable(true);
+                        let mut last_inbound = std::time::Instant::now();
+                        loop {
+                            // 45 s a wait, as the other platforms ping; a wait that runs out is the keepalive's tick.
+                            let data = match ws.hear(45) {
+                                Ok(Heard::Message(data)) => data,
+                                Ok(Heard::Alive) => {
+                                    last_inbound = std::time::Instant::now();
+                                    continue;
+                                }
+                                Ok(Heard::Quiet) => {
+                                    if last_inbound.elapsed() >= std::time::Duration::from_secs(120) {
+                                        crate::log("PIPE: silent past the liveness window — reconnecting");
+                                        break;
+                                    }
+                                    if let Err(e) = ws.ping() {
+                                        crate::logf!("PIPE: ping write failed ({}) — reconnecting", e);
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                Ok(Heard::Closed) => {
+                                    crate::log("PIPE: server closed");
+                                    break;
+                                }
+                                Err(e) => {
+                                    crate::logf!("PIPE: read error: {}", e);
+                                    break;
+                                }
+                            };
+                            last_inbound = std::time::Instant::now();
+                            // The seed's liveness probe is an empty frame: nothing to read.
+                            if data.is_empty() {
+                                continue;
+                            }
+                            if let Some(answer) = crate::network::fgtw::relay::pipe_answer(&data, &pipe_keypair) {
+                                match answer {
+                                    Ok(answer) => {
+                                        if let Err(e) = ws.send_binary(&answer) {
+                                            crate::logf!("PIPE: answer write failed ({}) — reconnecting", e);
+                                            break;
+                                        }
+                                        crate::log("PIPE: answered the seed's challenge with our device key");
+                                    }
+                                    Err(e) => crate::logf!("PIPE: seed challenge not answered: {}", e),
+                                }
+                                continue;
+                            }
+                            match crate::network::fgtw::relay::peel_relay_envelope(&data) {
+                                Some((sender_key, inner)) => {
+                                    crate::logf!("PIPE: ← {}B envelope from {} → {}B inner (injecting)", data.len(), hex::encode(&sender_key[..4]), inner.len());
+                                    crate::network::fgtw::relay::note_alive(&sender_key);
+                                    // The bounded wait of the other platforms: a dispatcher that has not drained in 5 s costs this frame, never the pipe.
+                                    match rt.block_on(tokio::time::timeout(std::time::Duration::from_secs(5), inject_tx_pipe.send((inner, RELAY_ADDR)))) {
+                                        Ok(Ok(())) => {}
+                                        // The receiver is gone: the whole status task is ending.
+                                        Ok(Err(_)) => return,
+                                        Err(_) => crate::logf!("PIPE: inject backpressure — dispatcher hasn't drained in 5s, {}B frame from {} dropped", data.len(), hex::encode(&sender_key[..4])),
+                                    }
+                                }
+                                None => crate::logf!("PIPE: ← {}B dropped — not a valid signed relay envelope", data.len()),
+                            }
+                        }
+                    }
+                    Err(e) => crate::logf!("PIPE: connect failed: {} — retrying", e),
+                }
+                crate::network::wfd::set_relay_reachable(false);
+                // The other platforms' five seconds before the pipe is opened again.
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+        crate::log_err!(spawned.map(|_| ()), "the relay pipe's thread");
+    }
+
     // The receive loop's own way back into itself: a PT transfer that no PT arm claims is dispatched again as the datagram it is, so every frame kind the UDP path knows works at any size (2026-11-08).
     let inject_tx_pt = inject_tx.clone();
 

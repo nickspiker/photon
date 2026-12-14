@@ -154,6 +154,12 @@ pub mod ferros_handle;
 // Plain HTTP over the ip server's client TCP: FGTW's calls to fgtw.org from ferros.
 #[cfg(target_os = "ferros")]
 pub mod ferros_http;
+// A WebSocket client over the same TCP, plain `ws://`: the relay's receive pipe from ferros.
+#[cfg(target_os = "ferros")]
+pub mod ferros_ws;
+// The WebSocket frame codec ferros_ws.rs reads and writes with, apart from the socket so the host's tests reach it.
+#[cfg(any(target_os = "ferros", test))]
+pub mod ws_frame;
 
 // ferros: no window system, no tray, no login items, no local control socket — the display server owns the panel and the shell decides what runs at boot. These are the desktop modules' answers on the phone.
 #[cfg(target_os = "ferros")]
