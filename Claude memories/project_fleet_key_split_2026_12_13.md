@@ -17,3 +17,7 @@ Fixed on the way (photon d1a91313, 2265f4d7, 7f131931): a settle no longer ends 
 
 **How to apply:** never mint a person key to get past this; a new person key changes the alias every contact pins (the rotation path exists for that and is the owner's call). No op on the owner's chain until this is healed. If a device holding f1bbedcb or the 2779 fan-out document turns up, it needs a build at or after d1a91313 to re-seal and push.
 Related: [[project_identity_anchor_rule]], [[project_photon_alias_migration]], [[project_fleet_key_redesign]].
+
+**2026-12-14, HEALED ON THE DESKTOP by deriving the person key** (owner's decision, [[project_identity_anchor_rule]], docs/identity-anchor.md): fgtw f47de40 `person::derived`, photon 5caee99a + d2ae5e8d + 111aa6b9, worker fgtw-bootstrap 01a9bf6 (deployed). The desktop logged "ALIAS: settled; alias a465b50a" (was 250b7fa2), replaced fgtw.org's space (now under 51796f2f) and re-signed the alias device list under the derived alias. The lost minted person key is simply no longer needed; nothing was recovered and nothing minted.
+Still to do for the Pro under ferros: the kernel derives the person key at unlock (the ferros session), then a Photon capsule from 111aa6b9 or later. The MacBook and the Android installs settle when they run a build with the derivation.
+Lesson for me: d2ae5e8d was pushed NOT COMPILING because I chained commit after the check with `;` and did not read its result; use `&&` so a failed check stops the commit.
