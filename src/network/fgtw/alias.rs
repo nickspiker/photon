@@ -318,10 +318,11 @@ pub struct Joined {
 }
 
 /// fgtw.org's slot, its list checked against `chain` for its signature (not its locks: this is the holder that prunes them), with the sign-outs it carries: Ok(None) when fgtw.org holds none or one that is not the person's, Err when fgtw.org did not answer.
-fn fetch_signed_slot(keys: &PhotonKeys, chain: &fgtw::fleet::MembershipBlob) -> Result<Option<(DeviceList, Vec<SignOut>)>, String> {
+fn fetch_signed_slot(keys: &PhotonKeys, chain: &fgtw::fleet::MembershipBlob) -> Result<Option<(DeviceList, Vec<SignOut>, bool)>, String> {
     match with_seed!(|t| fgtw::client::fetch_alias_slot(t, &keys.handle_proof)) {
         Ok(Some((b, l, s))) => match fgtw::alias_devices::check_signed(&b, &l, chain) {
-            Ok(_) => Ok(Some((l, s))),
+            // With whether the list is under OUR alias: one bound to another alias (the minted person key's, before 2026-12-14) names the person's devices truly but is signed by a key this device does not speak as, so it is a base to sign again from, never a list to keep as it is.
+            Ok(bound) => Ok(Some((l, s, bound.alias_key() == fgtw::alias::ed25519_public(&keys.alias)))),
             Err(e) => {
                 crate::logf!("ALIAS: fgtw.org's device list does not check ({}); starting from the one kept here", e);
                 Ok(None)
@@ -363,14 +364,17 @@ pub fn join_list(keys: &PhotonKeys, device: &[u8; 32], kept: &Kept) -> Joined {
     let now = crate::network::time_base::now_osc();
     for _ in 0..2 {
         // fgtw.org's slot is the mirror (owner 2026-11-29): with it down the kept list is the base, and the list this device signs is kept here and carried to the siblings by the mesh (alias_list).
-        let (fetched, fetched_signouts) = match fetch_signed_slot(keys, &chain) {
-            Ok(Some((l, s))) => (Some(l), s),
-            Ok(None) => (None, Vec::new()),
+        let (fetched, fetched_signouts, ours) = match fetch_signed_slot(keys, &chain) {
+            Ok(Some((l, s, ours))) => (Some(l), s, ours),
+            Ok(None) => (None, Vec::new(), true),
             Err(e) => {
                 crate::logf!("ALIAS: {}; joining the list kept here", e);
-                (None, Vec::new())
+                (None, Vec::new(), true)
             }
         };
+        if !ours {
+            crate::log("ALIAS: fgtw.org's device list is under another alias of this person (the one before the person key was derived); its devices are signed again under this one");
+        }
         let signouts = all_signouts(&fetched_signouts, &kept.signouts);
         // Put back what fgtw.org's list leaves out with nothing backing it.
         let restore = match (kept.list.as_ref(), fetched.as_ref()) {
@@ -379,7 +383,7 @@ pub fn join_list(keys: &PhotonKeys, device: &[u8; 32], kept: &Kept) -> Joined {
         };
         let base = fetched.clone().or_else(|| kept.list.clone());
         let names_drop = base.as_ref().is_some_and(|l| l.devices.iter().any(|d| drops.contains(d)));
-        if let Some(l) = fetched.as_ref().filter(|l| l.contains(device) && !names_drop && restore.is_empty()) {
+        if let Some(l) = fetched.as_ref().filter(|l| ours && l.contains(device) && !names_drop && restore.is_empty()) {
             return Joined { list: Some((keys.binding.clone(), l.clone())), signouts: fgtw::alias_devices::carried(&signouts, l), listed_locked, self_locked: false };
         }
         let signer = alias_signer.get_or_insert_with(|| fgtw::alias::bundle(&keys.alias));
@@ -388,7 +392,7 @@ pub fn join_list(keys: &PhotonKeys, device: &[u8; 32], kept: &Kept) -> Joined {
         // With nothing at fgtw.org to build on, the kept list is signed again at a new revision, so the slot is never left empty by a device that holds one.
         let next = match DeviceList::revised(base.as_ref(), signer, &keys.handle_proof, &adds, &drops, now) {
             Some(next) => next,
-            None if fetched.is_none() => match base.as_ref() {
+            None if fetched.is_none() || !ours => match base.as_ref() {
                 Some(b) => DeviceList::sign(signer, &keys.handle_proof, now.max(b.revision + 1), b.devices.clone(), b.complete),
                 None => return failed(listed_locked),
             },
