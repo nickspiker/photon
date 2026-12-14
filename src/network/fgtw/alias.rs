@@ -275,7 +275,12 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
             crate::log("ALIAS: no person key in the fleet's space; minted one here");
         }
         // Sent when the space changed, whenever fgtw.org's copy does not yet hold the person key under the current key (a push that failed after an earlier re-seal here is sent again), and whenever its SELF is not ours.
-        if s.changed || !remote_current || self_behind || converted_here {
+        // A rotation that landed while this settle ran (its pull and its eggs take seconds): the key this settle was started with is no longer the fleet's, and a space pushed under it would put fgtw.org's copy back under a key the fleet has left. The push waits for the settle the rotation itself asks for (FLEET_KEY_MOVED).
+        let still_current = vault.read_addr(&crate::storage::vault_key("fleet_key", vault_seed)).ok().flatten().is_some_and(|b| b.as_slice() == fleet_key.as_slice());
+        if !still_current {
+            crate::log("ALIAS: the fleet key moved while this settle ran; nothing is pushed under the key it started with, and the next settle seals under the new one");
+        }
+        if still_current && (s.changed || !remote_current || self_behind || converted_here) {
             let sealed = fgtw::space::seal(&space.to_doc(now)?, handle_proof, fleet_key)?;
             match with_seed!(|t| fgtw::client::push_space(t, handle_proof, signer, &sealed)) {
                 Ok(()) => remote_current = true,
@@ -289,9 +294,14 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
     // Every change hits the vault: the merged space is this device's copy from now on.
     vault.write_addr(&space_addr(identity_seed), &space.to_doc(now)?).map_err(|e| format!("space write: {e}"))?;
     // fgtw.org holds the person key under the current key: the keys left behind are let go.
+    // Only the keys this settle started with are let go, and only while the key it sealed under is still the fleet's: the list is read again, since a rotation during the settle adds the key it replaced, and writing the list empty from the copy read at the start threw that key away while fgtw.org's space was still sealed under it.
     if remote_current && !priors.is_empty() {
-        crate::log_err!(vault.write_addr(&prior_addr(vault_seed), &[]), "let go of the fleet keys a rotation left behind");
-        crate::logf!("ALIAS: the person key is sealed under the current fleet key at fgtw.org; {} key(s) a rotation left behind let go", priors.len());
+        let now_current = vault.read_addr(&crate::storage::vault_key("fleet_key", vault_seed)).ok().flatten().is_some_and(|b| b.as_slice() == fleet_key.as_slice());
+        if now_current {
+            let kept: Vec<u8> = prior_fleet_keys(&vault, vault_seed).into_iter().filter(|k| !priors.contains(k)).flatten().collect();
+            crate::log_err!(vault.write_addr(&prior_addr(vault_seed), &kept), "let go of the fleet keys a rotation left behind");
+            crate::logf!("ALIAS: the person key is sealed under the current fleet key at fgtw.org; {} key(s) a rotation left behind let go, {} kept that a rotation added meanwhile", priors.len(), kept.len() >> 5);
+        }
     }
 
     let alias = fgtw::alias::seed(&person_key, &fgtw::alias::PHOTON_DEVELOPER, &fgtw::alias::PHOTON_OPTION);
