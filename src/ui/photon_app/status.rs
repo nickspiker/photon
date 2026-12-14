@@ -6137,10 +6137,18 @@ impl PhotonApp {
             self.core.take_space_push(sealed, sender);
         }
         for (sealed, sender) in fstate_pushes_after {
-            // An alias sibling's state is sealed under the alias's state key (a ferros Photon holds no fleet key); a member sibling's under the fleet key.
+            // An alias sibling's state is sealed under the pair secret our sibling ceremony made with it (a ferros Photon holds no fleet key); a member sibling's under the fleet key.
             let fleet = self.core.fleet_members_held();
-            let alias_key = self.core.alias_sibling_root(&sender, &fleet).and(self.core.photon_keys.as_ref().map(|k| k.alias_state_key()));
-            let Some(key) = alias_key.or_else(|| self.core.fleet_key_cached()) else {
+            let key = if self.core.alias_sibling_root(&sender, &fleet).is_some() {
+                let pair = self.core.alias_seal_key(&sender, b"fstate");
+                if pair.is_none() {
+                    crate::logf!("FLEET: state from alias sibling {} arrived before our pair secret with it; its next push carries it again", crate::fp(&sender));
+                }
+                pair
+            } else {
+                self.core.fleet_key_cached()
+            };
+            let Some(key) = key else {
                 crate::logf!("FLEET: state from sibling {} arrived before our fleet key — the next push or online edge carries it again", crate::fp(&sender));
                 continue;
             };

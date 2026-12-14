@@ -594,6 +594,8 @@ impl PhotonApp {
         for d in fresh.iter().copied() {
             self.core.owe_alias_chains(d);
             self.core.addr_book_push(Some(d), "its pair secret was read here");
+            // And our fleet state, which seals under that secret and so could not go before it.
+            self.core.fleet_state_push(Some(d));
         }
         if !fresh.is_empty() {
             // A pair key read is a key edge: a fetch no device could open may find one now.

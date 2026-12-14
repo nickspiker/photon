@@ -2852,7 +2852,8 @@ impl super::app_core::Core {
             Some(sib) => crate::logf!("FLEET: our state ({} B, {} roster entr(ies)) to sibling {}", sealed.len(), state.roster.len(), crate::fp(&sib)),
             None => crate::logf!("FLEET: our state ({} B, {} roster entr(ies)) to every live sibling", sealed.len(), state.roster.len()),
         }
-        // A sibling Photon outside the fleet (ferros's, PHOTON.md M3) holds no fleet key and could not open that seal ("arrived before our fleet key", the Pro, 2026-11-17): it gets the same state sealed under the alias's state key, which every Photon of the person's holds.
+        // A sibling Photon outside the fleet (ferros's, PHOTON.md M3) holds no fleet key and could not open that seal: it gets the same state sealed under the pair secret our sibling ceremony made with it (alias_seal_key), as every other frame to it is.
+        // Until 2026-12-14 it went under a key hashed from the alias, which every Photon of the person's held and nobody else; with the person key derived from the identity (docs/identity-anchor.md) the alias is a name a handle-knower can compute, so nothing seals under it. A sibling with no pair secret yet gets the state when one is read (drain of the pair read).
         let fleet = self.fleet_members_held();
         let alias_sibs: Vec<[u8; 32]> = self
             .contacts
@@ -2861,12 +2862,6 @@ impl super::app_core::Core {
             .filter_map(|c| c.device_key())
             .filter(|d| only.is_none_or(|o| o == *d) && self.alias_sibling_root(d, &fleet).is_some())
             .collect();
-        let alias_frame = self
-            .photon_keys
-            .as_ref()
-            .filter(|_| !alias_sibs.is_empty())
-            .and_then(|k| crate::network::fgtw::fleet::seal_fstate(&state, &k.alias_state_key()).ok())
-            .and_then(|s| crate::network::fgtw::protocol::build_fstate_push_vsf(&hp, &s, kp.secret.as_bytes()).ok());
         if alias_sibs.is_empty() {
             self.dispatch_frame_to_sibling(frame, only);
             return;
@@ -2876,8 +2871,13 @@ impl super::app_core::Core {
                 continue;
             }
             if alias_sibs.contains(&sib) {
-                if let Some(f) = alias_frame.clone() {
-                    crate::logf!("FLEET: our state to alias sibling {} under the alias's state key", crate::fp(&sib));
+                let Some(pair_key) = self.alias_seal_key(&sib, b"fstate") else {
+                    crate::logf!("FLEET: our state waits for alias sibling {}: no pair secret with it yet", crate::fp(&sib));
+                    continue;
+                };
+                let alias_frame = crate::network::fgtw::fleet::seal_fstate(&state, &pair_key).ok().and_then(|s| crate::network::fgtw::protocol::build_fstate_push_vsf(&hp, &s, kp.secret.as_bytes()).ok());
+                if let Some(f) = alias_frame {
+                    crate::logf!("FLEET: our state to alias sibling {} under our pair secret", crate::fp(&sib));
                     self.dispatch_frame_to_sibling(f, Some(sib));
                 }
             } else {
