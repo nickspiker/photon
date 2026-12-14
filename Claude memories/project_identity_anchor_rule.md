@@ -21,3 +21,11 @@ OPEN, his to answer: the assurance level a ferros kind states before PIPE (he sa
 **How to apply:** nothing is built. It is a flag day (a new kind is malformed to builds that do not know it), ordered with the ferros session: the kind in fgtw, every platform and the worker knowing it, ferros stating it, then the refusal. No op goes on the owner's chain while the fleet key split of 2026-12-13 stands.
 Android's papers (a StrongBox key, docs/one-identity.md "Plate and papers") are designed and not built; today's Android key is BLAKE3(Widevine id ‖ certificate ‖ ANDROID_ID).
 Related: [[project_android_widevine_plate]], [[project_one_identity]], [[feedback_device_root_never_salted]], [[feedback_fgtw_out_of_photon]].
+
+**Owner's priorities and further direction, 2026-12-14 (design talk after the fleet key split, [[project_fleet_key_split_2026_12_13]]):**
+- "I care about two things at the most, sybill and getting our shit back. if my buddy has it, likely I'll get my shit back. The chances of me having a single device and my buddy having a single device and us both losing it is slim."
+- "I also agree with any key minting, not rotation-update should notify and let them accept/reject."
+- "ideally we focus on the ferros/wateo use case."
+- On deriving the person key from the identity so it cannot be lost: "Hmm, I guess that makes sense", then asked about a custodian signature beside the member's and how a secret is then stored. NOT a firm decision yet; I proposed: the person key derived (a name, no secrecy claimed), authority from a member's or the custodian quorum's signature, real secrets only in device keys and the fleet key, and a key chain in the fan-out (the old fleet key sealed under the new one, one direction, so a locked-out device gains nothing; he asked that lockout be respected).
+- Sole-device reset (papers destroyed, plate survives): he does not care much which rule; I proposed plate + handle re-admission shown to contacts, custodian-gated once custodians exist.
+Open questions I put to him the same day are in the conversation, not here; record his answers when they come.
