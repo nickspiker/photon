@@ -101,9 +101,39 @@ pub fn connect_and_send(addr: SocketAddr, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// Async TCP send for PT fallback (fully async, no blocking) No external framing - VSF header contains L (file length)
+/// ferros: the same whole-file send over the ip server's client TCP (platform/ferros_http.rs's connection), on a blocking thread since each step is a call the ip server holds.
+/// The data goes into the connection's send buffer, the connection is watched until it has opened (a refusal or no answer is this send's error, so the caller's next fallback runs), and the close after it is a FIN behind the data. Outbound only: the ip server does not listen.
 #[cfg(target_os = "ferros")]
-pub async fn send_tcp(_data: &[u8], _addr: SocketAddr) -> std::io::Result<()> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no TCP on ferros yet"))
+pub async fn send_tcp(data: &[u8], addr: SocketAddr) -> std::io::Result<()> {
+    use crate::platform::ferros_http::Conn;
+    let data = data.to_vec();
+    let sent = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let (family, address) = match addr.ip().to_canonical() {
+            std::net::IpAddr::V4(v4) => {
+                let mut a = [0u8; 16];
+                a[..4].copy_from_slice(&v4.octets());
+                (4u8, a)
+            }
+            std::net::IpAddr::V6(v6) => (6u8, v6.octets()),
+        };
+        let conn = Conn::open(family, address, addr.port())?;
+        conn.send_all(&data)?;
+        // Ten seconds for the connection to open, the other platforms' connect budget; the ip server answers sooner on a refusal.
+        let mut nothing = Vec::new();
+        let mut seen = 1u8;
+        loop {
+            match conn.recv(10, &mut nothing)? {
+                2 | 3 => return Ok(()),
+                4 => return Err("the connection failed (refused, reset, or unanswered)".to_string()),
+                5 => return Err("the connection is gone".to_string()),
+                state if state == seen => return Err("the connection did not open in time".to_string()),
+                state => seen = state,
+            }
+        }
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "the TCP send's thread ended"))?;
+    sent.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
 }
 
 #[cfg(not(target_os = "ferros"))]
