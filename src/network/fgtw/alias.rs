@@ -1,5 +1,5 @@
 //! Photon's alias, where Photon carries FGTW (the desktop and Android; ferros's kernel hands it in): ferros docs/PHOTON.md "Photon's own key: the migration", steps 1 and 2.
-//! The person key is found in the fleet's space or, the first time anywhere, minted (fgtw::person::settle, the one decision ferros's identity service makes too); Photon's alias derives from it with the same constants the kernel uses (fgtw::alias::PHOTON_*), so every device of the person's holds the same alias.
+//! The person key is derived from the identity seed (fgtw::person::derived, the one derivation ferros's kernel makes too; owner 2026-12-14, docs/identity-anchor.md); Photon's alias derives from it with the same constants the kernel uses (fgtw::alias::PHOTON_*), so every Photon of the person's holds the same alias.
 //! This device then signs the binding ("this alias speaks for this person in Photon") as a fleet member with every egg, and makes sure its own key is in the alias's device list at fgtw.org, so the person's other Photons (a ferros one among them) take it as theirs.
 //! Nothing moves on disk here: PhotonKeys carries the identity seed as `legacy_seed`, so every vault address stays where it was until this device speaks the alias.
 //! Blocking: run off the UI thread.
@@ -137,29 +137,11 @@ pub fn merge_space(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof
     }
     Ok(changed)
 }
-/// The independent sources a first person key is minted from (fgtw::person::mint takes at least two): the OS's generator, the timing of this thread's own work, and this device's secret with the clock.
-fn eggs(device_secret: &[u8; 32]) -> Vec<Vec<u8>> {
-    use rand::RngCore;
-    let mut os = vec![0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut os);
-    let mut jitter = blake3::Hasher::new_derive_key("photon 2026-11-14 person key egg: timing");
-    let mut prev = std::time::Instant::now();
-    for _ in 0..(1 << 10) {
-        let now = std::time::Instant::now();
-        jitter.update(&(now - prev).as_nanos().to_le_bytes());
-        prev = now;
-    }
-    let mut device = blake3::Hasher::new_derive_key("photon 2026-11-14 person key egg: device");
-    device.update(device_secret);
-    device.update(&crate::network::time_base::now_osc().to_le_bytes());
-    vec![os, jitter.finalize().as_bytes().to_vec(), device.finalize().as_bytes().to_vec()]
-}
-
-/// Settle the person key and the alias, sign the binding, and put this device in the alias's device list.
-/// `fleet_key` opens the fleet's space; `vault_seed` addresses the fleet keys a rotation left behind on this device ([`keep_prior_fleet_key`]), under which the person key and the space are found too, and the person key is sealed again under `fleet_key`; `signer` is this device's full bundle (every egg the chain says it holds).
-/// Err when the person key cannot be had: fgtw.org did not answer and no key is held (never minted on a pull that did not complete), the key is sealed under a fleet key this device does not hold, or the chain is not held.
+/// Settle the alias, sign the binding, and put this device in the alias's device list.
+/// `fleet_key` opens the fleet's space, which carries the person's SELF and what their other holders keep in it; `vault_seed` addresses the fleet keys a rotation left behind on this device ([`keep_prior_fleet_key`]), under which an older copy of the space still opens.
+/// Err when the space does not seal or the chain is not held; the person key itself cannot fail, being derived.
 /// `own_local` is the person's own name and avatar pin as this Photon holds them (its fleet settings), each with the stamp it was set at: the newer of each and the space's SELF goes into the space, and the answer carries SELF back for the app to take where it is the newer (the owner, 2026-11-26: the identity manager keeps the person's preferred name and avatar for every kist).
-pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u8; 32], fleet_key: &[u8; 32], signer: &SigningBundle, device_secret: &[u8; 32], kept: &Kept, own_local: &[(fgtw::profile::Field, Vec<u8>, i64)]) -> Result<AliasReady, String> {
+pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u8; 32], fleet_key: &[u8; 32], signer: &SigningBundle, _device_secret: &[u8; 32], kept: &Kept, own_local: &[(fgtw::profile::Field, Vec<u8>, i64)]) -> Result<AliasReady, String> {
     let vault = crate::storage::device_vault().ok_or("no vault")?;
     let me = signer.keypair().public.to_bytes();
     let now = crate::network::time_base::now_osc();
@@ -186,111 +168,84 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
         },
         None => fgtw::space::Space::new(),
     };
-    // What this device held before the fleet spoke: its key and mint stamp, under the current fleet key or one a rotation left here, so a fleet-key change re-seals rather than waits, and a space without the fact gets it back.
-    let held = keys.iter().find_map(|k| match fgtw::person::find(&space, handle_proof, k) {
-        fgtw::person::Found::Key { key, minted, .. } => Some((key, minted)),
-        _ => None,
-    });
+    // The person key is derived from the identity (fgtw::person::derived; owner, 2026-12-14): nothing of it is read from the space, so a space this device cannot open no longer costs it its alias.
+    let person_key = fgtw::person::derived(identity_seed);
     let pulled = with_seed!(|t| fgtw::client::pull_space(t, handle_proof));
-    // Whether fgtw.org's own copy already holds the person key under the current fleet key: then the keys left behind have done their work.
+    // Whether fgtw.org's copy is sealed under the current fleet key, as found or as pushed below: then the keys a rotation left behind have done their work.
     let mut remote_current = false;
-    // fgtw.org's SELF as it answered (None while it did not answer), so a SELF it lacks is pushed even when the person key needs nothing.
+    // fgtw.org's SELF as it answered (None while it did not answer), so a SELF it lacks is pushed.
     let mut remote_self = None;
+    // Whether fgtw.org's copy must be replaced whatever else changed: it was converted, it reads under no version, or it opens under no key held here.
+    let mut replace = false;
     let heard = match &pulled {
-        // fgtw.org's copy is sealed under a key this device does not hold. It used to end the settle here, and since the push that would replace the copy comes after, a copy left under a key no live device holds was never replaced: every settle of every device stopped at it, and a device that reads the space from fgtw.org (ferros's identity service at its first pull) waited for ever (the owner's Pro, 2026-12-13; the copy under f1bbedcb, the fleet on 51796f2f).
-        // The copy is passed over, as if fgtw.org held none, only when both hold: this device holds the person key itself, and the fleet key here is the one the published fan-out carries now (so this device is not the one behind a rotation). Its own space then goes up in the copy's place below.
-        Ok(Some(sealed)) if keys.iter().all(|k| fgtw::space::open(sealed, handle_proof, k).is_err()) => {
-            let ours = fgtw::fanout::fleet_key_fingerprint(fleet_key);
-            let published = with_seed!(|t| fgtw::client::fetch_fanout_full(t, handle_proof));
-            let current = matches!(&published, Ok(Some(f)) if f.kfp == ours);
-            if held.is_none() || !current {
-                // Which of the two keeps this device waiting, on the device only: the copy's key, ours, the fan-out's, and whether the person key is held under any of this device's keys.
-                crate::logf!("ALIAS: fgtw.org's space is sealed under fleet key {}; this device holds {} ({} more a rotation left behind), the published fan-out carries {}, and the person key is {} here: waiting for a device that can replace the copy", hex::encode(&sealed.kfp[..4]), hex::encode(&ours[..4]), priors.len(), match &published { Ok(Some(f)) => hex::encode(&f.kfp[..4]), Ok(None) => "none".to_string(), Err(_) => "no answer".to_string() }, if held.is_some() { "held" } else { "not held" });
-                // Each key held, by its fingerprint, and what opening the copy under it said: a key whose fingerprint is the copy's and still does not open it is a different fault from a key not held.
-                for k in &keys {
-                    crate::logf!("ALIAS: a fleet key held here, fingerprint {}: fgtw.org's copy under it: {}", hex::encode(&fgtw::fanout::fleet_key_fingerprint(k)[..4]), fgtw::space::open(sealed, handle_proof, k).err().unwrap_or_else(|| "opens".to_string()));
-                }
-                return Err("fgtw.org's space opens under no fleet key this device holds".into());
-            }
-            crate::logf!("ALIAS: fgtw.org's space is sealed under fleet key {}, which this device does not hold; the published fan-out's key is the one held here ({}) and the person key is held, so this device's space replaces that copy", hex::encode(&sealed.kfp[..4]), hex::encode(&ours[..4]));
-            remote_self = Some([None, None]);
-            true
-        }
-        Ok(Some(sealed)) => {
-            let doc = keys.iter().find_map(|k| fgtw::space::open(sealed, handle_proof, k).ok()).ok_or("fgtw.org's space opens under no fleet key this device holds")?;
-            match space_from_doc(&doc, &kk) {
-                Ok((remote, converted)) => {
-                    if converted {
-                        crate::log("ALIAS: fgtw.org's space converted from version 0 — the person key carried; the version 1 document is pushed back");
-                        converted_here = true;
+        Ok(Some(sealed)) => match keys.iter().find_map(|k| fgtw::space::open(sealed, handle_proof, k).ok()) {
+            Some(doc) => {
+                match space_from_doc(&doc, &kk) {
+                    Ok((remote, converted)) => {
+                        if converted {
+                            crate::log("ALIAS: fgtw.org's space converted from version 0; the version 1 document is pushed back");
+                            converted_here = true;
+                        }
+                        remote_current = !converted && sealed.kfp == fgtw::fanout::fleet_key_fingerprint(fleet_key);
+                        remote_self = Some(self_of(&remote, &kk));
+                        space.merge(remote);
                     }
-                    // A converted copy counts as not current at fgtw.org whatever key seals it: fgtw.org still holds the old document until the push below.
-                    remote_current = !converted && matches!(fgtw::person::find(&remote, handle_proof, fleet_key), fgtw::person::Found::Key { .. });
-                    remote_self = Some(self_of(&remote, &kk));
-                    space.merge(remote);
+                    // fgtw.org holds a copy that reads under neither version: read as none, so the settle goes on and replaces it with a version 1 document.
+                    Err(e) => {
+                        crate::logf!("ALIAS: fgtw.org's space (version {}) does not read under version 1 — as if it held none ({})", fgtw::space::version_of(&doc).unwrap_or(0), e);
+                        remote_self = Some([None, None]);
+                        replace = true;
+                    }
                 }
-                // fgtw.org holds a copy that reads under neither version: read as none, so the settle goes on and replaces it with a version 1 document.
-                Err(e) => {
-                    crate::logf!("ALIAS: fgtw.org's space (version {}) does not read under version 1 — as if it held none ({})", fgtw::space::version_of(&doc).unwrap_or(0), e);
-                    remote_self = Some([None, None]);
-                }
+                true
             }
-            true
-        }
+            // A copy sealed under a key this device does not hold. Until 2026-12-14 the settle ended here, before the push that would replace the copy, so a copy left under a key no device kept was never replaced (the owner's fleet: the copy under f1bbedcb, every device on 51796f2f). It is passed over only when the fleet key here is the one the published fan-out carries, so a device behind a rotation never overwrites a newer copy with its own.
+            None => {
+                let ours = fgtw::fanout::fleet_key_fingerprint(fleet_key);
+                let published = with_seed!(|t| fgtw::client::fetch_fanout_full(t, handle_proof));
+                let current = matches!(&published, Ok(Some(f)) if f.kfp == ours);
+                crate::logf!(
+                    "ALIAS: fgtw.org's space is sealed under fleet key {}; this device holds {} ({} more a rotation left behind) and the published fan-out carries {}: {}",
+                    hex::encode(&sealed.kfp[..4]),
+                    hex::encode(&ours[..4]),
+                    priors.len(),
+                    match &published { Ok(Some(f)) => hex::encode(&f.kfp[..4]), Ok(None) => "none".to_string(), Err(_) => "no answer".to_string() },
+                    if current { "this device's space replaces that copy" } else { "this device is behind the fan-out, so the copy is left alone" }
+                );
+                if current {
+                    remote_self = Some([None, None]);
+                    replace = true;
+                }
+                current
+            }
+        },
         Ok(None) => {
             remote_self = Some([None, None]);
+            replace = true;
             true
         }
         Err(e) => {
-            // The seed down: a fleet of this one device mints its person key here with no fork to fear; any other waits for a sibling's space (space_push) or the seed, since two devices minting apart would fork the key (owner 2026-11-29).
-            let sole = held_chain(handle_proof).and_then(|c| c.fold().ok()).is_some_and(|m| m == [me]);
-            if sole && held.is_none() {
-                crate::logf!("ALIAS: fgtw.org's space did not answer ({}); this device is its fleet's only member, so the person key is settled here", e);
-                remote_self = Some([None, None]);
-                true
-            } else {
-                crate::logf!("ALIAS: fgtw.org's space did not answer ({}); the held person key only, nothing minted", e);
-                false
-            }
+            crate::logf!("ALIAS: fgtw.org's space did not answer ({}); the space kept here is used and nothing is pushed", e);
+            false
         }
     };
     self_into_space(&mut space, &kk, &me, own_local);
     let self_behind = remote_self.as_ref().is_some_and(|r| *r != self_of(&space, &kk));
-    let person_key = if heard {
-        let s = fgtw::person::settle(&mut space, handle_proof, fleet_key, held.as_ref().map(|(k, m)| (k, *m)), || eggs(device_secret), now, &me)?;
-        let key = match s.what {
-            fgtw::person::Settled::Opened { key, .. } | fgtw::person::Settled::Minted { key, .. } => key,
-            fgtw::person::Settled::Resealed { .. } => {
-                crate::log("ALIAS: the person key was sealed under a fleet key a rotation left behind; sealed again under the current one");
-                held.map(|(k, _)| k).ok_or("resealed a key not held")?
-            }
-            fgtw::person::Settled::WaitingElsewhere { id, .. } => {
-                // On the device only: which person fact, against how many keys, so a stranded fact shows in this device's log (ferros docs/IDENTITY-SPACE.md).
-                crate::logf!("ALIAS: person fact {}… opens under none of this device's {} fleet key(s) (the current one and {} a rotation left behind)", hex::encode(&id[..4]), keys.len(), priors.len());
-                return Err("the person key is sealed under a fleet key this device does not hold; waiting for a device that does".into());
-            }
-            fgtw::person::Settled::NoEgg => return Err("the person key could not be minted: too few eggs".into()),
-        };
-        if matches!(s.what, fgtw::person::Settled::Minted { .. }) {
-            crate::log("ALIAS: no person key in the fleet's space; minted one here");
-        }
-        // Sent when the space changed, whenever fgtw.org's copy does not yet hold the person key under the current key (a push that failed after an earlier re-seal here is sent again), and whenever its SELF is not ours.
-        // A rotation that landed while this settle ran (its pull and its eggs take seconds): the key this settle was started with is no longer the fleet's, and a space pushed under it would put fgtw.org's copy back under a key the fleet has left. The push waits for the settle the rotation itself asks for (FLEET_KEY_MOVED).
+    if heard {
+        // A rotation that landed while this settle ran (its pull takes seconds): the key this settle was started with is no longer the fleet's, and a space pushed under it would put fgtw.org's copy back under a key the fleet has left. The push waits for the settle the rotation itself asks for (FLEET_KEY_MOVED).
         let still_current = vault.read_addr(&crate::storage::vault_key("fleet_key", vault_seed)).ok().flatten().is_some_and(|b| b.as_slice() == fleet_key.as_slice());
         if !still_current {
             crate::log("ALIAS: the fleet key moved while this settle ran; nothing is pushed under the key it started with, and the next settle seals under the new one");
         }
-        if still_current && (s.changed || !remote_current || self_behind || converted_here) {
+        // Sent when fgtw.org's copy must be replaced, when it is not yet under the current key (a push that failed earlier is sent again), and whenever its SELF is not ours.
+        if still_current && (replace || !remote_current || self_behind || converted_here) {
             let sealed = fgtw::space::seal(&space.to_doc(now)?, handle_proof, fleet_key)?;
             match with_seed!(|t| fgtw::client::push_space(t, handle_proof, signer, &sealed)) {
                 Ok(()) => remote_current = true,
                 Err(e) => crate::logf!("ALIAS: the space's push to fgtw.org failed ({}); kept here, sent again at the next settle", e),
             }
         }
-        key
-    } else {
-        held.map(|(k, _)| k).ok_or("no person key held, and fgtw.org did not answer")?
-    };
+    }
     // Every change hits the vault: the merged space is this device's copy from now on.
     vault.write_addr(&space_addr(identity_seed), &space.to_doc(now)?).map_err(|e| format!("space write: {e}"))?;
     // fgtw.org holds the person key under the current key: the keys left behind are let go.
@@ -300,7 +255,7 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
         if now_current {
             let kept: Vec<u8> = prior_fleet_keys(&vault, vault_seed).into_iter().filter(|k| !priors.contains(k)).flatten().collect();
             crate::log_err!(vault.write_addr(&prior_addr(vault_seed), &kept), "let go of the fleet keys a rotation left behind");
-            crate::logf!("ALIAS: the person key is sealed under the current fleet key at fgtw.org; {} key(s) a rotation left behind let go, {} kept that a rotation added meanwhile", priors.len(), kept.len() >> 5);
+            crate::logf!("ALIAS: the space is sealed under the current fleet key at fgtw.org; {} key(s) a rotation left behind let go, {} kept that a rotation added meanwhile", priors.len(), kept.len() >> 5);
         }
     }
 
