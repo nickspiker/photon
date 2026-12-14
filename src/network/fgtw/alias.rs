@@ -206,6 +206,10 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
             if held.is_none() || !current {
                 // Which of the two keeps this device waiting, on the device only: the copy's key, ours, the fan-out's, and whether the person key is held under any of this device's keys.
                 crate::logf!("ALIAS: fgtw.org's space is sealed under fleet key {}; this device holds {} ({} more a rotation left behind), the published fan-out carries {}, and the person key is {} here: waiting for a device that can replace the copy", hex::encode(&sealed.kfp[..4]), hex::encode(&ours[..4]), priors.len(), match &published { Ok(Some(f)) => hex::encode(&f.kfp[..4]), Ok(None) => "none".to_string(), Err(_) => "no answer".to_string() }, if held.is_some() { "held" } else { "not held" });
+                // Each key held, by its fingerprint, and what opening the copy under it said: a key whose fingerprint is the copy's and still does not open it is a different fault from a key not held.
+                for k in &keys {
+                    crate::logf!("ALIAS: a fleet key held here, fingerprint {}: fgtw.org's copy under it: {}", hex::encode(&fgtw::fanout::fleet_key_fingerprint(k)[..4]), fgtw::space::open(sealed, handle_proof, k).err().unwrap_or_else(|| "opens".to_string()));
+                }
                 return Err("fgtw.org's space opens under no fleet key this device holds".into());
             }
             crate::logf!("ALIAS: fgtw.org's space is sealed under fleet key {}, which this device does not hold; the published fan-out's key is the one held here ({}) and the person key is held, so this device's space replaces that copy", hex::encode(&sealed.kfp[..4]), hex::encode(&ours[..4]));
