@@ -317,6 +317,37 @@ pub struct Joined {
     pub self_locked: bool,
 }
 
+/// A member's word for a list from outside this process (ferros: the identity service on the same device, which is the fleet member there; std/photon sets this to its facets call). None where Photon is itself the member.
+static VOUCHER: std::sync::Mutex<Option<Box<dyn Fn(&DeviceList, &[u8; 32]) -> Option<fgtw::alias_devices::Vouch> + Send>>> = std::sync::Mutex::new(None);
+
+/// Set who vouches for this Photon's device lists when it is no fleet member itself.
+pub fn set_voucher(f: Box<dyn Fn(&DeviceList, &[u8; 32]) -> Option<fgtw::alias_devices::Vouch> + Send>) {
+    if let Ok(mut g) = VOUCHER.lock() {
+        *g = Some(f);
+    }
+}
+
+/// `list` with a fleet member's word for it (fgtw alias_devices::Vouch; the alias's own signature proves nothing since the person key is derived, docs/identity-anchor.md): this device's own when the chain lists it as a member, else whoever [`set_voucher`] named.
+/// With neither, the list goes out as the alias signed it and every reader and the worker refuse it; the log says so.
+fn vouched(list: DeviceList, keys: &PhotonKeys, device: &[u8; 32], chain: &fgtw::fleet::MembershipBlob) -> DeviceList {
+    let alias_key = fgtw::alias::ed25519_public(&keys.alias);
+    if chain.is_member(device) {
+        if let Some(signer) = super::fleet::installed_signer_for(device) {
+            return list.vouched(signer, chain.declared_mask(device), &alias_key);
+        }
+        crate::log("ALIAS: this device is a fleet member with no signer installed; its device list goes out with no member's word and will be refused");
+        return list;
+    }
+    let word = VOUCHER.lock().ok().and_then(|g| g.as_ref().and_then(|f| f(&list, &alias_key)));
+    match word {
+        Some(v) => DeviceList { vouch: Some(v), ..list },
+        None => {
+            crate::log("ALIAS: no fleet member vouched for this device list (this Photon is no member and nobody answered for it); it will be refused until one does");
+            list
+        }
+    }
+}
+
 /// fgtw.org's slot, its list checked against `chain` for its signature (not its locks: this is the holder that prunes them), with the sign-outs it carries: Ok(None) when fgtw.org holds none or one that is not the person's, Err when fgtw.org did not answer.
 fn fetch_signed_slot(keys: &PhotonKeys, chain: &fgtw::fleet::MembershipBlob) -> Result<Option<(DeviceList, Vec<SignOut>, bool)>, String> {
     match with_seed!(|t| fgtw::client::fetch_alias_slot(t, &keys.handle_proof)) {
@@ -398,6 +429,7 @@ pub fn join_list(keys: &PhotonKeys, device: &[u8; 32], kept: &Kept) -> Joined {
             },
             None => return Joined { list: fetched.map(|l| (keys.binding.clone(), l)), signouts, listed_locked, self_locked: false },
         };
+        let next = vouched(next, keys, device, &chain);
         let carried = fgtw::alias_devices::carried(&signouts, &next);
         let left = base.as_ref().map_or(0, |l| l.devices.iter().filter(|d| drops.contains(d)).count());
         match with_seed!(|t| fgtw::client::publish_alias_slot(t, &keys.binding, &next, &carried, now)) {
@@ -430,6 +462,7 @@ pub fn leave_list(keys: &PhotonKeys, device_key: &impl fgtw::pq::FleetSigner, ke
         let Some(next) = DeviceList::revised(Some(&held), &signer, &keys.handle_proof, &[], &out, now) else {
             return Ok(());
         };
+        let next = vouched(next, keys, &device, &chain);
         let mut signouts = all_signouts(&fetched_signouts, &kept.signouts);
         signouts.push(SignOut::sign(device_key, &keys.handle_proof, next.revision));
         let carried = fgtw::alias_devices::carried(&signouts, &next);

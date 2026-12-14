@@ -294,7 +294,7 @@ pub fn install_device_signer(signer: DeviceSigner) {
 }
 
 /// The signer to use for `device_pubkey`: the installed one when it IS that device, else `None`.
-fn installed_signer_for(device_pubkey: &[u8; 32]) -> Option<&'static DeviceSigner> {
+pub(crate) fn installed_signer_for(device_pubkey: &[u8; 32]) -> Option<&'static DeviceSigner> {
     DEVICE_SIGNER.get().filter(|s| s.keypair().public.to_bytes() == *device_pubkey)
 }
 
