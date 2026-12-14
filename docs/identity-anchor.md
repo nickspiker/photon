@@ -1,0 +1,123 @@
+# Identity anchors, the derived person key, and mints
+
+Status: DESIGN, 2026-12-14. Nothing here is built. Decisions are the owner's, each dated; where a line is a proposal it says so.
+Readers: whoever builds this in fgtw, the worker (fgtw-bootstrap), Photon and the ferros identity service. All four must build the same rules, and it lands as one flag day.
+
+## Why
+
+Two things went wrong at once in December 2026.
+
+- The owner's fleet rotated its fleet key and the person key was left sealed under a key no device kept. Photon on ferros, which runs on the alias alone, has had no identity since (`Claude memories/project_fleet_key_split_2026_12_13.md`).
+- Sybil resistance rested on plates that nothing required and that ferros did not state at all.
+
+The owner's two priorities, 2026-12-14: "sybill and getting our shit back".
+
+## The rules
+
+### 0. One identity per piece of real hardware
+
+Owner, 2026-12-14: "to mint or hold an identity, it must cost actual dollars, chickens, whatever, some actual cost you have to buy a real piece of hardware and you only get to mint one per that thing. assume also that the user is honest."
+
+- **An anchor** is a device bound to hardware such that reinstalling or resetting the software cannot produce a fresh one.
+- **To mint**, the founding device must be an anchor.
+- **To hold**, an identity keeps at least one anchor among its members: a removal or departure that would leave none is refused.
+- **To join**, any device may, anchor or not.
+- **One anchor, one identity**: an anchor that has minted or joined one identity is refused by another (the worker's existing plate gate).
+- **Existing identities with no anchor are grandfathered** (owner, 2026-12-14): they keep working and are not minted again.
+- **The device's word is taken for now.** No proof of the plate is demanded; a proven plate is a later kind with a higher price, not a gate.
+
+### 1. What anchors, by platform
+
+| Platform | Anchors? | What it states |
+|---|---|---|
+| ferros | yes | a variant of its own with no plate bytes: its kernel-held key is both plate and papers (owner: "the ferros device would be the only one exempted from plate and papers since it has neither. No public plate and no forgetfulness.") |
+| Android | yes | Widevine plate, as today |
+| PC with a TPM | yes | TPM endorsement key plate, as today |
+| Mac | yes | a plate from the hardware UUID (`IOPlatformUUID`) and the signing certificate; today it states none (owner corrected this 2026-12-14: "macs do have an actual plate") |
+| PC without a TPM | no | joins only: `machine-id` and `MachineGuid` reset with a reinstall, and the firmware UUID needs root on Linux |
+
+In Rust the device's anchor is a typed choice, not an optional plate beside a kind number (owner: "the Rust variants, not user settings"): a plated device with its plate and source, a ferros device, or none.
+The variant rides Genesis, Add and Declare, as plate and kind do today ("coverage is prolly fine").
+
+### 2. Trust is a price
+
+Owner, 2026-12-14: trust is quantified as the ferros clock quantifies its sources (ferros `docs/TIME.md`, "The costs, reasoned"): "money = human control / time".
+
+- A weight is a price in dollars written as a power of two; the price of a thing is its cheapest route.
+- The chain records the **kind**. The **price** is looked up from one table in fgtw, each entry with its reason, corrected when someone brings a figure.
+- For Sybil the price that counts is **one more anchor**, which is the retail price of the cheapest device that carries that kind, not the cost of breaking one.
+- The root refuses on facts only (no anchor at a mint, an anchor already another identity's, a plate reported lost or locked). Price is shown and used at the point of use: a friend's accept prompt, reputation, anything handing out a scarce resource, a person's own floor for strangers.
+- An identity's price: its best anchor once (a person's devices do not add), plus each independent friend who accepted it.
+
+The table itself is not written yet. The time table's figure for one person (2^10) and for taking a person's own device (2^16) carry over.
+
+### 3. The person key is derived
+
+Owner, 2026-12-14: "Yes on the deriving person key form identity."
+
+- The person key becomes a derivation of the identity seed. It cannot be lost, and a device that attests recomputes it. It restores "the identity never dies".
+- It is therefore **not a secret**: whoever knows the handle can compute it, and from it every alias's private key. The alias becomes a stable name for the person in one app.
+- **Consequence 0:** nothing an alias signs is trusted on the alias's signature alone. The alias's device list must also carry a current fleet member's signature, checked against the chain (the binding already does). Custodians co-sign where no member is left; that part is stubbed for now (owner: "we stub out whatever we need from the custodians part").
+- **Consequence 1:** nothing is sealed under an alias-derived key. Real secrets live in device keys and in the fleet key.
+
+Audit of Photon, 2026-12-14, by reading:
+- Frames between alias siblings (chain sync, history pages, the address book) already seal under the pair secret their sibling ceremony made. Unaffected.
+- **Fleet state to an alias sibling seals under `alias_state_key`**, hashed from the alias (devices.rs, the seal; status.rs, the open). This must move to the pair secret.
+- `sibling_root` is mixed into an alias sibling's ceremony and pong seal. Member siblings mix the identity seed there today, which is as derivable, so this is no worse than the member case; the ceremony's own secrets do not depend on it.
+- `messenger_root` from the alias is used only on ferros, for addresses in a vault the kernel already seals. Unaffected.
+- The contacts backup is keyed by the identity seed and the fleet key together. Unaffected.
+
+### 4. The fleet key carries its past
+
+Proposed 2026-12-14; the owner asked only that a lockout be respected.
+
+Each fan-out carries the fleet key it replaced, sealed under the new one. A device holding the current key can then open anything sealed under an older one, and nothing depends on a device remembering old keys.
+It runs one way: a locked-out device never gets the new key, so it reads nothing forward; it keeps only the old key it already had.
+With the person key derived this is no longer what protects the alias, but it is what keeps fleet state and the identity space readable across a rotation.
+
+### 5. Mints, and who accepts them
+
+Owner, 2026-12-14: "any key minting, not rotation-update should notify and let them accept/reject", and a friend's accept is the gate.
+
+- **A mint** is a claim to an identity that no live device of that identity signed: founding it, a sole device returning under a new key, a custodian supersession.
+- **An update** is silent: a member adding a device, a device re-keyed while a sibling is alive to re-add it, a fleet key rotation.
+- Each friend's device checks a mint against what it has pinned and prompts, with the evidence: the same hardware or different, the anchor's kind and price, whether custodians co-signed, whether an old device objects.
+- Until a friend accepts, nothing changes for that friend. On accept the friend re-pins, the two re-key, and the friend hands back the shared history.
+- **Getting it back** (owner: "all other devices, friends included"): every conversation is held by its other party, so friends are sources for history and the contact list. No friend holds a secret or a copy of the fleet key. Settings, drafts and notes to self are held by nobody else.
+
+### 6. A sole device, stolen
+
+Owner, 2026-12-14, to the combination below: "I'd say we do it that way."
+
+- **Challenge on claim.** A competing mint makes the device still in the chain prove the handle again. Without it its objection lapses and its session ends. An edge, not a timer.
+- **Lock on accept.** A mint names the plate it replaces as lost; a friend who accepts stops answering that device, and the worker marks the plate locked.
+- **A voucher by default.** The first contact or two vouch for the person unless they say no (the first-run steps). Stubbed with the custodians.
+- **A contested claim says so**: friends see that two devices claim the person.
+- What remains: a thief with the only device and the handle, whom only people can tell from the owner.
+
+## Migration
+
+The alias changes once for everyone, since the person key changes. No contact has been told an alias: the rotation has a reader and no sender.
+
+- The worker holds each person's alias device list under the old alias and refuses another. It needs a member-signed way to move to the derived one.
+- Photon on ferros keys its vault from the alias: each ferros Photon refills from its person's devices.
+- Other ferros kists that were handed an alias: whether any keyed data by it is the ferros session's to say.
+- Person facts in every kept identity space are retired; both Photon and the ferros identity service must stop reading them and must never mint one.
+- Android's papers (a StrongBox key) are not part of this: Android stays on its present key (owner's focus is ferros and Wāteo).
+
+## Order of work
+
+0. fgtw: the anchor variants, the derived person key, the member co-signature on the alias's device list, the fan-out's carried key, the mint claim and its accept, the price table.
+1. The worker: the anchor rules at the root, the alias list's move, the kinds recorded.
+2. Photon: fleet state to an alias sibling under the pair secret, the Mac's plate, the prompts (wording in fgtw's text, sixteen languages).
+3. The ferros identity service: the same rules, built by the ferros session against step 0.
+4. One release if the code allows (owner: "ideally one release"); readers first if it does not.
+
+Nothing is added to the owner's chain before the fleet key split is healed, which the derived person key does.
+
+## Open
+
+- The price table's entries.
+- The exact shape of the custodian stub.
+- Whether a ferros kist other than Photon keyed data by its alias.
+- How the worker's alias list moves: one signed record, or a re-put that the derived alias makes valid by construction.
