@@ -2135,11 +2135,11 @@ async fn run_checker(
                                     crate::logf!("PIPE: ← {}B envelope from {} → {}B inner (injecting)", data.len(), hex::encode(&sender_key[..4]), inner.len());
                                     crate::network::fgtw::relay::note_alive(&sender_key);
                                     // The bounded wait of the other platforms: a dispatcher that has not drained in 5 s costs this frame, never the pipe.
-                                    match rt.block_on(tokio::time::timeout(std::time::Duration::from_secs(5), inject_tx_pipe.send((inner, RELAY_ADDR)))) {
-                                        Ok(Ok(())) => {}
+                                    match inject_from_thread(&rt, &inject_tx_pipe, (inner, RELAY_ADDR)) {
+                                        Some(true) => {}
                                         // The receiver is gone: the whole status task is ending.
-                                        Ok(Err(_)) => return,
-                                        Err(_) => crate::logf!("PIPE: inject backpressure — dispatcher hasn't drained in 5s, {}B frame from {} dropped", data.len(), hex::encode(&sender_key[..4])),
+                                        None => return,
+                                        Some(false) => crate::logf!("PIPE: inject backpressure — dispatcher hasn't drained in 5s, {}B frame from {} dropped", data.len(), hex::encode(&sender_key[..4])),
                                     }
                                 }
                                 None => crate::logf!("PIPE: ← {}B dropped — not a valid signed relay envelope", data.len()),
@@ -6222,6 +6222,39 @@ fn parse_pt_vsf_fields(bytes: &[u8]) -> Option<(String, Vec<(String, vsf::VsfTyp
         ParsedPtPacket::Section { name, fields, .. } => Some((name, fields)),
         ParsedPtPacket::HeaderOnly { .. } => None, // Can't convert header-only to named fields
     }
+}
+
+/// A frame handed into the receive loop's channel from a plain thread (ferros's relay pipe), waiting at most five seconds for room: Some(true) handed over, Some(false) no room in time, None when the receiver is gone.
+/// The timeout is made INSIDE the block: tokio builds its timer where `timeout` is called, and called as `block_on`'s argument that is the calling thread, outside every runtime, which panics "there is no reactor running" (the Pro, 2026-12-13 15:57:48, at the first relayed frame, 14 s after launch).
+#[cfg(any(target_os = "ferros", test))]
+fn inject_from_thread(rt: &tokio::runtime::Handle, tx: &tokio::sync::mpsc::Sender<(Vec<u8>, SocketAddr)>, item: (Vec<u8>, SocketAddr)) -> Option<bool> {
+    match rt.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(5), tx.send(item)).await }) {
+        Ok(Ok(())) => Some(true),
+        Ok(Err(_)) => None,
+        Err(_) => Some(false),
+    }
+}
+
+/// The pipe's thread hands a frame to a current-thread runtime's receive loop, as ferros's relay pipe does, and it arrives.
+#[cfg(test)]
+#[test]
+fn a_plain_thread_injects_into_the_receive_loop() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(Vec<u8>, SocketAddr)>(1);
+    let (handle_tx, handle_rx) = std::sync::mpsc::channel();
+    let (got_tx, got_rx) = std::sync::mpsc::channel();
+    let looping = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        handle_tx.send(rt.handle().clone()).unwrap();
+        rt.block_on(async move {
+            let first = rx.recv().await;
+            got_tx.send(first.map(|(b, _)| b)).unwrap();
+        });
+    });
+    let rt = handle_rx.recv().unwrap();
+    let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
+    assert_eq!(inject_from_thread(&rt, &tx, (vec![7, 8, 9], addr)), Some(true));
+    assert_eq!(got_rx.recv().unwrap(), Some(vec![7, 8, 9]));
+    looping.join().unwrap();
 }
 
 #[cfg(test)]
