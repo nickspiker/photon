@@ -121,10 +121,35 @@ Nothing is added to the owner's chain before the fleet key split is healed, whic
 - The exact shape of the custodian stub.
 - Whether a ferros kist other than Photon keyed data by its alias.
 - How the worker's alias list moves: one signed record, or a re-put that the derived alias makes valid by construction.
-- **What names a ferros anchor** (the ferros session, 2026-12-14). The variant has no plate bytes, so the worker can only hold the device's public key to refuse a second identity from the same device. ferros's destroy renews the device secret, so unless the stated value comes from the ira (the die), a reset ferros device is a fresh anchor and rule 0 is false for it. Proposed: the variant carries an ira-derived public value. The owner's to decide.
+
 
 ## Settled with the ferros session, 2026-12-14
 
 - No kist but Photon keys stored data by its alias, so the one-time alias change touches Photon alone.
 - The derivation takes the identity seed and a context and nothing else, so the ferros kernel can derive the person key itself at unlock; the hand-in from the identity service, and every wait on it, goes.
 - The fan-out re-carries the whole past (one key a rotation, each sealed under the new one), not just the key it replaced: one object, no walk back thru older fan-outs, and the worker keeps only the latest as now.
+
+## The ferros anchor (owner, 2026-12-14)
+
+The ferros session pointed out that with no plate bytes the worker could only hold the device's public key, which ferros's destroy renews, so a reset ferros device would be a fresh anchor.
+Owner: "However you want to do it and whatever you want to call it. Point is, in ferros since it's not printed where everyone and their dog can read it, we assume it's legitimately private, like the papers but it also does not change, thus needs to be a distinct Rust type."
+
+So the ferros variant carries one value: the public half of a key the kernel derives from the ira (the die's own secret) under a fixed context. It is private in origin as papers are, and unchanging as a plate is; a reset does not move it. Being a key, it can later answer a challenge, which is how the variant becomes proven when PIPE lands.
+
+## Proposed shapes (mine, 2026-12-14; to be agreed with the ferros session before landing)
+
+```rust
+/// What binds a device to its hardware, as the device states it.
+pub enum Anchor {
+    /// Nothing a reinstall cannot renew: a PC with no TPM, or an op from before anchors.
+    None,
+    /// A public name the hardware carries: Widevine, a TPM's endorsement key, a Mac's hardware UUID.
+    Plate { plate: [u8; 32], source: PlateSource },
+    /// A ferros device: the public half of the key its kernel derives from the die's secret.
+    Ferros { key: [u8; 32] },
+}
+```
+
+- On the wire the two carrying variants are told apart by their VSF type marker, never by position: a plate stays `hb` with its source beside it, the ferros key is a key type.
+- A new op version carries it on Genesis, Add and Declare, and the binding request carries it under both signatures as the plate is today; older builds read such an op as malformed, which is the flag day.
+- The person key: `blake3::derive_key(<one dated context string>, identity_seed)`, taking nothing else, so the ferros kernel derives it at unlock.
