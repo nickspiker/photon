@@ -121,3 +121,10 @@ Nothing is added to the owner's chain before the fleet key split is healed, whic
 - The exact shape of the custodian stub.
 - Whether a ferros kist other than Photon keyed data by its alias.
 - How the worker's alias list moves: one signed record, or a re-put that the derived alias makes valid by construction.
+- **What names a ferros anchor** (the ferros session, 2026-12-14). The variant has no plate bytes, so the worker can only hold the device's public key to refuse a second identity from the same device. ferros's destroy renews the device secret, so unless the stated value comes from the ira (the die), a reset ferros device is a fresh anchor and rule 0 is false for it. Proposed: the variant carries an ira-derived public value. The owner's to decide.
+
+## Settled with the ferros session, 2026-12-14
+
+- No kist but Photon keys stored data by its alias, so the one-time alias change touches Photon alone.
+- The derivation takes the identity seed and a context and nothing else, so the ferros kernel can derive the person key itself at unlock; the hand-in from the identity service, and every wait on it, goes.
+- The fan-out re-carries the whole past (one key a rotation, each sealed under the new one), not just the key it replaced: one object, no walk back thru older fan-outs, and the worker keeps only the latest as now.
