@@ -197,6 +197,19 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
     // fgtw.org's SELF as it answered (None while it did not answer), so a SELF it lacks is pushed even when the person key needs nothing.
     let mut remote_self = None;
     let heard = match &pulled {
+        // fgtw.org's copy is sealed under a key this device does not hold. It used to end the settle here, and since the push that would replace the copy comes after, a copy left under a key no live device holds was never replaced: every settle of every device stopped at it, and a device that reads the space from fgtw.org (ferros's identity service at its first pull) waited for ever (the owner's Pro, 2026-12-13; the copy under f1bbedcb, the fleet on 51796f2f).
+        // The copy is passed over, as if fgtw.org held none, only when both hold: this device holds the person key itself, and the fleet key here is the one the published fan-out carries now (so this device is not the one behind a rotation). Its own space then goes up in the copy's place below.
+        Ok(Some(sealed)) if keys.iter().all(|k| fgtw::space::open(sealed, handle_proof, k).is_err()) => {
+            let ours = fgtw::fanout::fleet_key_fingerprint(fleet_key);
+            let published = with_seed!(|t| fgtw::client::fetch_fanout_full(t, handle_proof));
+            let current = matches!(&published, Ok(Some(f)) if f.kfp == ours);
+            if held.is_none() || !current {
+                return Err("fgtw.org's space opens under no fleet key this device holds".into());
+            }
+            crate::logf!("ALIAS: fgtw.org's space is sealed under fleet key {}, which this device does not hold; the published fan-out's key is the one held here ({}) and the person key is held, so this device's space replaces that copy", hex::encode(&sealed.kfp[..4]), hex::encode(&ours[..4]));
+            remote_self = Some([None, None]);
+            true
+        }
         Ok(Some(sealed)) => {
             let doc = keys.iter().find_map(|k| fgtw::space::open(sealed, handle_proof, k).ok()).ok_or("fgtw.org's space opens under no fleet key this device holds")?;
             match space_from_doc(&doc, &kk) {

@@ -626,6 +626,8 @@ pub enum StatusUpdate {
     AliasListPushed { handle_proof: [u8; 32], doc: Vec<u8>, sender_pubkey: DevicePubkey },
     /// A fleet sibling handed us the identity space sealed under the fleet key (`space_push`): the UI opens it and merges it into its own.
     SpacePushed { handle_proof: [u8; 32], sealed: fgtw::space::Sealed, sender_pubkey: DevicePubkey },
+    /// A fleet device asks for our copy of the identity space (`space_want`, which ferros's identity service sends while it holds no person key): the UI answers it with a `space_push`.
+    SpaceWanted { handle_proof: [u8; 32], sender_pubkey: DevicePubkey },
     /// A sibling asks for our copy of friend `who`'s avatar (`avatar_want`).
     AvatarWanted {
         handle_proof: [u8; 32],
@@ -909,7 +911,7 @@ impl StatusUpdate {
             StatusUpdate::BindReqFrame { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::FanoutReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::FleetStatePushed { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
-            StatusUpdate::AliasListPushed { sender_pubkey, .. } | StatusUpdate::SpacePushed { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
+            StatusUpdate::AliasListPushed { sender_pubkey, .. } | StatusUpdate::SpacePushed { sender_pubkey, .. } | StatusUpdate::SpaceWanted { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::FleetChainReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::RotationReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::ReleaseTold { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
@@ -3184,6 +3186,17 @@ async fn run_checker(
                                     StatusUpdate::FleetStatePushed { handle_proof, sealed, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) },
                                     &event_proxy_recv,
                                 );
+                                continue;
+                            }
+                            // The identity space among our own devices, whole in one datagram: ferros's identity service sends its push so, over the relay, and asks for ours with a `space_want`. Until 2026-12-14 only a reassembled transfer was read as a space_push and the ask was read by nothing, so a ferros device whose fgtw.org copy would not open waited on siblings that never answered (the Pro, "unparsed datagram ... got 'space_push'" and "'space_want'" on the desktop).
+                            if let Ok((handle_proof, sealed, sender_pubkey)) = crate::network::fgtw::protocol::parse_space_push_vsf(msg_bytes) {
+                                packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
+                                send_status_update(&status_tx_recv, StatusUpdate::SpacePushed { handle_proof, sealed, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
+                                continue;
+                            }
+                            if let Ok((handle_proof, _digest, sender_pubkey)) = crate::network::fgtw::protocol::parse_space_want_vsf(msg_bytes) {
+                                packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
+                                send_status_update(&status_tx_recv, StatusUpdate::SpaceWanted { handle_proof, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                 continue;
                             }
                             // A friend's avatar among our own devices: the ask, and a small answer (a large one arrives reassembled, above).

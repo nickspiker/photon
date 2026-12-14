@@ -371,6 +371,7 @@ impl PhotonApp {
                 StatusUpdate::FleetStatePushed { .. } => "FleetStatePushed",
                 StatusUpdate::AliasListPushed { .. } => "AliasListPushed",
                 StatusUpdate::SpacePushed { .. } => "SpacePushed",
+                StatusUpdate::SpaceWanted { .. } => "SpaceWanted",
                 StatusUpdate::AvatarWanted { .. } => "AvatarWanted",
                 StatusUpdate::AvatarGiven { .. } => "AvatarGiven",
                 StatusUpdate::AddrBookReceived { .. } => "AddrBookReceived",
@@ -4641,6 +4642,12 @@ impl PhotonApp {
                 StatusUpdate::SpacePushed { handle_proof, sealed, sender_pubkey } => {
                     if self.core.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)) {
                         spaces_after.push((sealed, sender_pubkey.key));
+                    }
+                }
+                // A device of ours asks for the space: answered to it alone, sealed under the fleet key, which only a member opens (space_push sends to members only). The asker's digest is not compared; a copy it already holds merges to nothing there.
+                StatusUpdate::SpaceWanted { handle_proof, sender_pubkey } => {
+                    if self.core.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && !c.locked_out && c.knows_device(&sender_pubkey.key)) {
+                        self.core.space_push(Some(sender_pubkey.key), "it asked for it");
                     }
                 }
                 // A friend's avatar among our own devices: only a live sibling of ours asks or answers.

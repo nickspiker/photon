@@ -2534,6 +2534,11 @@ pub fn parse_space_push_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], fgtw::space::
     fgtw::protocol::parse_space_push(vsf_bytes)
 }
 
+/// Parse + verify a `space_want`, a fleet device asking for our copy of the space: (handle proof, the asker's own copy's digest, the asker).
+pub fn parse_space_want_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32], [u8; 32]), String> {
+    fgtw::protocol::parse_space_want(vsf_bytes)
+}
+
 /// Build a `chain_pull_miss` — the negative answer to a `chain_pull`: this sibling holds NO chains for the token. The requester re-keys only when EVERY live sibling has answered miss; a sibling that has the chains never sends this (it re-pushes instead).
 pub fn build_chain_pull_miss_vsf(
     conversation_token: &[u8; 32],
