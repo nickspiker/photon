@@ -153,3 +153,10 @@ pub enum Anchor {
 - On the wire the two carrying variants are told apart by their VSF type marker, never by position: a plate stays `hb` with its source beside it, the ferros key is a key type.
 - A new op version carries it on Genesis, Add and Declare, and the binding request carries it under both signatures as the plate is today; older builds read such an op as malformed, which is the flag day.
 - The person key: `blake3::derive_key(<one dated context string>, identity_seed)`, taking nothing else, so the ferros kernel derives it at unlock.
+
+## From the ferros session, 2026-12-14
+
+- The kernel can derive the anchor key on both boards (`ira.rs` `derive(context)`); its context by the kernel's habit: "ferros 2026-12-14 anchor key v0", not final until in code.
+- Handing the public half to the identity service is a new kernel op, and signing a challenge with it a second; both small, not built.
+- **"Does not change" has one exception.** The ira is an interim today, per board and versioned, and a change to a board's source set re-keys everything derived from it; PIPE will be such a change. So a ferros anchor survives every reset and reinstall but not a change of the ira itself. Without a way for an anchor to name its successor, every ferros device becomes a new anchor the day PIPE lands, and the one-anchor rule refuses its own identity.
+- Proposed (the ferros session's, and I agree): an op in which the old anchor key signs the anchor that replaces it, made at the moment the device holds both. It goes in the op set now even if nothing sends it yet. The owner's to confirm.
