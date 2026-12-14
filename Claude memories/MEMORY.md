@@ -99,6 +99,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [Pipe auth](project_pipe_auth.md) — 2026-11-18 relay pipes prove the device key; unsigned window OPEN; 4-step checklist before closing
 - [vault seed stretch](project_vault_seed_stretch.md) — BUILT 2026-12-01 as the domain key's root in the capsule slot
 - [ferros media latency](project_ferros_media_latency.md) — OWNER DIRECTION 2026-11-24: waves+beams on ferros, near-zero latency, no fallbacks, design up front with ferros, benchmark + iterate
+- [Identity anchor rule](project_identity_anchor_rule.md) — DECIDED 2026-12-14: plate to mint, one anchored member always, unplated may join; ferros its own kind; not built
 - [ferros kist warrant](project_ferros_kist_warrant.md) — each published ferros capsule needs a warrant; send its hash to the ferros session
 - [ferros capsule deploy HOLD](project_ferros_capsule_deploy_hold.md) — Pro clear, 8a not (pre-374cb1ba); owner shipped v159 with the capsule anyway 2026-11-28; delete once the 8a is reflashed
 - [vault domain separation](project_vault_domain_separation.md) — STAGE 1 BUILT 2026-12-01 (kete domain key + atomic in-place conversion, CSTV-02 root in the capsule slot, device-scope salt); grants, shared user domain, chip salts, ferros minting OPEN; field test pending
