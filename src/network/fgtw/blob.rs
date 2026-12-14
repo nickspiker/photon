@@ -667,13 +667,9 @@ fn parse_inbox_events(blob: &[u8]) -> Vec<FleetInboxEvent> {
 }
 
 /// Download a blob from FGTW storage (blocking version)
-#[cfg(target_os = "ferros")]
-pub fn get_blob_blocking(_storage_key: &str) -> Result<Option<Vec<u8>>, BlobError> {
-    unreachable_from_ferros()
-}
-
-#[cfg(not(target_os = "ferros"))]
+/// ferros reads too, over plain HTTP: a blob's address is its capability and its bytes are sealed, so the read needs no membership (a contact's scoped avatar, ui/avatar_scoped.rs, is two of these).
 pub fn get_blob_blocking(storage_key: &str) -> Result<Option<Vec<u8>>, BlobError> {
+    #[cfg(not(target_os = "ferros"))]
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()
@@ -688,17 +684,25 @@ pub fn get_blob_blocking(storage_key: &str) -> Result<Option<Vec<u8>>, BlobError
         .build()
         .map_err(|e| BlobError::Network(format!("Build VSF: {}", e)))?;
 
-    let response = client
-        .post(FGTW_URL)
-        .header("Content-Type", "application/octet-stream")
-        .body(vsf_bytes)
-        .send()
-        .map_err(|e| BlobError::Network(format!("GET request failed: {}", e)))?;
-
-    let status = response.status();
-    let bytes = response
-        .bytes()
-        .map_err(|e| BlobError::Network(format!("Failed to read blob: {}", e)))?;
+    #[cfg(not(target_os = "ferros"))]
+    let (transport_ok, status, bytes) = {
+        let response = client
+            .post(FGTW_URL)
+            .header("Content-Type", "application/octet-stream")
+            .body(vsf_bytes)
+            .send()
+            .map_err(|e| BlobError::Network(format!("GET request failed: {}", e)))?;
+        let status = response.status();
+        let bytes = response
+            .bytes()
+            .map_err(|e| BlobError::Network(format!("Failed to read blob: {}", e)))?;
+        (status.is_success(), status.to_string(), bytes.to_vec())
+    };
+    #[cfg(target_os = "ferros")]
+    let (transport_ok, status, bytes) = {
+        let (status, bytes) = crate::network::http::seed_post_plain(&vsf_bytes).map_err(|e| BlobError::Network(format!("GET request failed: {e}")))?;
+        ((200..300).contains(&status), status.to_string(), bytes)
+    };
 
     if fgtw::client::is_error(&bytes, "not_found") {
         return Ok(None);
@@ -706,7 +710,7 @@ pub fn get_blob_blocking(storage_key: &str) -> Result<Option<Vec<u8>>, BlobError
     if let Some((reason, detail)) = fgtw::client::error_frame(&bytes) {
         return Err(BlobError::ServerError(format!("{reason}: {detail}")));
     }
-    if !status.is_success() {
+    if !transport_ok {
         return Err(BlobError::ServerError(format!("transport {}", status)));
     }
 
