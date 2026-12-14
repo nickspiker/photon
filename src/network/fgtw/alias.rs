@@ -421,7 +421,8 @@ pub fn leave_list(keys: &PhotonKeys, device_key: &impl fgtw::pq::FleetSigner, ke
     let now = crate::network::time_base::now_osc();
     let signer = fgtw::alias::bundle(&keys.alias);
     for _ in 0..2 {
-        let Some((held, fetched_signouts)) = fetch_signed_slot(keys, &chain)? else {
+        // A list under another alias is signed again without this device like any other: `revised` signs with ours.
+        let Some((held, fetched_signouts, _ours)) = fetch_signed_slot(keys, &chain)? else {
             return Ok(());
         };
         let mut out = drops.clone();
