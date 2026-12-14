@@ -2074,11 +2074,15 @@ async fn run_checker(
         let spawned = std::thread::Builder::new().name("relay-pipe".into()).spawn(move || {
             let path = format!("/pipe?dev={our_dev_hex}");
             crate::logf!("PIPE: relay pipe task started (dev {}...), a plain socket on port 80", &our_dev_hex[..8]);
+            // Opens that failed in a row: the wait before the next doubles with each, from 4 s to 256 s, and a network edge ends it at once.
+            let mut failures: u32 = 0;
             loop {
+                let generation = crate::platform::ferros_net::network_generation();
                 match Socket::open(crate::network::http::SEED_HOST, 80, &path, crate::network::fgtw::relay::RELAY_FRAME_LIMIT) {
                     Ok(mut ws) => {
                         crate::log("PIPE: connected — relay is a live socket now");
                         crate::network::wfd::set_relay_reachable(true);
+                        failures = 0;
                         let mut last_inbound = std::time::Instant::now();
                         loop {
                             // 45 s a wait, as the other platforms ping; a wait that runs out is the keepalive's tick.
@@ -2142,11 +2146,15 @@ async fn run_checker(
                             }
                         }
                     }
-                    Err(e) => crate::logf!("PIPE: connect failed: {} — retrying", e),
+                    Err(e) => {
+                        failures += 1;
+                        crate::logf!("PIPE: connect failed: {} — the next try at a network edge, or in {} s", e, 1u64 << (failures + 2).min(8));
+                    }
                 }
                 crate::network::wfd::set_relay_reachable(false);
-                // The other platforms' five seconds before the pipe is opened again.
-                std::thread::sleep(Duration::from_secs(5));
+                // No polling (the ferros owner, 2026-11-10): the pipe is opened again on the network's edge (a route come or gone, the ip server's flags). The deadline beside it is for the one thing no edge tells, fgtw.org itself coming back: 4 s after a pipe that was up, doubling with each failed open to 256 s.
+                // WHY the min: the shift's amount must stay under the counter's width, and past 2^8 seconds the wait stops growing.
+                crate::platform::ferros_net::wait_network_edge(generation, Duration::from_secs(1u64 << (failures + 2).min(8)));
             }
         });
         crate::log_err!(spawned.map(|_| ()), "the relay pipe's thread");

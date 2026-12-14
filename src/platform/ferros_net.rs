@@ -252,6 +252,9 @@ fn watcher() {
         let all = flags != w.flags;
         if all {
             NET_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // Whoever waits on the edge itself (`wait_network_edge`) is woken with it; the lock is taken so a waiter between its check and its wait cannot miss this.
+            drop(NET_EDGE.0.lock());
+            NET_EDGE.1.notify_all();
         }
         w.flags = flags;
         for p in w.ports.iter_mut().filter(|p| all || named.contains(&p.port)) {
@@ -265,6 +268,28 @@ fn watcher() {
 
 /// How many times the ip server's flags have changed (a route come or gone, a person back): the app reads it as its network edge, a join owed to fgtw.org tried again on it (photon_app/alias.rs).
 static NET_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The edge's own wait: a thread parks here until the flags change, with no look of its own.
+static NET_EDGE: (Mutex<()>, std::sync::Condvar) = (Mutex::new(()), std::sync::Condvar::new());
+
+/// Park until the network's generation is no longer `seen` (a route came or went), or `at_most` has passed; the generation then. No polling: the watcher thread's own held WATCH is what wakes this.
+pub fn wait_network_edge(seen: u64, at_most: std::time::Duration) -> u64 {
+    let until = std::time::Instant::now() + at_most;
+    let Ok(mut held) = NET_EDGE.0.lock() else {
+        return network_generation();
+    };
+    loop {
+        let now = network_generation();
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if now != seen || left.is_zero() {
+            return now;
+        }
+        match NET_EDGE.1.wait_timeout(held, left) {
+            Ok((g, _)) => held = g,
+            Err(_) => return network_generation(),
+        }
+    }
+}
 
 /// The network's generation: changes exactly when the ip server's flags do.
 pub fn network_generation() -> u64 {
