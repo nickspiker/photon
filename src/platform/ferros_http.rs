@@ -22,7 +22,8 @@ pub fn post(host: &str, port: u16, path: &str, content_type: &str, body: &[u8]) 
     let mut request = format!("POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
     request.extend_from_slice(body);
     conn.send_all(&request)?;
-    conn.reply()
+    // The request's size rides a failure: a reply that never comes reads differently for a request the server holds whole and for one it is still waiting on the rest of.
+    conn.reply().map_err(|e| format!("{e} (after a {} byte request, {} of it body)", request.len(), body.len()))
 }
 
 /// `host`'s address from the ip server's resolver: (family, address with IPv4 in its first 4 bytes).
