@@ -100,6 +100,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [vault seed stretch](project_vault_seed_stretch.md) — BUILT 2026-12-01 as the domain key's root in the capsule slot
 - [ferros media latency](project_ferros_media_latency.md) — OWNER DIRECTION 2026-11-24: waves+beams on ferros, near-zero latency, no fallbacks, design up front with ferros, benchmark + iterate
 - [Fleet key split 2026-12-13](project_fleet_key_split_2026_12_13.md) — OPEN: space sealed under f1bbedcb, no holder found; person key unreachable; never mint past it
+- [Fleet where verb](project_fleet_where_verb.md) — 2026-12-14: sibling address lookup for RustDesk on the control socket, then pt riding; not built
 - [Identity anchor rule](project_identity_anchor_rule.md) — DECIDED 2026-12-14: plate to mint, one anchored member always, unplated may join; ferros its own kind; not built
 - [ferros kist warrant](project_ferros_kist_warrant.md) — each published ferros capsule needs a warrant; send its hash to the ferros session
 - [ferros capsule deploy HOLD](project_ferros_capsule_deploy_hold.md) — Pro clear, 8a not (pre-374cb1ba); owner shipped v159 with the capsule anyway 2026-11-28; delete once the 8a is reflashed
