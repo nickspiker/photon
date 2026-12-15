@@ -353,6 +353,8 @@ pub fn our_plate() -> (Option<[u8; 32]>, u8) {
     let (plate, source) = tohu::device::plate_with_source();
     let kind = match source {
         PlateSource::File => plate::FILE,
+        // A Mac states its hardware UUID's plate (tohu, 2026-12-15) and so anchors (docs/identity-anchor.md); a firmware fact with no plate read is the old kind, which anchors nothing.
+        PlateSource::Firmware if plate.is_some() => plate::MAC,
         PlateSource::Firmware => plate::FIRMWARE,
         PlateSource::Widevine => plate::WIDEVINE,
         PlateSource::Tpm => plate::TPM_EK,
