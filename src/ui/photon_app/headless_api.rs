@@ -60,6 +60,7 @@ pub fn parse_reply(bytes: &[u8]) -> Result<Reply, String> {
     Ok(Reply { ok, msg, items: sections.into_iter().filter(|s| s.name != REPLY_SECTION).collect() })
 }
 
+#[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
 fn reply_doc(ok: bool, msg: &str, items: Vec<(&str, Vec<(String, VsfType)>)>) -> Vec<u8> {
     let mut head = vec![f("ok", uint(ok as u64))];
     if !msg.is_empty() {
@@ -73,12 +74,14 @@ fn reply_doc(ok: bool, msg: &str, items: Vec<(&str, Vec<(String, VsfType)>)>) ->
     doc.build().expect("reply document builds")
 }
 
+#[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
 fn refuse(msg: &str) -> Vec<u8> {
     reply_doc(false, msg, Vec::new())
 }
 
 /// The device remote control switch (Security page, handle-gated, off on a new device) covers the command socket: with it off only `status` answers, so a process running as this user reads no contact and no message and sends nothing.
 /// `status` stays open because it is how a person at the terminal learns why the rest is refused.
+#[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
 fn switch_allows(verb: Option<u64>, remote_control_on: bool) -> Result<(), &'static str> {
     if remote_control_on || verb == Some(verb::STATUS) {
         Ok(())
@@ -88,6 +91,7 @@ fn switch_allows(verb: Option<u64>, remote_control_on: bool) -> Result<(), &'sta
 }
 
 /// A request document, read: the typed fields of its `cmd` section.
+#[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
 struct Request {
     verb: Option<u64>,
     to: Option<String>,
@@ -96,6 +100,7 @@ struct Request {
 }
 
 /// Verify and read a request. The refusal is the words the client is shown.
+#[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
 fn decode_request(request: &[u8]) -> Result<Request, &'static str> {
     let sections = crate::storage::record::verified_sections(request, None).map_err(|_| "request is not a verified VSF document")?;
     let cmd = sections.iter().find(|s| s.name == CMD_SECTION).map(Rec).ok_or("request has no cmd section")?;
@@ -113,6 +118,7 @@ impl PhotonApp {
         }
     }
 
+    #[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
     fn run_headless_command(&mut self, request: &[u8]) -> Vec<u8> {
         let req = match decode_request(request) {
             Ok(r) => r,
@@ -132,6 +138,7 @@ impl PhotonApp {
     }
 
     /// Where the launch flow stands, in words for a person at a terminal.
+    #[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
     fn launch_words(&self) -> String {
         match &self.state {
             AppState::Launch(LaunchState::Fresh) => "nobody is attested on this device: attest in Photon's window, where auto-attest on reboot can also be turned on".into(),
@@ -146,6 +153,7 @@ impl PhotonApp {
         }
     }
 
+    #[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
     fn cmd_status(&self) -> Vec<u8> {
         let mut msg = format!("{}; attested: {}, remote control: {}, contacts: {}", self.launch_words(), if tohu::session().is_some() { "yes" } else { "no" }, if self.core.bridge_shell { "on" } else { "off" }, self.core.contacts.len());
         msg.push_str(&format!("; unsent: {}", self.core.pending_sends.len()));
@@ -154,6 +162,7 @@ impl PhotonApp {
 
 }
 
+#[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
 impl super::app_core::Core {
     fn cmd_contacts(&self) -> Vec<u8> {
         let items = self
@@ -226,6 +235,7 @@ impl super::app_core::Core {
 
 impl PhotonApp {
 
+    #[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
     fn cmd_send(&mut self, to: Option<&str>, text: Option<&str>) -> Vec<u8> {
         let ci = match self.core.contact_named(to) {
             Ok(ci) => ci,

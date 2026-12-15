@@ -9,9 +9,11 @@
 use fgtw::phonebook::{key_address, Key, Record, STRIDE};
 use vsf::VsfType;
 
+#[cfg(not(target_os = "ferros"))]
 use crate::network::http::SEED_HTTPS as FGTW_URL;
 
 /// How long a phonebook call may take. Short: this runs on the address-discovery path, where a slow answer is worse than no answer (the caller falls back to gossip/relay, which still works).
+#[cfg(not(target_os = "ferros"))]
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug)]

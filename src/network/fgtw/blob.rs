@@ -2,8 +2,6 @@ use super::fingerprint::Keypair;
 use ed25519_dalek::Signer;
 use vsf::VsfType;
 
-use crate::network::http::SEED_HTTPS as FGTW_URL;
-
 // ============================================================================ Blob Storage API (VSF section-based) ============================================================================
 
 /// Error type for blob operations
@@ -24,6 +22,16 @@ impl std::fmt::Display for BlobError {
             BlobError::ServerError(s) => write!(f, "Server error: {}", s),
         }
     }
+}
+
+/// One POST of a VSF document to the seed (`http::seed_post`: HTTPS everywhere but ferros, plain HTTP there): the status and the answer's bytes, `what` naming the request in a failure.
+fn post(body: Vec<u8>, secs: u64, what: &str) -> Result<(u16, Vec<u8>), BlobError> {
+    crate::network::http::seed_post(body, std::time::Duration::from_secs(secs)).map_err(|e| BlobError::Network(format!("{what} request failed: {e}")))
+}
+
+/// [`post`] from async code.
+async fn post_async(body: Vec<u8>, secs: u64, what: &str) -> Result<(u16, Vec<u8>), BlobError> {
+    crate::network::http::seed_post_async(body, std::time::Duration::from_secs(secs)).await.map_err(|e| BlobError::Network(format!("{what} request failed: {e}")))
 }
 
 /// Build a signed VSF with ke in header and given section
@@ -61,18 +69,6 @@ fn build_signed_blob_vsf(
 /// - timestamp (e): Eagle Time oscillations
 /// - handle_proof (hP): 32-byte handle proof
 /// - data (v'e'): encrypted blob data
-// The blob store is fgtw.org; ferros does not speak to it, so every call below answers with a network error there, the way an unreachable server would.
-#[cfg(target_os = "ferros")]
-fn unreachable_from_ferros<T>() -> Result<T, BlobError> {
-    Err(BlobError::Network("no fgtw.org from ferros".to_string()))
-}
-
-#[cfg(target_os = "ferros")]
-pub async fn put_blob(_storage_key: &str, _data: &[u8], _device_keypair: &Keypair, _handle_proof: &[u8; 32]) -> Result<(), BlobError> {
-    unreachable_from_ferros()
-}
-
-#[cfg(not(target_os = "ferros"))]
 pub async fn put_blob(
     storage_key: &str,
     data: &[u8],
@@ -80,11 +76,6 @@ pub async fn put_blob(
     handle_proof: &[u8; 32],
 ) -> Result<(), BlobError> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| BlobError::Network(format!("Failed to create HTTP client: {}", e)))?;
 
     // Sign the storage key bytes
     let key_bytes = URL_SAFE_NO_PAD
@@ -113,16 +104,9 @@ pub async fn put_blob(
         ],
     )?;
 
-    let response = client
-        .post(FGTW_URL)
-        .header("Content-Type", "application/octet-stream")
-        .body(vsf_bytes)
-        .send()
-        .await
-        .map_err(|e| BlobError::Network(format!("PUT request failed: {}", e)))?;
+    let (status, answer) = post_async(vsf_bytes, 30, "PUT").await?;
 
-    let status = response.status();
-    let body = response.bytes().await.unwrap_or_default();
+    let body = answer;
     if let Some((reason, detail)) = fgtw::client::error_frame(&body) {
         // slot_owned / replay are the ownership rejections the worker sends for blob_put; surface them as Unauthorized, the rest as ServerError.
         return Err(match reason.as_str() {
@@ -130,7 +114,7 @@ pub async fn put_blob(
             _ => BlobError::ServerError(format!("{reason}: {detail}")),
         });
     }
-    if !status.is_success() {
+    if !(200..300).contains(&status) {
         return Err(BlobError::ServerError(format!("transport {}", status)));
     }
     crate::logf!("FGTW: Uploaded blob ({} bytes)", data.len());
@@ -141,17 +125,7 @@ pub async fn put_blob(
 ///
 /// Sends POST / with VSF section "blob_get" containing:
 /// - key (d): base64url storage key
-#[cfg(target_os = "ferros")]
-pub async fn get_blob(_storage_key: &str) -> Result<Option<Vec<u8>>, BlobError> {
-    unreachable_from_ferros()
-}
-
-#[cfg(not(target_os = "ferros"))]
 pub async fn get_blob(storage_key: &str) -> Result<Option<Vec<u8>>, BlobError> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| BlobError::Network(format!("Failed to create HTTP client: {}", e)))?;
 
     // blob_get doesn't need signing — just a minimal VSF with the key
     let vsf_bytes = vsf::VsfBuilder::new()
@@ -163,19 +137,9 @@ pub async fn get_blob(storage_key: &str) -> Result<Option<Vec<u8>>, BlobError> {
         .build()
         .map_err(|e| BlobError::Network(format!("Build VSF: {}", e)))?;
 
-    let response = client
-        .post(FGTW_URL)
-        .header("Content-Type", "application/octet-stream")
-        .body(vsf_bytes)
-        .send()
-        .await
-        .map_err(|e| BlobError::Network(format!("GET request failed: {}", e)))?;
+    let (status, answer) = post_async(vsf_bytes, 30, "GET").await?;
 
-    let status = response.status();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| BlobError::Network(format!("Failed to read blob: {}", e)))?;
+let bytes = answer;
 
     if fgtw::client::is_error(&bytes, "not_found") {
         return Ok(None);
@@ -183,7 +147,7 @@ pub async fn get_blob(storage_key: &str) -> Result<Option<Vec<u8>>, BlobError> {
     if let Some((reason, detail)) = fgtw::client::error_frame(&bytes) {
         return Err(BlobError::ServerError(format!("{reason}: {detail}")));
     }
-    if !status.is_success() {
+    if !(200..300).contains(&status) {
         return Err(BlobError::ServerError(format!("transport {}", status)));
     }
 
@@ -214,12 +178,6 @@ pub async fn get_blob(storage_key: &str) -> Result<Option<Vec<u8>>, BlobError> {
 }
 
 /// Upload a blob to FGTW storage (blocking version)
-#[cfg(target_os = "ferros")]
-pub fn put_blob_blocking(_storage_key: &str, _data: &[u8], _device_keypair: &Keypair, _handle_proof: &[u8; 32]) -> Result<(), BlobError> {
-    unreachable_from_ferros()
-}
-
-#[cfg(not(target_os = "ferros"))]
 pub fn put_blob_blocking(
     storage_key: &str,
     data: &[u8],
@@ -230,11 +188,6 @@ pub fn put_blob_blocking(
 
     #[cfg(feature = "development")]
     crate::log("Cloud: put_blob_blocking: creating HTTP client...");
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| BlobError::Network(format!("Failed to create HTTP client: {}", e)))?;
 
     #[cfg(feature = "development")]
     crate::log("Cloud: put_blob_blocking: signing request...");
@@ -268,28 +221,22 @@ pub fn put_blob_blocking(
     #[cfg(feature = "development")]
     crate::logf!("Cloud: put_blob_blocking: sending blob_put VSF...");
 
-    let response = client
-        .post(FGTW_URL)
-        .header("Content-Type", "application/octet-stream")
-        .body(vsf_bytes)
-        .send()
-        .map_err(|e| BlobError::Network(format!("PUT request failed: {}", e)))?;
+    let (status, answer) = post(vsf_bytes, 30, "PUT")?;
 
     #[cfg(feature = "development")]
     crate::logf!(
         "Cloud: put_blob_blocking: response status {}",
-        response.status()
+        status
     );
 
-    let status = response.status();
-    let body = response.bytes().unwrap_or_default();
+    let body = answer;
     if let Some((reason, detail)) = fgtw::client::error_frame(&body) {
         return Err(match reason.as_str() {
             "slot_owned" | "replay" => BlobError::Unauthorized(format!("{reason}: {detail}")),
             _ => BlobError::ServerError(format!("{reason}: {detail}")),
         });
     }
-    if !status.is_success() {
+    if !(200..300).contains(&status) {
         return Err(BlobError::ServerError(format!("transport {}", status)));
     }
     crate::logf!("FGTW: Uploaded blob ({} bytes)", data.len());
@@ -301,13 +248,6 @@ pub fn put_blob_blocking(
 /// Sends `log_submit`, signed by this device for its identity: the worker files only for a current member of that fleet, or for a device joining it that carries its binding request (`join`). Storing on FGTW instead of on-device is deliberate for now: an outbound HTTPS POST is NAT-immune, so it works exactly where the P2P path is failing, and it needs no USB pull. Each submission is filed by its own time, so this ADDS to a device's log history rather than overwriting.
 /// On ferros Photon is no fleet member (the identity service is): the worker files its log because the person's alias device list names this device (fgtw-bootstrap `alias_gate`), and the POST goes over plain HTTP, the log already sealed.
 pub fn put_log_blocking(log_bytes: &[u8], note: &str, device_keypair: &Keypair, handle_proof: &[u8; 32], join: Option<&super::fleet::BindRequest>) -> Result<(), BlobError> {
-    #[cfg(not(target_os = "ferros"))]
-    let client = reqwest::blocking::Client::builder()
-        // 300s: a capped-at-24MB log on a slow cellular uplink (1 Mbps up ≈ 3+ min) must finish, not die mid-body as "error sending request".
-        .timeout(std::time::Duration::from_secs(300))
-        .build()
-        .map_err(|e| BlobError::Network(format!("Failed to create HTTP client: {}", e)))?;
-
     // Sealed on the client BEFORE it leaves the device, to the maintainer's key: no plaintext on the wire, and the filed blob opens for nobody else, the submitter included.
     let sealed = crate::crypto::log_seal::seal(log_bytes, note, &crate::crypto::log_seal::LOG_KEY_PUBLIC).map_err(|e| BlobError::Network(format!("Log seal: {e}")))?;
     let mut fields = vec![
@@ -328,22 +268,9 @@ pub fn put_log_blocking(log_bytes: &[u8], note: &str, device_keypair: &Keypair, 
     loop {
         let body = super::octopus::member_signed(device_keypair, handle_proof, "log_submit", fields.clone()).map_err(BlobError::Network)?;
         let sent_at = std::time::Instant::now();
-        #[cfg(not(target_os = "ferros"))]
-        let (transport_ok, status, body) = {
-            let response = client
-                .post(FGTW_URL)
-                .header("Content-Type", "application/octet-stream")
-                .body(body)
-                .send()
-                .map_err(|e| BlobError::Network(format!("log_submit request failed: {}", crate::network::http::chain(&e))))?;
-            let status = response.status();
-            (status.is_success(), status.to_string(), response.bytes().unwrap_or_default().to_vec())
-        };
-        #[cfg(target_os = "ferros")]
-        let (transport_ok, status, body) = {
-            let (status, body) = crate::network::http::seed_post_plain(&body).map_err(|e| BlobError::Network(format!("log_submit request failed: {e}")))?;
-            ((200..300).contains(&status), status.to_string(), body)
-        };
+        // 300 s: a capped-at-24MB log on a slow cellular uplink (1 Mbps up is over 3 minutes) must finish, not die mid-body.
+        let (status, body) = post(body, 300, "log_submit")?;
+        let transport_ok = (200..300).contains(&status);
         if let Some((reason, detail)) = fgtw::client::error_frame(&body) {
             if let (Some(server_now), false) = (crate::network::time_base::server_now_from_detail(&detail), retried) {
                 let rtt_osc = (sent_at.elapsed().as_secs_f64() * crate::OSC_PER_SEC as f64) as i64;
@@ -364,18 +291,8 @@ pub fn put_log_blocking(log_bytes: &[u8], note: &str, device_keypair: &Keypair, 
 /// List the submitted logs for a retrieval tag (the pull side of the capability).
 /// Sends `log_list { tag }`; the worker enumerates its `photon-logs/<tag>/` prefix and returns the object keys. Unsigned — presenting the tag (which only the seed-holder can derive) IS the capability, so no device signature is required. `tag` = [`crate::log_retrieval_tag`] of the target identity seed.
 /// `log_delete` — the LastRites sweep for submitted diagnostic logs: delete everything under this identity's retrieval tag (docs/lifecycle.md — the log keyspace is deliberately unlinkable to the handle_proof, so the fleet purge can't reach it; the departing client must). Tag = the capability, same as list/get. Idempotent.
-#[cfg(target_os = "ferros")]
-pub fn log_delete_blocking(_tag: &[u8; 32]) -> Result<(), BlobError> {
-    unreachable_from_ferros()
-}
-
 // LEGACY LOG PULL — MIGRATION-EXPIRES: 2027-02-01: a pre-M6 Photon's logs, filed under a seed-derived tag; the maintainer's photonlog reads them until those Photons have updated.
-#[cfg(not(target_os = "ferros"))]
 pub fn log_delete_blocking(tag: &[u8; 32]) -> Result<(), BlobError> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| BlobError::Network(format!("Failed to create HTTP client: {}", e)))?;
     let vsf_bytes = vsf::VsfBuilder::new()
         .creation_time_oscillations(crate::network::time_base::now_osc())
         .add_section(
@@ -384,31 +301,16 @@ pub fn log_delete_blocking(tag: &[u8; 32]) -> Result<(), BlobError> {
         )
         .build()
         .map_err(|e| BlobError::Network(format!("Build VSF: {}", e)))?;
-    let response = client
-        .post(FGTW_URL)
-        .header("Content-Type", "application/octet-stream")
-        .body(vsf_bytes)
-        .send()
-        .map_err(|e| BlobError::Network(format!("log_delete request failed: {}", e)))?;
-    let bytes = response.bytes().unwrap_or_default();
+    let (_, answer) = post(vsf_bytes, 30, "log_delete")?;
+    let bytes = answer;
     if let Some((reason, detail)) = fgtw::client::error_frame(&bytes) {
         return Err(BlobError::ServerError(format!("{reason}: {detail}")));
     }
     Ok(())
 }
 
-#[cfg(target_os = "ferros")]
-pub fn log_list_blocking(_tag: &[u8; 32]) -> Result<Vec<String>, BlobError> {
-    unreachable_from_ferros()
-}
-
 // LEGACY LOG PULL — MIGRATION-EXPIRES: 2027-02-01: a pre-M6 Photon's logs, filed under a seed-derived tag; the maintainer's photonlog reads them until those Photons have updated.
-#[cfg(not(target_os = "ferros"))]
 pub fn log_list_blocking(tag: &[u8; 32]) -> Result<Vec<String>, BlobError> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| BlobError::Network(format!("Failed to create HTTP client: {}", e)))?;
 
     let vsf_bytes = vsf::VsfBuilder::new()
         .creation_time_oscillations(crate::network::time_base::now_osc())
@@ -419,13 +321,8 @@ pub fn log_list_blocking(tag: &[u8; 32]) -> Result<Vec<String>, BlobError> {
         .build()
         .map_err(|e| BlobError::Network(format!("Build VSF: {}", e)))?;
 
-    let response = client
-        .post(FGTW_URL)
-        .header("Content-Type", "application/octet-stream")
-        .body(vsf_bytes)
-        .send()
-        .map_err(|e| BlobError::Network(format!("log_list request failed: {}", e)))?;
-    let bytes = response.bytes().unwrap_or_default();
+    let (_, answer) = post(vsf_bytes, 30, "log_list")?;
+    let bytes = answer;
     if let Some((reason, detail)) = fgtw::client::error_frame(&bytes) {
         return Err(BlobError::ServerError(format!("{reason}: {detail}")));
     }
@@ -444,18 +341,8 @@ pub fn log_list_blocking(tag: &[u8; 32]) -> Result<Vec<String>, BlobError> {
 
 /// Fetch one submitted log blob (still ChaCha20-Poly1305 ciphertext) by its full storage key.
 /// Sends `log_get { key }`; the worker returns the stored bytes. The key contains the tag prefix, so possessing it is the capability. Caller decrypts with [`crate::log_encryption_key`] of the same seed.
-#[cfg(target_os = "ferros")]
-pub fn log_get_blocking(_key: &str) -> Result<Vec<u8>, BlobError> {
-    unreachable_from_ferros()
-}
-
 // LEGACY LOG PULL — MIGRATION-EXPIRES: 2027-02-01: a pre-M6 Photon's logs, filed under a seed-derived tag; the maintainer's photonlog reads them until those Photons have updated.
-#[cfg(not(target_os = "ferros"))]
 pub fn log_get_blocking(key: &str) -> Result<Vec<u8>, BlobError> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| BlobError::Network(format!("Failed to create HTTP client: {}", e)))?;
 
     let vsf_bytes = vsf::VsfBuilder::new()
         .creation_time_oscillations(crate::network::time_base::now_osc())
@@ -466,13 +353,8 @@ pub fn log_get_blocking(key: &str) -> Result<Vec<u8>, BlobError> {
         .build()
         .map_err(|e| BlobError::Network(format!("Build VSF: {}", e)))?;
 
-    let response = client
-        .post(FGTW_URL)
-        .header("Content-Type", "application/octet-stream")
-        .body(vsf_bytes)
-        .send()
-        .map_err(|e| BlobError::Network(format!("log_get request failed: {}", e)))?;
-    let bytes = response.bytes().unwrap_or_default();
+    let (_, answer) = post(vsf_bytes, 60, "log_get")?;
+    let bytes = answer;
     if let Some((reason, detail)) = fgtw::client::error_frame(&bytes) {
         return Err(BlobError::ServerError(format!("{reason}: {detail}")));
     }
@@ -588,20 +470,10 @@ pub struct FleetInboxEvent {
 
 /// Drain (and consume) this identity's pending fleet-inbox events.
 /// Sends `inbox_drain { hp }` signed by the device key; the worker verifies the device is a CURRENT member of that fleet before returning + deleting the events (so only our own devices read/clear our alerts). The response `events` field is concatenated complete VSF docs — each self-delimiting via its header file_length — which we split and parse here.
-#[cfg(target_os = "ferros")]
-pub fn inbox_drain_blocking(_device_keypair: &Keypair, _handle_proof: &[u8; 32]) -> Result<Vec<FleetInboxEvent>, BlobError> {
-    unreachable_from_ferros()
-}
-
-#[cfg(not(target_os = "ferros"))]
 pub fn inbox_drain_blocking(
     device_keypair: &Keypair,
     handle_proof: &[u8; 32],
 ) -> Result<Vec<FleetInboxEvent>, BlobError> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| BlobError::Network(format!("Failed to create HTTP client: {}", e)))?;
 
     // Canonical whole-file signing (ge over BLAKE3(file, ge zeroed)) — the scheme the worker's verify_file_signature_webcrypto checks (build_signed_blob_vsf's header is provenance-only, which that verify rejects; see log_put's detached-signature note).
     let unsigned = vsf::VsfBuilder::new()
@@ -616,13 +488,8 @@ pub fn inbox_drain_blocking(
     let vsf_bytes = crate::network::fgtw::fleet::sign_device_envelope(unsigned, &device_keypair.public.to_bytes(), device_keypair.secret.as_bytes())
         .map_err(|e| BlobError::Network(format!("Sign inbox_drain: {}", e)))?;
 
-    let response = client
-        .post(FGTW_URL)
-        .header("Content-Type", "application/octet-stream")
-        .body(vsf_bytes)
-        .send()
-        .map_err(|e| BlobError::Network(format!("inbox_drain request failed: {}", e)))?;
-    let bytes = response.bytes().unwrap_or_default();
+    let (_, answer) = post(vsf_bytes, 30, "inbox_drain")?;
+    let bytes = answer;
     if let Some((reason, detail)) = fgtw::client::error_frame(&bytes) {
         // not_member on a fresh device that hasn't folded yet is benign — treat as "nothing to drain".
         if reason == "not_member" {
@@ -669,11 +536,6 @@ fn parse_inbox_events(blob: &[u8]) -> Vec<FleetInboxEvent> {
 /// Download a blob from FGTW storage (blocking version)
 /// ferros reads too, over plain HTTP: a blob's address is its capability and its bytes are sealed, so the read needs no membership (a contact's scoped avatar, ui/avatar_scoped.rs, is two of these).
 pub fn get_blob_blocking(storage_key: &str) -> Result<Option<Vec<u8>>, BlobError> {
-    #[cfg(not(target_os = "ferros"))]
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| BlobError::Network(format!("Failed to create HTTP client: {}", e)))?;
 
     let vsf_bytes = vsf::VsfBuilder::new()
         .creation_time_oscillations(crate::network::time_base::now_osc())
@@ -684,25 +546,8 @@ pub fn get_blob_blocking(storage_key: &str) -> Result<Option<Vec<u8>>, BlobError
         .build()
         .map_err(|e| BlobError::Network(format!("Build VSF: {}", e)))?;
 
-    #[cfg(not(target_os = "ferros"))]
-    let (transport_ok, status, bytes) = {
-        let response = client
-            .post(FGTW_URL)
-            .header("Content-Type", "application/octet-stream")
-            .body(vsf_bytes)
-            .send()
-            .map_err(|e| BlobError::Network(format!("GET request failed: {}", e)))?;
-        let status = response.status();
-        let bytes = response
-            .bytes()
-            .map_err(|e| BlobError::Network(format!("Failed to read blob: {}", e)))?;
-        (status.is_success(), status.to_string(), bytes.to_vec())
-    };
-    #[cfg(target_os = "ferros")]
-    let (transport_ok, status, bytes) = {
-        let (status, bytes) = crate::network::http::seed_post_plain(&vsf_bytes).map_err(|e| BlobError::Network(format!("GET request failed: {e}")))?;
-        ((200..300).contains(&status), status.to_string(), bytes)
-    };
+    let (status, bytes) = post(vsf_bytes, 30, "GET")?;
+    let transport_ok = (200..300).contains(&status);
 
     if fgtw::client::is_error(&bytes, "not_found") {
         return Ok(None);
@@ -747,12 +592,6 @@ pub fn get_blob_blocking(storage_key: &str) -> Result<Option<Vec<u8>>, BlobError
 /// Blocking `blob_delete` — the LastRites sweep needs this from `clean_device_for_reuse`, which runs on the UI thread with no runtime to await on (the async twin below is unreachable from there).
 /// Uses the SHARED pooled client with a per-request deadline rather than building a private one: a fresh `Client` throws away the connection pool and the warm TLS session, which is most of a multi-second round trip on a slow uplink.
 /// Idempotent, exactly like the async twin: an already-absent blob is the goal state, so `not_found` is success.
-#[cfg(target_os = "ferros")]
-pub fn delete_blob_blocking(_storage_key: &str, _device_keypair: &Keypair) -> Result<(), BlobError> {
-    unreachable_from_ferros()
-}
-
-#[cfg(not(target_os = "ferros"))]
 pub fn delete_blob_blocking(storage_key: &str, device_keypair: &Keypair) -> Result<(), BlobError> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
@@ -773,15 +612,9 @@ pub fn delete_blob_blocking(storage_key: &str, device_keypair: &Keypair) -> Resu
         ],
     )?;
 
-    let response = crate::network::http::blocking_timeout(std::time::Duration::from_secs(30))
-        .post(FGTW_URL)
-        .header("Content-Type", "application/octet-stream")
-        .body(vsf_bytes)
-        .send()
-        .map_err(|e| BlobError::Network(format!("DELETE request failed: {}", e)))?;
+    let (status, answer) = post(vsf_bytes, 30, "DELETE")?;
 
-    let status = response.status();
-    let body = response.bytes().unwrap_or_default();
+    let body = answer;
     if fgtw::client::is_error(&body, "not_found") {
         return Ok(());
     }
@@ -791,25 +624,14 @@ pub fn delete_blob_blocking(storage_key: &str, device_keypair: &Keypair) -> Resu
             _ => BlobError::ServerError(format!("{reason}: {detail}")),
         });
     }
-    if !status.is_success() {
+    if !(200..300).contains(&status) {
         return Err(BlobError::ServerError(format!("transport {}", status)));
     }
     Ok(())
 }
 
-#[cfg(target_os = "ferros")]
-pub async fn delete_blob(_storage_key: &str, _device_keypair: &Keypair) -> Result<(), BlobError> {
-    unreachable_from_ferros()
-}
-
-#[cfg(not(target_os = "ferros"))]
 pub async fn delete_blob(storage_key: &str, device_keypair: &Keypair) -> Result<(), BlobError> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| BlobError::Network(format!("Failed to create HTTP client: {}", e)))?;
 
     let key_bytes = URL_SAFE_NO_PAD
         .decode(storage_key.as_bytes())
@@ -828,16 +650,9 @@ pub async fn delete_blob(storage_key: &str, device_keypair: &Keypair) -> Result<
         ],
     )?;
 
-    let response = client
-        .post(FGTW_URL)
-        .header("Content-Type", "application/octet-stream")
-        .body(vsf_bytes)
-        .send()
-        .await
-        .map_err(|e| BlobError::Network(format!("DELETE request failed: {}", e)))?;
+    let (status, answer) = post_async(vsf_bytes, 30, "DELETE").await?;
 
-    let status = response.status();
-    let body = response.bytes().await.unwrap_or_default();
+    let body = answer;
     // not_found → idempotent success (already gone); slot_owned → ownership rejection.
     if fgtw::client::is_error(&body, "not_found") {
         return Ok(());
@@ -848,7 +663,7 @@ pub async fn delete_blob(storage_key: &str, device_keypair: &Keypair) -> Result<
             _ => BlobError::ServerError(format!("{reason}: {detail}")),
         });
     }
-    if !status.is_success() {
+    if !(200..300).contains(&status) {
         return Err(BlobError::ServerError(format!("transport {}", status)));
     }
     crate::log("FGTW: Deleted blob");
@@ -878,17 +693,7 @@ mod log_capability_tests {
 
 // ============================================================================ Gripes — anonymous ideas and fixes (ui/photon_app/ideas.rs, docs/ideas.md) ==========
 
-#[cfg(target_os = "ferros")]
-fn gripe_post(_section: vsf::file_format::VsfSection, _what: &str, _signer: Option<&[u8; 32]>) -> Result<Vec<u8>, BlobError> {
-    unreachable_from_ferros()
-}
-
-#[cfg(not(target_os = "ferros"))]
 fn gripe_post(section: vsf::file_format::VsfSection, what: &str, signer: Option<&[u8; 32]>) -> Result<Vec<u8>, BlobError> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| BlobError::Network(format!("Failed to create HTTP client: {}", e)))?;
     let mut builder = vsf::VsfBuilder::new().creation_time_oscillations(crate::network::time_base::now_osc());
     if let Some(key) = signer {
         builder = builder.signed_only_eggs(VsfType::ke(ed25519_dalek::SigningKey::from_bytes(key).verifying_key().to_bytes().to_vec()), &fgtw::release::release_slots());
@@ -898,13 +703,8 @@ fn gripe_post(section: vsf::file_format::VsfSection, what: &str, signer: Option<
         Some(key) => fgtw::release::sign_release(unsigned, &fgtw::pq::SigningBundle::release(key)).map_err(|e| BlobError::Network(format!("Sign {what}: {e}")))?,
         None => unsigned,
     };
-    let response = client
-        .post(FGTW_URL)
-        .header("Content-Type", "application/octet-stream")
-        .body(vsf_bytes)
-        .send()
-        .map_err(|e| BlobError::Network(format!("{what} request failed: {}", e)))?;
-    let bytes = response.bytes().unwrap_or_default().to_vec();
+    let (_, answer) = post(vsf_bytes, 30, what)?;
+    let bytes = answer;
     if let Some((reason, detail)) = fgtw::client::error_frame(&bytes) {
         return Err(BlobError::ServerError(format!("{reason}: {detail}")));
     }

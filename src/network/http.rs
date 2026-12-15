@@ -84,6 +84,36 @@ impl RequestTimeout {
     }
 }
 
+/// One POST of a VSF document to the seed's root, on the calling thread: the status and the answer's bytes, or why not in plain words.
+/// HTTPS thru the shared pooled client everywhere but ferros; there plain HTTP ([`seed_post_plain`]), where the deadline is the ip server's own (a connection that brings nothing for its stall time) and `timeout` is not used.
+/// Never from a task on [`runtime`] ([`seed_post_async`] for those).
+#[cfg(not(target_os = "ferros"))]
+pub fn seed_post(body: Vec<u8>, timeout: std::time::Duration) -> Result<(u16, Vec<u8>), String> {
+    let response = blocking().post(SEED_HTTPS).timeout(timeout).header("Content-Type", "application/octet-stream").body(body).send().map_err(|e| chain(&e))?;
+    let status = response.status().as_u16();
+    let bytes = response.bytes().map_err(|e| chain(&e))?;
+    Ok((status, bytes.to_vec()))
+}
+
+#[cfg(target_os = "ferros")]
+pub fn seed_post(body: Vec<u8>, _timeout: std::time::Duration) -> Result<(u16, Vec<u8>), String> {
+    seed_post_plain(&body)
+}
+
+/// [`seed_post`] from async code.
+#[cfg(not(target_os = "ferros"))]
+pub async fn seed_post_async(body: Vec<u8>, timeout: std::time::Duration) -> Result<(u16, Vec<u8>), String> {
+    let response = async_client().post(SEED_HTTPS).timeout(timeout).header("Content-Type", "application/octet-stream").body(body).send().await.map_err(|e| chain(&e))?;
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.map_err(|e| chain(&e))?;
+    Ok((status, bytes.to_vec()))
+}
+
+#[cfg(target_os = "ferros")]
+pub async fn seed_post_async(body: Vec<u8>, _timeout: std::time::Duration) -> Result<(u16, Vec<u8>), String> {
+    seed_post_plain_async(body).await
+}
+
 /// ferros: one POST of a VSF document to the seed's root, over plain HTTP on port 80 (ferros has no TLS; every body is a signed VSF document and every answer that matters is verified on arrival): the status and the answer's bytes.
 /// Blocks in the ip server until the answer is whole, so never from the UI thread or a runtime's own task ([`seed_post_plain_async`] for those).
 #[cfg(target_os = "ferros")]

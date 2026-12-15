@@ -1347,6 +1347,7 @@ pub fn save_avatar_from_seed_at(
     save_avatar_to_cache_from_seed(identity_seed, &vsf_bytes, storage)
 }
 
+#[cfg(not(target_os = "ferros"))]
 use crate::network::http::SEED_HTTPS as FGTW_URL;
 
 /// Extract AV1 data from avatar VSF (decrypts v'e' wrapper)

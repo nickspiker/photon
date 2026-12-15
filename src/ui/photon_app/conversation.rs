@@ -1465,6 +1465,7 @@ impl super::app_core::Core {
 
     /// The rows the contacts list draws with the magenta unread ring (render.rs `RowView`): a non-sibling contact's own conversation, a group not left, an invitation not yet answered, each named by a key prefix for the log.
     /// The taskbar and tray orb ring exactly when one of these does, so a conversation the list never shows cannot hold the orb lit (2026-11-08: the orb stayed magenta with nothing unread on screen). Lazy, so the tick's check builds no names.
+    #[cfg(not(any(target_os = "android", target_os = "ferros")))]
     pub(super) fn unread_rows(&self) -> impl Iterator<Item = String> + '_ {
         let us = self.own_party_id();
         let contacts = self.contacts.iter().filter(move |c| !c.is_sibling && us.is_some_and(|us| super::dm_conversation(&self.conversations, &us, c).is_some_and(|v| v.unread_count > 0))).map(|c| format!("contact {}", crate::fp(&c.handle_hash)));

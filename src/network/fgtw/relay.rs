@@ -6,6 +6,7 @@ use vsf::VsfType;
 
 use super::Keypair;
 
+#[cfg(not(target_os = "ferros"))]
 use crate::network::http::SEED_HTTPS as FGTW_URL;
 
 /// The relay's HTTP client, ONE PER OS THREAD and reused (TICKETS bootstrap residue e: a client was built, and a TLS handshake paid, on every relayed frame): reqwest pools connections per client, so the second frame to fgtw.org from a thread rides the first one's warm connection.

@@ -3,6 +3,7 @@ use crate::types::DevicePubkey;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use vsf::schema::FromVsfType;
 
+#[cfg(not(target_os = "ferros"))]
 use crate::network::http::SEED_HTTPS as FGTW_URL;
 
 /// Result of a bootstrap query. `peers` is now always EMPTY: the announce acks rather than echoing the phonebook, so the seed no longer supplies peers -- they come from the persisted store and gossip, with fgtw.org as the last resort. The field stays so callers keep their shape (they filter and merge, which is a no-op on empty); `error` still carries any transport or verification failure.
@@ -29,6 +30,7 @@ pub const FGTW_ED25519_PUBLIC_KEY: [u8; 32] = [
 ];
 
 /// Try to parse a VSF error message from response bytes Returns Some(error_message) if the response is a worker `error` frame, None otherwise. The old hand-rolled scan for legacy "message"/"error" section shapes is retired — the worker answers every failure as a `{reason, detail}` error frame (fgtw 6b01e46).
+#[cfg(not(target_os = "ferros"))]
 fn try_parse_vsf_error(bytes: &[u8]) -> Option<String> {
     fgtw::client::error_frame(bytes)
         .map(|(reason, detail)| if detail.is_empty() { reason } else { detail })
@@ -49,6 +51,7 @@ fn format_http_error_from_bytes(step: &str, status: reqwest::StatusCode, body: &
 }
 
 /// Turn a worker `error`-frame `(reason, detail)` into a short user-facing message. The worker now answers every failure this way at HTTP 200; the `detail` string is already plain (no web-stack jargon), so surface it verbatim, keeping the operation `step` for context.
+#[cfg(not(target_os = "ferros"))]
 fn reason_error(step: &str, reason: &str, detail: &str) -> String {
     // The device-lock refusal keeps its reason LABEL as a stable prefix so the attest path can route it to QueryResult::Locked (a terminal brick) instead of a generic error the user could retry away.
     if reason == "device_locked" {
@@ -255,6 +258,7 @@ async fn load_bootstrap_peers_inner(
 /// Verify the `announce_ok` ack and pull out (observed address, identity count).
 ///
 /// Verified read pinned to the FGTW signing key, same as the challenge: an ack that isn't signed by FGTW tells us nothing about what the network saw. There is no fallback to the old `encrypted_peers` shape -- a worker still serving it fails here loudly, which is the intent (AGENT.md "No Fork Bullshit").
+#[cfg(not(target_os = "ferros"))]
 fn parse_announce_ack(bytes: &[u8]) -> Result<(Option<std::net::SocketAddr>, u32), String> {
     let schema = vsf::schema::SectionSchema::new("announce_ok")
         .field("count", vsf::schema::TypeConstraint::Any)
@@ -282,6 +286,7 @@ fn parse_announce_ack(bytes: &[u8]) -> Result<(Option<std::net::SocketAddr>, u32
 }
 
 /// Parse challenge VSF to extract provenance hash The timestamp in the challenge is ignored - announce generates its own timestamp
+#[cfg(not(target_os = "ferros"))]
 fn parse_challenge_hash(bytes: &[u8]) -> Result<[u8; 32], String> {
     use vsf::VsfType;
 
@@ -307,6 +312,7 @@ fn parse_challenge_hash(bytes: &[u8]) -> Result<[u8; 32], String> {
 }
 
 /// Encrypt data for FGTW using ephemeral X25519 + AES-256-GCM Format: [ephemeral_pubkey:32][nonce:12][ciphertext+tag] This matches FGTW's Web Crypto API implementation
+#[cfg(not(target_os = "ferros"))]
 fn encrypt_for_fgtw(plaintext: &[u8], fgtw_x25519_pubkey: &[u8; 32]) -> Result<Vec<u8>, String> {
     use aes_gcm::{
         aead::{Aead, KeyInit},
@@ -348,6 +354,7 @@ fn encrypt_for_fgtw(plaintext: &[u8], fgtw_x25519_pubkey: &[u8; 32]) -> Result<V
 }
 
 /// Build VSF announce message (new encrypted format) Structure: RÅ< z y b ef6 hp ke ge n[1] (d"announce" o b n) > [announce payload] The device Ed25519 key (ke) and signature (ge) are at HEADER level for full file integrity
+#[cfg(not(target_os = "ferros"))]
 fn build_announce_message(
     handle_proof: [u8; 32],
     device_key: &Keypair,
