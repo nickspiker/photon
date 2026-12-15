@@ -345,7 +345,8 @@ impl PhotonApp {
         // Off-thread woods-add PoW finished → arm the beacon matcher.
         if let Some(rx) = self.woods_add_rx.as_ref() {
             if let Ok((handle, hp)) = rx.try_recv() {
-                crate::logf!("add-friend: proof derived for the off-grid add of {}", handle);
+                // The proof's fingerprint, never the handle: a handle typed here went into the log, and logs are filed (found 2026-12-14 reading a contributor's patch that touched the next line).
+                crate::logf!("add-friend: proof derived for the off-grid add of {}", crate::fp(&hp));
                 self.pending_woods_add = Some((handle, hp));
                 self.woods_add_rx = None;
             }

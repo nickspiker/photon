@@ -296,7 +296,8 @@ impl PhotonApp {
 
         // OFF-GRID add (docs/offgrid.md open house): the registry is unreachable (the relay pipe's liveness flag is the offline proxy — both are fgtw.org), so the registry's job is done by proximity instead. Arm the open house (group + cleartext creds in the TXT beacon — a deliberate, mode-gated act) and derive the handle's proof off-thread; the peer's pt_disc beacon matching that proof CREATES the contact with the beacon's device key + address, and the ceremony rides the group.
         if !crate::network::wfd::relay_reachable() {
-            crate::logf!("add-friend: OFF-GRID — open house armed, listening for {} nearby", handle);
+            // No handle in the log: who is listened for is said by the proof's fingerprint once it is derived (status.rs).
+            crate::log("add-friend: OFF-GRID — open house armed, listening for the person typed, nearby");
             let (tx, rx) = std::sync::mpsc::channel();
             let h = handle.clone();
             std::thread::spawn(move || {
