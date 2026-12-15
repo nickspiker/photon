@@ -161,3 +161,14 @@ pub enum Anchor {
 - **"Does not change" has one exception.** The ira is an interim today, per board and versioned, and a change to a board's source set re-keys everything derived from it; PIPE will be such a change. So a ferros anchor survives every reset and reinstall but not a change of the ira itself. Without a way for an anchor to name its successor, every ferros device becomes a new anchor the day PIPE lands, and the one-anchor rule refuses its own identity.
 - Proposed (the ferros session's, and I agree): an op in which the old anchor key signs the anchor that replaces it, made at the moment the device holds both. It goes in the op set now even if nothing sends it yet. The owner's to confirm.
 - **Not built, by the owner's word (2026-12-14):** "Every ferros device? Well, pretty sure they don't exist yet and when they do, they won't already be provisioned... PIPE is a ways out". A PIPE device is new hardware provisioned as itself; today's ferros devices are the owner's development boards. No successor op goes in the op set now. If a board's ira source changes before PIPE, that board is a new anchor and is re-added by its person's other devices.
+
+## Built, 2026-12-15
+
+- **The anchor type and the two new kinds** (fgtw d046cf8): `fleet::Anchor` (`None`, `Plate { plate, source }`, `Ferros { key }`) read from a chain's plate and kind by `Anchor::of`; `plate::MAC` = 6 and `plate::FERROS` = 7; `plate::anchors(kind)`; `MembershipBlob::anchor_of`, `holds_anchor`, `holds_anchor_without`. A ferros anchor rides ops and binding requests as `ke`, a plate as `hb`; a marker that disagrees with its kind is malformed.
+- **How a device states one**, unchanged builders: `genesis_v2_plated(.., Some(bytes), kind)`, `bind_request_plated(.., Some(bytes), kind)`, `declare_plated(.., Some(bytes), kind)`; for ferros the bytes are the anchor key and the kind `plate::FERROS`.
+- **The Mac's plate** (tohu 045e3d5, photon 922c5036): a derivation of the hardware UUID, stated as `plate::MAC`. Cross-compiled only.
+- **The worker** (fgtw-bootstrap bb91056, deployed) carries a ferros anchor in binding requests and knows both kinds. Its one-anchor-one-identity gate already holds the 32 bytes whichever they are.
+- **NOT switched on:** the root's refusal of a mint with no anchor and of a removal that leaves none. They go in with the release, when every platform can state its anchor; landing them on the worker's main earlier would ship them with whoever next deploys it.
+- Earlier the same week: the derived person key, the member's word on the alias's device list, fleet state under the pair secret (above).
+
+Still to build: the fan-out carrying its past; the mint claim, the accept prompt and the challenge on a competing claim; the price table; the root's two refusals at the release.
