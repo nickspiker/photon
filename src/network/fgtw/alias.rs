@@ -90,6 +90,24 @@ pub fn replace_fleet_key(storage: &crate::storage::FlatStorage, vault_seed: &[u8
     storage.write_addr(&addr, new)
 }
 
+/// Take the past the held fan-out carries into the kept priors (fgtw::fanout::past_of_blob): the fleet keys a rotation replaced, sealed under `fleet_key` by whoever published it, so a device that was never handed an older key still opens what was sealed under it (docs/identity-anchor.md §4).
+/// Only a fan-out that publishes `fleet_key` gives any; nothing is written when it names no key this device lacks.
+pub fn take_carried_priors(storage: &crate::storage::FlatStorage, vault_seed: &[u8; 32], handle_proof: &[u8; 32], fleet_key: &[u8; 32]) {
+    let Some((_, blob)) = super::fleet::held_fanout(handle_proof) else { return };
+    let carried = fgtw::fanout::past_of_blob(handle_proof, &blob, fleet_key);
+    let mut priors = prior_fleet_keys(storage, vault_seed);
+    let had = priors.len();
+    // The carried keys go ahead of the ones kept here: they are the older ones, and the list reads oldest first.
+    let mut all: Vec<[u8; 32]> = carried.into_iter().filter(|k| k != fleet_key && !priors.contains(k)).collect();
+    if all.is_empty() {
+        return;
+    }
+    all.append(&mut priors);
+    let bytes: Vec<u8> = all.iter().flatten().copied().collect();
+    crate::log_err!(storage.write_addr(&prior_addr(vault_seed), &bytes), "keep the fleet keys the fan-out carried");
+    crate::logf!("ALIAS: the fan-out carried {} fleet key(s) from before this one that this device did not hold; kept ({} in all)", all.len() - had, all.len());
+}
+
 /// The fleet keys a rotation left behind on this device, oldest first.
 pub fn prior_fleet_keys(storage: &crate::storage::FlatStorage, vault_seed: &[u8; 32]) -> Vec<[u8; 32]> {
     storage
@@ -112,6 +130,7 @@ pub fn held_space_doc(identity_seed: &[u8; 32]) -> Option<Vec<u8>> {
 /// A sibling's space, sealed under the fleet key, merged into the one held here (fgtw::space::Space::merge, the same law the settle merges fgtw.org's copy by): true when ours changed. Opens under the current fleet key or one a rotation left here.
 pub fn merge_space(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u8; 32], fleet_key: &[u8; 32], sealed: &fgtw::space::Sealed) -> Result<bool, String> {
     let vault = crate::storage::device_vault().ok_or("no vault")?;
+    take_carried_priors(&vault, vault_seed, handle_proof, fleet_key);
     let priors = prior_fleet_keys(&vault, vault_seed);
     let doc = std::iter::once(fleet_key).chain(priors.iter().rev()).find_map(|k| fgtw::space::open(sealed, handle_proof, k).ok()).ok_or("a sibling's space opens under no fleet key this device holds")?;
     let kk = fgtw::space::kind_key(fleet_key);
@@ -145,6 +164,7 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
     let vault = crate::storage::device_vault().ok_or("no vault")?;
     let me = signer.keypair().public.to_bytes();
     let now = crate::network::time_base::now_osc();
+    take_carried_priors(&vault, vault_seed, handle_proof, fleet_key);
     let priors = prior_fleet_keys(&vault, vault_seed);
     // The current key first, then every key a rotation left here, newest first.
     let keys: Vec<&[u8; 32]> = std::iter::once(fleet_key).chain(priors.iter().rev()).collect();
@@ -241,23 +261,14 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
         if still_current && (replace || !remote_current || self_behind || converted_here) {
             let sealed = fgtw::space::seal(&space.to_doc(now)?, handle_proof, fleet_key)?;
             match with_seed!(|t| fgtw::client::push_space(t, handle_proof, signer, &sealed)) {
-                Ok(()) => remote_current = true,
+                Ok(()) => {}
                 Err(e) => crate::logf!("ALIAS: the space's push to fgtw.org failed ({}); kept here, sent again at the next settle", e),
             }
         }
     }
     // Every change hits the vault: the merged space is this device's copy from now on.
     vault.write_addr(&space_addr(identity_seed), &space.to_doc(now)?).map_err(|e| format!("space write: {e}"))?;
-    // fgtw.org holds the person key under the current key: the keys left behind are let go.
-    // Only the keys this settle started with are let go, and only while the key it sealed under is still the fleet's: the list is read again, since a rotation during the settle adds the key it replaced, and writing the list empty from the copy read at the start threw that key away while fgtw.org's space was still sealed under it.
-    if remote_current && !priors.is_empty() {
-        let now_current = vault.read_addr(&crate::storage::vault_key("fleet_key", vault_seed)).ok().flatten().is_some_and(|b| b.as_slice() == fleet_key.as_slice());
-        if now_current {
-            let kept: Vec<u8> = prior_fleet_keys(&vault, vault_seed).into_iter().filter(|k| !priors.contains(k)).flatten().collect();
-            crate::log_err!(vault.write_addr(&prior_addr(vault_seed), &kept), "let go of the fleet keys a rotation left behind");
-            crate::logf!("ALIAS: the space is sealed under the current fleet key at fgtw.org; {} key(s) a rotation left behind let go, {} kept that a rotation added meanwhile", priors.len(), kept.len() >> 5);
-        }
-    }
+    // The keys a rotation left behind stay kept: the fan-out carries them to every holder of the current key anyway (docs/identity-anchor.md §4), and this device's next fan-out reads them from here.
 
     let alias = fgtw::alias::seed(&person_key, &fgtw::alias::PHOTON_DEVELOPER, &fgtw::alias::PHOTON_OPTION);
     let alias_signer = fgtw::alias::bundle(&alias);

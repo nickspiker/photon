@@ -171,4 +171,10 @@ pub enum Anchor {
 - **NOT switched on:** the root's refusal of a mint with no anchor and of a removal that leaves none. They go in with the release, when every platform can state its anchor; landing them on the worker's main earlier would ship them with whoever next deploys it.
 - Earlier the same week: the derived person key, the member's word on the alias's device list, fleet state under the pair secret (above).
 
-Still to build: the fan-out carrying its past; the mint claim, the accept prompt and the challenge on a competing claim; the price table; the root's two refusals at the release.
+The fan-out carries its past (2026-12-15, fgtw `fanout::PastKey`): every fleet key a rotation replaced rides the fan-out as a trailer after the wraps, each sealed under the current key and named by its fingerprint.
+A mint opens the fan-out before it with the key it replaces and seals that past, the replaced key and every older key the minter holds under the new key; a grow keeps the past and adds what the grower holds.
+The version did not move: a build from before reads the wraps and stops, so there is no flag day, and a grow by such a build drops the trailer until a current build publishes again.
+Photon takes the carried keys into its kept priors at every settle and space merge, and no longer lets the kept keys go once fgtw.org's copy is under the current key.
+The ferros identity service re-serialises the fan-out it holds without the trailer and mints with no key named, so it drops the past until it holds the raw blob and calls the `_known` forms.
+
+Still to build: the mint claim, the accept prompt and the challenge on a competing claim; the price table; the root's two refusals at the release.

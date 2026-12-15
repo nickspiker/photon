@@ -568,20 +568,22 @@ pub fn recover_fleet_key_held(handle_proof: &[u8; 32], device_key: &Keypair, ide
 /// MINT held-first (fgtw::held::fanout_mint_held): (revision, key, blob); a lost race is an Err naming "stale", and the caller recovers the winner.
 pub fn mint_fleet_key_held(handle_proof: &[u8; 32], device_key: &Keypair, members: &[[u8; 32]], identity_seed: &[u8; 32]) -> Result<(u64, [u8; 32], Vec<u8>), String> {
     let signer = signer_for(device_key);
+    let known = known_fleet_keys(identity_seed);
     if seed_up() {
-        fgtw::held::fanout_mint_held(&PhotonTransport, &HELD_FANOUT, handle_proof, &signer, members, identity_seed)
+        fgtw::held::fanout_mint_held_known(&PhotonTransport, &HELD_FANOUT, handle_proof, &signer, members, identity_seed, &known)
     } else {
-        fgtw::held::fanout_mint_held(&OfflineTransport, &HELD_FANOUT, handle_proof, &signer, members, identity_seed)
+        fgtw::held::fanout_mint_held_known(&OfflineTransport, &HELD_FANOUT, handle_proof, &signer, members, identity_seed, &known)
     }
 }
 
 /// GROW held-first (fgtw::held::fanout_grow_held): (revision, blob), the same key wrapped for `members`.
 pub fn grow_fleet_wraps_held(handle_proof: &[u8; 32], device_key: &Keypair, held_key: &[u8; 32], members: &[[u8; 32]], identity_seed: &[u8; 32]) -> Result<(u64, Vec<u8>), String> {
     let signer = signer_for(device_key);
+    let known = known_fleet_keys(identity_seed);
     if seed_up() {
-        fgtw::held::fanout_grow_held(&PhotonTransport, &HELD_FANOUT, handle_proof, &signer, held_key, members, identity_seed)
+        fgtw::held::fanout_grow_held_known(&PhotonTransport, &HELD_FANOUT, handle_proof, &signer, held_key, members, identity_seed, &known)
     } else {
-        fgtw::held::fanout_grow_held(&OfflineTransport, &HELD_FANOUT, handle_proof, &signer, held_key, members, identity_seed)
+        fgtw::held::fanout_grow_held_known(&OfflineTransport, &HELD_FANOUT, handle_proof, &signer, held_key, members, identity_seed, &known)
     }
 }
 
@@ -593,7 +595,7 @@ pub fn fanout_grow_held(
     members: &[[u8; 32]],
     identity_seed: &[u8; 32],
 ) -> Result<(u64, Vec<u8>), String> {
-    fgtw::held::fanout_grow_held(&PhotonTransport, &HELD_FANOUT, handle_proof, &signer_for(device_key), held_key, members, identity_seed)
+    fgtw::held::fanout_grow_held_known(&PhotonTransport, &HELD_FANOUT, handle_proof, &signer_for(device_key), held_key, members, identity_seed, &known_fleet_keys(identity_seed))
 }
 
 /// Open a fan-out blob handed to us (a `fanout_resp`) with this device's ira keypair + the identity seed: `Ok(Some((revision, key)))` when it holds a wrap for us and its header's epoch bundle is the one the key derives (a header we cannot reproduce is refused), `Ok(None)` when no wrap is ours, `Err` when the blob does not parse. A blob that opens is held.
@@ -813,6 +815,17 @@ pub fn bindreq_list(
     fgtw::client::bindreq_list(&PhotonTransport, &signer_for(member_key), handle_proof, identity_seed)
 }
 
+/// Every fleet key this device holds, oldest first and ending in the current one: what a fan-out it publishes carries as its past (fgtw::fanout::past_carry leaves out the key being published).
+/// From the vault, where a replaced key is kept before the new one is written (alias::replace_fleet_key); none with no vault open.
+fn known_fleet_keys(identity_seed: &[u8; 32]) -> Vec<[u8; 32]> {
+    let Some(vault) = crate::storage::device_vault() else { return Vec::new() };
+    let mut keys = super::alias::prior_fleet_keys(&vault, identity_seed);
+    if let Some(k) = vault.read_addr(&crate::storage::vault_key("fleet_key", identity_seed)).ok().flatten().and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok()) {
+        keys.push(k);
+    }
+    keys
+}
+
 /// Publish a fan-out to the always-online slot (device-signed envelope).
 pub fn post_fanout(
     handle_proof: &[u8; 32],
@@ -840,7 +853,7 @@ pub fn mint_fleet_key(
     identity_seed: &[u8; 32],
 ) -> Result<(u64, [u8; 32]), String> {
     // The installed PQ signer when this is our device key: a bare Ed25519 envelope is below the floor of any fleet whose members all declared Falcon.
-    fgtw::client::mint_fleet_key(&PhotonTransport, handle_proof, &signer_for(device_key), members, identity_seed)
+    fgtw::client::mint_fleet_key_known(&PhotonTransport, handle_proof, &signer_for(device_key), members, identity_seed, &known_fleet_keys(identity_seed))
 }
 
 /// GROW the fan-out: republish wraps for `members` under the SAME held key at revision+1 — the add-device/egg/unlock edge. Never a mint; the fingerprint does not move.
@@ -852,7 +865,7 @@ pub fn grow_fleet_wraps(
     identity_seed: &[u8; 32],
 ) -> Result<u64, String> {
     // Same rule as the mint (Emma 2026-10-17: an Ed25519-only grow bounced below_floor, so the green confirm could never finish).
-    fgtw::client::grow_fleet_wraps(&PhotonTransport, handle_proof, &signer_for(device_key), held_key, members, identity_seed)
+    fgtw::client::grow_fleet_wraps_known(&PhotonTransport, handle_proof, &signer_for(device_key), held_key, members, identity_seed, &known_fleet_keys(identity_seed))
 }
 
 /// [`grow_fleet_wraps`] under an explicit signer — for a device key that is NOT the installed one (the root conversion grows under the OLD device's bundle, which `signer_for` cannot upgrade because the installed signer is already the new root).
@@ -863,7 +876,7 @@ pub fn grow_fleet_wraps_as(
     members: &[[u8; 32]],
     identity_seed: &[u8; 32],
 ) -> Result<u64, String> {
-    fgtw::client::grow_fleet_wraps(&PhotonTransport, handle_proof, signer, held_key, members, identity_seed)
+    fgtw::client::grow_fleet_wraps_known(&PhotonTransport, handle_proof, signer, held_key, members, identity_seed, &known_fleet_keys(identity_seed))
 }
 
 // ── The epoch-spine custody slot: {k ‖ epoch_k ‖ prev_k ‖ prev_epoch} sealed under a fleet-key-derived custody key, addressed by the fleet key — the wiped-device jump-to-head, refreshed by each checkpoint winner and re-sealed across rotations. Live siblings never need it (ckpt_state frames serve device-to-device). ──
@@ -1012,7 +1025,7 @@ pub fn self_sponsor_from_legacy_root(handle_proof: &[u8; 32], identity_seed: &[u
         Ok(Some(k)) => {
             // The fold minus the locked: a grow that wrapped a locked member handed it the live key, and the next device to see the fan-out minted over it (the owner's fleet, 2026-11-22).
             let now = held_unlocked_members(handle_proof);
-            match fgtw::client::grow_fleet_wraps(&PhotonTransport, handle_proof, &old, &k, &now, identity_seed) {
+            match fgtw::client::grow_fleet_wraps_known(&PhotonTransport, handle_proof, &old, &k, &now, identity_seed, &known_fleet_keys(identity_seed)) {
                 Ok(revision) => crate::logf!("ROOT: fan-out grown to revision {} for the current key", revision),
                 Err(e) => crate::logf!("ROOT: fan-out grow failed ({}); the key sync at the next start retries", e),
             }
