@@ -2283,7 +2283,8 @@ impl FluorApp<Px> for PhotonApp {
                     // The image viewer's wheel is opsin's view's (forwarded above); before the decode lands the preview just sits fitted.
                     if let Some(r) = self.reader.as_mut() {
                         let step = if pixel { 1.0 } else { 24.0 };
-                        r.scroll = (r.scroll - dy * step).max(0.0); // the algorithm: scrolling past the top stops at the top
+                        // The render settles this onto the top line and stops it at either end (it is where a line's wrapped height is known).
+                        r.scroll -= dy * step;
                         r.hscroll = (r.hscroll - dx * step).max(0.0); // the algorithm: scrolling past the left edge stops there
                     }
                     self.core.mark_dirty();

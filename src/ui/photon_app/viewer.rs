@@ -1,4 +1,4 @@
-//! The attachment VIEWER and READER (typed attachments Phase 2/3, 2026-09-10): full-pane overlays inside the conversation — the image viewer and a text reader (unwrapped lines, vertical + horizontal scroll). Both are conversation-scoped state, closed by Back, Escape, or the Android back gesture; neither is a timer.
+//! The attachment VIEWER and READER (typed attachments Phase 2/3, 2026-09-10): full-pane overlays inside the conversation — the image viewer and a text reader (prose word-wrapped to the pane, code unwrapped with a horizontal scroll). Both are conversation-scoped state, closed by Back, Escape, or the Android back gesture; neither is a timer.
 //!
 //! THE IMAGE VIEWER IS OPSIN'S (Nick 2026-09-17: "implement the same interface opsin has in Photon for the image viewer, DNG and all, exposure slider, etc. … not keen on the current state of it being weird and hand-rolled"): once the original decodes, [`opsin::view::View`] — the image area, the tool panel (navigator, 1:1/Fit/Save/Info, CCW/CW/Crop, the histogram with its HDR/X/Y/Clip pills, the exposure slider, the chromaticity chart), the frame-info HUD and every key binding — is hosted whole inside the conversation screen, with photon's Back pill at the top-left and Escape / the back gesture to leave. Until the decode lands the row's preview blob or micro thumb shows fitted, with the name and the state; a picture not held here is fetched once.
 
@@ -29,8 +29,27 @@ pub(super) struct Reader {
     pub hash: [u8; 32],
     pub name: String,
     pub lines: Vec<String>,
+    /// The source line at the top of the pane.
+    /// The scroll is held against a source line, never a wrapped row, so a resize or a zoom keeps the reader's place and only the lines in view are ever wrapped.
+    pub top: usize,
+    /// How far the top line has gone above the pane's top edge, in pixels.
     pub scroll: f32,
     pub hscroll: f32,
+    /// Prose folds at the pane's width; code keeps its lines whole and scrolls sideways.
+    pub wrap: bool,
+}
+
+/// One source line of the reader as the rows it draws in: the line itself when the reader does not wrap, otherwise word-wrapped to `max_w` with its indent kept on every row (a nested list item or an indented block stays under its own first row).
+pub(super) fn reader_rows(text: &mut fluor::text::TextRenderer, line: &str, style: &TextStyle, max_w: f32, wrap: bool) -> Vec<String> {
+    if !wrap {
+        return vec![line.to_string()];
+    }
+    let body = line.trim_start_matches(' ');
+    let indent = &line[..line.len() - body.len()];
+    let indent_w = text.measure_text(indent, style);
+    // An indent deeper than half the pane would leave no room to fold in, so such a line folds from the margin instead.
+    let (indent, indent_w) = if indent_w * 2. < max_w { (indent, indent_w) } else { ("", 0.) };
+    super::wrap_text_lines(text, body, style, max_w - indent_w).into_iter().map(|row| format!("{indent}{row}")).collect()
 }
 
 /// Largest text file the reader will open (a bigger one saves instead).
@@ -286,7 +305,8 @@ impl PhotonApp {
         }
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<String> = text.lines().map(|l| l.replace('\t', "    ")).collect();
-        self.reader = Some(Reader { hash, name, lines, scroll: 0.0, hscroll: 0.0 });
+        let wrap = crate::types::attach_kind::code_language(&name).is_none();
+        self.reader = Some(Reader { hash, name, lines, top: 0, scroll: 0.0, hscroll: 0.0, wrap });
         self.viewer = None;
         self.selected_msg = None;
         self.core.mark_dirty();

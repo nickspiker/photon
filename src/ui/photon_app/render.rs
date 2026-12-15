@@ -3247,20 +3247,43 @@ impl PhotonApp {
                                 }
                             }
                         }
-                    } else if let Some(r) = self.reader.as_ref() {
+                    } else if let Some(r) = self.reader.as_mut() {
                         let mono = TextStyle::new(msg_size * 0.9, *theme::CONTACT_NAME_COLOUR).weight(500).font("Oxanium");
                         let step = msg_size * 1.2;
                         let text_top = py + pill_h * 1.1;
                         let text_bottom = buf_h as f32 - line_h;
                         let clip = fluor::paint::Clip::new(0, text_top as usize, buf_w, text_bottom as usize);
-                        let first = (r.scroll / step).floor() as usize;
-                        let mut ly = text_top + step - (r.scroll - first as f32 * step);
-                        for line in r.lines.iter().skip(first) {
-                            if ly > text_bottom + step {
+                        let wrap_w = buf_w as f32 - pad_x * 2.;
+                        // Settle the scroll onto its top line: the wheel only moves `scroll`, and here it carries over whole lines (each as tall as its wrapped rows) until it lies inside the top one.
+                        while r.scroll < 0. && r.top > 0 {
+                            r.top -= 1;
+                            r.scroll += viewer::reader_rows(ctx.text, &r.lines[r.top], &mono, wrap_w, r.wrap).len() as f32 * step;
+                        }
+                        while r.top + 1 < r.lines.len() {
+                            let h = viewer::reader_rows(ctx.text, &r.lines[r.top], &mono, wrap_w, r.wrap).len() as f32 * step;
+                            if r.scroll < h {
                                 break;
                             }
-                            ctx.text.draw_text_left(&mut canvas, line, pad_x - r.hscroll, ly, &mono, Some(clip), None);
-                            ly += step;
+                            r.scroll -= h;
+                            r.top += 1;
+                        }
+                        // The algorithm: scrolling past the top stops at the top (only the first line can still be above itself here), and past the end stops with the last line at the pane's top.
+                        if r.scroll < 0. {
+                            r.scroll = 0.;
+                        }
+                        if r.top + 1 >= r.lines.len() {
+                            r.scroll = 0.;
+                        }
+                        let hscroll = if r.wrap { 0. } else { r.hscroll };
+                        let mut ly = text_top + step - r.scroll;
+                        'page: for line in r.lines.iter().skip(r.top) {
+                            for row in viewer::reader_rows(ctx.text, line, &mono, wrap_w, r.wrap) {
+                                if ly > text_bottom + step {
+                                    break 'page;
+                                }
+                                ctx.text.draw_text_left(&mut canvas, &row, pad_x - hscroll, ly, &mono, Some(clip), None);
+                                ly += step;
+                            }
                         }
                         let small = TextStyle::new(msg_size * 0.85, *theme::LABEL_COLOUR).weight(500).font("Oxanium");
                         ctx.text.draw_text_left(&mut canvas, &r.name, pad_x, buf_h as f32 - line_h * 0.4, &small, None, None);
