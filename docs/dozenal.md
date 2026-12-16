@@ -25,7 +25,7 @@ A quantity shows as how many times its unit has doubled: the floor of log base t
 
 **Arithmetic on doubling counts.** Multiply = add the counts (Ter × Tera = Luna: 8 × 16 = 128). Divide = subtract. Add is the awkward one: the bigger wins and the smaller nudges it up — the same size again adds one whole doubling (Lun + Lun = Luna as magnitudes), one doubling smaller adds .Luna (log2 1.5 = .585 ≈ 7/12), two smaller .Ter, three .Zilor, four .Zila, five or more nothing visible. A count times a size is an add, because a count is a doubling count too: three files of a megabyte = Zila.Luna + Zila Stelor = Zilor Zil.Luna.
 
-**Fine form** (`dms_fine`): the floor, a radix point, then fraction-of-a-doubling digits, each a twelfth then a gross-th of one doubling (.Lun = ×√2, .Tera = ×2^(1/3)). One fraction digit ≈ 6 %, two ≈ 0.5 %. "Four digits" = two before the point, two after: a 51 kg teenager is Luna Stela.Luna Lun hydrogens (2^94.625). The floor rule holds at the last digit shown; both fraction digits are always drawn (the width is the precision — unlike a share, where a trailing Zil is unearned). Only ratios ≥ 1 get fraction digits.
+**Fine form** (`dms_fine`): the floor, a radix point, then fraction-of-a-doubling digits, each a twelfth then a gross-th of one doubling (.Lun = ×√2, .Tera = ×2^(1/3)). One fraction digit ≈ 6 %, two ≈ 0.5 %. "Four digits" = two before the point, two after: a 51 kg teenager is Luna Stela.Luna Lun hydrogens (2^94.625). The floor rule holds at the last digit shown; both fraction digits are always drawn (the width is the precision — unlike a share, where a trailing Zil is unearned). Below one the whole part is still the floor and the fraction counts up from it (Nick 2026-12-16): 50 Ω is 9.01 halvings of the resistance unit and reads ↓Stela·Stelor, ten halvings and eleven twelfths of a doubling back; the arrow belongs to the whole part and a fraction digit always adds (`tatau::units::doublings`). Photon's own `dms_fine` still writes fraction digits for ratios of one or more alone.
 
 ## The one atom
 
@@ -43,6 +43,8 @@ Every scale counts doublings of a property of a single atom, hydrogen-1 (protium
 | temperature | the line's own photon, h·f/k_B = 0.068 K | k_B = 1; absolute zero is −∞ (nothing reaches it) | freezing Stelor, a room Zila Zil, the Sun Zila Tera, Planck Stel Zilor, all positive without an offset | imagined |
 | mass | the protium atom itself | mass = how many hydrogens; a second property of the SAME atom, not a photon's mass-equivalent | positive from a molecule up: person Luna Stelor, car Lunor Ter, Earth three digits | imagined |
 | grade (reputation) | even: praise and dings in balance, or nothing yet | r = log2((P+1)/(N+1)), signed doublings of praise over dings, distinct people; a spotless record's reading IS its evidence, and the gap under perfect is −r (the reciprocal), so perfect is off the top like light on the speed scale | −Zila: dings outweigh praise two to one; beside it s = log2(P+N+1), what stands behind it, equal to r only when spotless | ladder only |
+
+**Every other unit (2026-12-15).** A unit is a product of whole powers of six constants at offset zero: the bit, the line's cycle, c, h (the cycle's constant, not the radian's ħ), k_B and the electron's charge e; mass stays the count of atoms above. So energy is the line photon (h·f), power h·f², current an electron a cycle (e·f), voltage h·f/e, resistance h/e² (the von Klitzing constant), acceleration c·f, pressure h·f⁴/c³, and frequency is a signed scale about the line. The table, the SI sizes and the fraction digits each scale takes are in ferros's docs/SETTINGS.md "The units"; the code is `tatau::units`.
 
 **Reputation in log form (2026-09-30, "−1 is the reciprocal").** The share form (1 − 1/E) was retired: it could not show a ding on a big record at all (20,000 reviews read .Stelor Stelor before and after). `rep_reading(P, N)` = log2((P+1)/(N+1)) with one fraction digit, negative rendered as the minus of the swapped pair; `rep_support` = log2(P+N+1). A ding halves the odds, so the first costs ~1 doubling whoever you are, then .Luna, .Ter, .Zilor, .Zila, nothing — the size-add rule backwards. Twenty thousand spotless: Zila Zilor.Ter; one ding: Zila Zila.Ter. Four spotless: Zilor.Ter; one ding: Zila.Ter; one for and four against: −Zila.Ter. Volume cannot buy a doubling (one person is one piece); only distinct people can. No total, no rank, per claim, attached to who gave it — unchanged.
 
@@ -62,113 +64,113 @@ The unit is the hydrogen line's wavelength (`HYDROGEN_LINE_METRES` = c / `vsf::O
 
 | doublings | reads | length | landmark |
 |---|---|---|---|
-| -114 | −StelLun | 0.0102 qm | Planck length |
-| -113 | −StelTeror | 0.0203 qm |  |
-| -112 | −StelTera | 0.0406 qm |  |
-| -111 | −StelTer | 0.0813 qm |  |
-| -110 | −StelZilor | 0.163 qm |  |
-| -109 | −StelZila | 0.325 qm |  |
-| -108 | −StelZil | 0.65 qm |  |
-| -107 | −LunorStelor | 1.3 qm |  |
-| -106 | −LunorStela | 2.6 qm |  |
-| -105 | −LunorStel | 5.2 qm |  |
-| -104 | −LunorLunor | 10.4 qm |  |
-| -103 | −LunorLuna | 20.8 qm |  |
-| -102 | −LunorLun | 41.6 qm |  |
-| -101 | −LunorTeror | 83.2 qm |  |
-| -100 | −LunorTera | 166 qm |  |
-| -99 | −LunorTer | 333 qm |  |
-| -98 | −LunorZilor | 666 qm |  |
-| -97 | −LunorZila | 1.33 rm |  |
-| -96 | −LunorZil | 2.66 rm |  |
-| -95 | −LunaStelor | 5.33 rm |  |
-| -94 | −LunaStela | 10.7 rm |  |
-| -93 | −LunaStel | 21.3 rm |  |
-| -92 | −LunaLunor | 42.6 rm |  |
-| -91 | −LunaLuna | 85.2 rm |  |
-| -90 | −LunaLun | 170 rm |  |
-| -89 | −LunaTeror | 341 rm |  |
-| -88 | −LunaTera | 682 rm |  |
-| -87 | −LunaTer | 1.36 ym |  |
-| -86 | −LunaZilor | 2.73 ym |  |
-| -85 | −LunaZila | 5.46 ym |  |
-| -84 | −LunaZil | 10.9 ym |  |
-| -83 | −LunStelor | 21.8 ym |  |
-| -82 | −LunStela | 43.6 ym |  |
-| -81 | −LunStel | 87.3 ym |  |
-| -80 | −LunLunor | 175 ym |  |
-| -79 | −LunLuna | 349 ym |  |
-| -78 | −LunLun | 698 ym |  |
-| -77 | −LunTeror | 1.4 zm |  |
-| -76 | −LunTera | 2.79 zm |  |
-| -75 | −LunTer | 5.59 zm |  |
-| -74 | −LunZilor | 11.2 zm |  |
-| -73 | −LunZila | 22.3 zm |  |
-| -72 | −LunZil | 44.7 zm |  |
-| -71 | −TerorStelor | 89.4 zm |  |
-| -70 | −TerorStela | 179 zm |  |
-| -69 | −TerorStel | 358 zm |  |
-| -68 | −TerorLunor | 715 zm |  |
-| -67 | −TerorLuna | 1.43 am |  |
-| -66 | −TerorLun | 2.86 am |  |
-| -65 | −TerorTeror | 5.72 am |  |
-| -64 | −TerorTera | 11.4 am |  |
-| -63 | −TerorTer | 22.9 am |  |
-| -62 | −TerorZilor | 45.8 am |  |
-| -61 | −TerorZila | 91.5 am |  |
-| -60 | −TerorZil | 183 am |  |
-| -59 | −TeraStelor | 366 am |  |
-| -58 | −TeraStela | 732 am |  |
-| -57 | −TeraStel | 1.46 fm |  |
-| -56 | −TeraLunor | 2.93 fm |  |
-| -55 | −TeraLuna | 5.86 fm |  |
-| -54 | −TeraLun | 11.7 fm |  |
-| -53 | −TeraTeror | 23.4 fm |  |
-| -52 | −TeraTera | 46.9 fm |  |
-| -51 | −TeraTer | 93.7 fm |  |
-| -50 | −TeraZilor | 187 fm |  |
-| -49 | −TeraZila | 375 fm |  |
-| -48 | −TeraZil | 750 fm | proton radius |
-| -47 | −TerStelor | 1.5 pm |  |
-| -46 | −TerStela | 3 pm |  |
-| -45 | −TerStel | 6 pm |  |
-| -44 | −TerLunor | 12 pm |  |
-| -43 | −TerLuna | 24 pm |  |
-| -42 | −TerLun | 48 pm |  |
-| -41 | −TerTeror | 96 pm |  |
-| -40 | −TerTera | 192 pm |  |
-| -39 | −TerTer | 384 pm |  |
-| -38 | −TerZilor | 768 pm |  |
-| -37 | −TerZila | 1.54 nm |  |
-| -36 | −TerZil | 3.07 nm |  |
-| -35 | −ZilorStelor | 6.14 nm |  |
-| -34 | −ZilorStela | 12.3 nm |  |
-| -33 | −ZilorStel | 24.6 nm |  |
-| -32 | −ZilorLunor | 49.1 nm | hydrogen atom (Bohr radius) |
-| -31 | −ZilorLuna | 98.3 nm |  |
-| -30 | −ZilorLun | 197 nm |  |
-| -29 | −ZilorTeror | 393 nm |  |
-| -28 | −ZilorTera | 786 nm |  |
-| -27 | −ZilorTer | 1.57 µm | DNA strand width |
-| -26 | −ZilorZilor | 3.15 µm |  |
-| -25 | −ZilorZila | 6.29 µm |  |
-| -24 | −ZilorZil | 12.6 µm |  |
-| -23 | −ZilaStelor | 25.2 µm |  |
-| -22 | −ZilaStela | 50.3 µm | a virus |
-| -21 | −ZilaStel | 101 µm |  |
-| -20 | −ZilaLunor | 201 µm |  |
-| -19 | −ZilaLuna | 403 µm |  |
-| -18 | −ZilaLun | 805 µm |  |
-| -17 | −ZilaTeror | 1.61 mm |  |
-| -16 | −ZilaTera | 3.22 mm |  |
-| -15 | −ZilaTer | 6.44 mm | red blood cell |
-| -14 | −ZilaZilor | 12.9 mm |  |
-| -13 | −ZilaZila | 25.8 mm |  |
-| -12 | −ZilaZil | 51.5 mm | a hair's width |
-| -11 | −Stelor | 103 mm |  |
-| -10 | −Stela | 206 mm |  |
-| -9 | −Stel | 412 mm |  |
-| -8 | −Lunor | 824 mm | a millimetre |
+| -114 | −StelLun | 0.0000102 qm | Planck length |
+| -113 | −StelTeror | 0.0000203 qm |  |
+| -112 | −StelTera | 0.0000406 qm |  |
+| -111 | −StelTer | 0.0000813 qm |  |
+| -110 | −StelZilor | 0.000163 qm |  |
+| -109 | −StelZila | 0.000325 qm |  |
+| -108 | −StelZil | 0.00065 qm |  |
+| -107 | −LunorStelor | 0.0013 qm |  |
+| -106 | −LunorStela | 0.0026 qm |  |
+| -105 | −LunorStel | 0.0052 qm |  |
+| -104 | −LunorLunor | 0.0104 qm |  |
+| -103 | −LunorLuna | 0.0208 qm |  |
+| -102 | −LunorLun | 0.0416 qm |  |
+| -101 | −LunorTeror | 0.0832 qm |  |
+| -100 | −LunorTera | 0.166 qm |  |
+| -99 | −LunorTer | 0.333 qm |  |
+| -98 | −LunorZilor | 0.666 qm |  |
+| -97 | −LunorZila | 1.33 qm |  |
+| -96 | −LunorZil | 2.66 qm |  |
+| -95 | −LunaStelor | 5.33 qm |  |
+| -94 | −LunaStela | 10.7 qm |  |
+| -93 | −LunaStel | 21.3 qm |  |
+| -92 | −LunaLunor | 42.6 qm |  |
+| -91 | −LunaLuna | 85.2 qm |  |
+| -90 | −LunaLun | 170 qm |  |
+| -89 | −LunaTeror | 341 qm |  |
+| -88 | −LunaTera | 682 qm |  |
+| -87 | −LunaTer | 1.36 rm |  |
+| -86 | −LunaZilor | 2.73 rm |  |
+| -85 | −LunaZila | 5.46 rm |  |
+| -84 | −LunaZil | 10.9 rm |  |
+| -83 | −LunStelor | 21.8 rm |  |
+| -82 | −LunStela | 43.6 rm |  |
+| -81 | −LunStel | 87.3 rm |  |
+| -80 | −LunLunor | 175 rm |  |
+| -79 | −LunLuna | 349 rm |  |
+| -78 | −LunLun | 698 rm |  |
+| -77 | −LunTeror | 1.4 ym |  |
+| -76 | −LunTera | 2.79 ym |  |
+| -75 | −LunTer | 5.59 ym |  |
+| -74 | −LunZilor | 11.2 ym |  |
+| -73 | −LunZila | 22.3 ym |  |
+| -72 | −LunZil | 44.7 ym |  |
+| -71 | −TerorStelor | 89.4 ym |  |
+| -70 | −TerorStela | 179 ym |  |
+| -69 | −TerorStel | 358 ym |  |
+| -68 | −TerorLunor | 715 ym |  |
+| -67 | −TerorLuna | 1.43 zm |  |
+| -66 | −TerorLun | 2.86 zm |  |
+| -65 | −TerorTeror | 5.72 zm |  |
+| -64 | −TerorTera | 11.4 zm |  |
+| -63 | −TerorTer | 22.9 zm |  |
+| -62 | −TerorZilor | 45.8 zm |  |
+| -61 | −TerorZila | 91.5 zm |  |
+| -60 | −TerorZil | 183 zm |  |
+| -59 | −TeraStelor | 366 zm |  |
+| -58 | −TeraStela | 732 zm |  |
+| -57 | −TeraStel | 1.46 am |  |
+| -56 | −TeraLunor | 2.93 am |  |
+| -55 | −TeraLuna | 5.86 am |  |
+| -54 | −TeraLun | 11.7 am |  |
+| -53 | −TeraTeror | 23.4 am |  |
+| -52 | −TeraTera | 46.9 am |  |
+| -51 | −TeraTer | 93.7 am |  |
+| -50 | −TeraZilor | 187 am |  |
+| -49 | −TeraZila | 375 am |  |
+| -48 | −TeraZil | 750 am | proton radius |
+| -47 | −TerStelor | 1.5 fm |  |
+| -46 | −TerStela | 3 fm |  |
+| -45 | −TerStel | 6 fm |  |
+| -44 | −TerLunor | 12 fm |  |
+| -43 | −TerLuna | 24 fm |  |
+| -42 | −TerLun | 48 fm |  |
+| -41 | −TerTeror | 96 fm |  |
+| -40 | −TerTera | 192 fm |  |
+| -39 | −TerTer | 384 fm |  |
+| -38 | −TerZilor | 768 fm |  |
+| -37 | −TerZila | 1.54 pm |  |
+| -36 | −TerZil | 3.07 pm |  |
+| -35 | −ZilorStelor | 6.14 pm |  |
+| -34 | −ZilorStela | 12.3 pm |  |
+| -33 | −ZilorStel | 24.6 pm |  |
+| -32 | −ZilorLunor | 49.1 pm | hydrogen atom (Bohr radius) |
+| -31 | −ZilorLuna | 98.3 pm |  |
+| -30 | −ZilorLun | 197 pm |  |
+| -29 | −ZilorTeror | 393 pm |  |
+| -28 | −ZilorTera | 786 pm |  |
+| -27 | −ZilorTer | 1.57 nm | DNA strand width |
+| -26 | −ZilorZilor | 3.15 nm |  |
+| -25 | −ZilorZila | 6.29 nm |  |
+| -24 | −ZilorZil | 12.6 nm |  |
+| -23 | −ZilaStelor | 25.2 nm |  |
+| -22 | −ZilaStela | 50.3 nm | a virus |
+| -21 | −ZilaStel | 101 nm |  |
+| -20 | −ZilaLunor | 201 nm |  |
+| -19 | −ZilaLuna | 403 nm |  |
+| -18 | −ZilaLun | 805 nm |  |
+| -17 | −ZilaTeror | 1.61 µm |  |
+| -16 | −ZilaTera | 3.22 µm |  |
+| -15 | −ZilaTer | 6.44 µm | red blood cell |
+| -14 | −ZilaZilor | 12.9 µm |  |
+| -13 | −ZilaZila | 25.8 µm |  |
+| -12 | −ZilaZil | 51.5 µm | a hair's width |
+| -11 | −Stelor | 103 µm |  |
+| -10 | −Stela | 206 µm |  |
+| -9 | −Stel | 412 µm |  |
+| -8 | −Lunor | 824 µm | a millimetre |
 | -7 | −Luna | 0.165 cm |  |
 | -6 | −Lun | 0.33 cm | an ant |
 | -5 | −Teror | 0.66 cm |  |
