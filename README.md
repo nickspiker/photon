@@ -703,7 +703,7 @@ Ideas and bug reports go thru **Settings → Ideas** inside Photon. Every one is
 
 Photon is the first implementation of **TOKEN**—a universal digital identity system where authentication happens once (A = 1). Planned TOKEN applications:
 
-- `ferros` - Kill-switch ready OS; Photon already builds for it as a ferros process, with the identity held by the OS
+- `ferros` - Killswitch ready OS; Photon already builds for it as a ferros process, with the identity held by the OS
 - Additional applications TBD
 
 Once authenticated with TOKEN, all applications use that single identity. Install TOKEN on new device → everything appears automatically (apps, settings, messages, contacts, files). No passwords, no setup wizards, no per-app logins.
