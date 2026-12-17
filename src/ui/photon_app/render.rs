@@ -3850,7 +3850,7 @@ impl PhotonApp {
                                                     old_rows[from + k].2 = None;
                                                     std::mem::take(&mut old_lines[from + k])
                                                 }
-                                                None => wrap_text_lines(ctx.text, &body, &row_wrap, avail_w),
+                                                None => wrap_text_lines(ctx.text, &body, &row_wrap, avail_w - if super::is_file_tile(m) { super::file_tile_indent(msg_size) } else { 0. }),
                                             }
                                         }
                                     }
@@ -4966,6 +4966,45 @@ impl PhotonApp {
                                 let (cx, cy) = (buf_w as f32 - pad_x * 0.5, y - react_off);
                                 paint::draw_ring_segments(&mut canvas, cx, cy, r, stroke, gap, &wedges, Some(list_clip));
                             }
+                            // A FILE TILE: the name, the size and a text file's first lines in light text on a dark panel, a page icon with the extension beside them (owner 2026-12-16: an icon look, and "always dark background with light text").
+                            // Front to back: the text and the icon first, the panel under them last.
+                            let body_lines: &Vec<String> = if super::is_file_tile(msg) && body_lines.len() > 1 {
+                                let (icon_h, icon_w) = super::file_tile_icon(msg_size);
+                                let pad = super::file_tile_pad(msg_size);
+                                let name_style = TextStyle::new(msg_size, *theme::CONTACT_NAME_COLOUR).weight(500);
+                                let size_style = TextStyle::new(msg_size * 0.8, *theme::LABEL_COLOUR).weight(500).font("Oxanium");
+                                let peek_style = TextStyle::new(msg_size * 0.8, *theme::CONTACT_NAME_COLOUR).weight(400);
+                                // The name wraps like any body; the size is the first line after it that the body's own second line starts (the wrap keeps hard breaks, so the count of name lines is the lines less the size and the preview).
+                                let peek_n = msg.attach.filter(|a| a.kind.is_text()).map_or(0, |_| String::from_utf8_lossy(&msg.preview).lines().filter(|l| !l.trim().is_empty()).take(3).count());
+                                let style_of = |k: usize| {
+                                    // WHY the comparison: a preview line that wrapped makes more drawn lines than `peek_n`; the name is then counted short, and at worst a name line draws in the size's style, never out of bounds.
+                                    let after_name = body_lines.len() - k;
+                                    if after_name <= peek_n { &peek_style } else if after_name == peek_n + 1 { &size_style } else { &name_style }
+                                };
+                                // The algorithm: the panel is as wide as its widest line.
+                                let text_w = body_lines.iter().enumerate().map(|(k, l)| ctx.text.measure_text(l, style_of(k))).fold(0f32, f32::max);
+                                let block_w = icon_w + pad * 3. + text_w;
+                                let x0 = if msg.is_outgoing || is_self_contact { buf_w as f32 - pad_x - block_w } else { pad_x };
+                                let first_ly = y - react_off - (body_lines.len() - 1) as f32 * intra;
+                                let (top, bot) = (first_ly - msg_size * 0.75, y - react_off + msg_size * 0.75);
+                                for (k, line) in body_lines.iter().enumerate() {
+                                    ctx.text.draw_text_left(&mut canvas, line, x0 + pad * 2. + icon_w, first_ly + k as f32 * intra, style_of(k), Some(list_clip), None);
+                                }
+                                // The page: an outline with its corner folded, the extension written on it.
+                                let (ix, iy) = (x0 + pad, first_ly + intra * 0.5 - icon_h * 0.5);
+                                let stroke = hairline_px(ctx.viewport.ru) * 2.;
+                                let ext = msg.file_parts().and_then(|(_, n, _)| n.rsplit_once('.').map(|(_, e)| e.chars().take(4).collect::<String>().to_uppercase())).unwrap_or_default();
+                                let ext_style = TextStyle::new(icon_w * 0.34, *theme::CONTACT_NAME_COLOUR).weight(700).font("Oxanium");
+                                ctx.text.draw_text_center(&mut canvas, &ext, ix + icon_w * 0.5, iy + icon_h * 0.62, &ext_style, Some(list_clip), None);
+                                let fold = icon_w * 0.3;
+                                paint::stroke_rect(&mut canvas, (ix + icon_w - fold) as isize, iy as isize, fold as isize, fold as isize, stroke as isize, *theme::CONTACT_NAME_COLOUR, Some(list_clip), None);
+                                paint::stroke_rect(&mut canvas, ix as isize, iy as isize, icon_w as isize, icon_h as isize, stroke as isize, *theme::CONTACT_NAME_COLOUR, Some(list_clip), None);
+                                paint::stroke_rect(&mut canvas, x0 as isize, top as isize, block_w as isize, (bot - top) as isize, hairline_px(ctx.viewport.ru) as isize, theme::VERSION_COLOUR, Some(list_clip), None);
+                                paint::fill_rect(&mut canvas, x0 as isize, top as isize, block_w as isize, (bot - top) as isize, *theme::VIEWER_BG_COLOUR, Some(list_clip), None);
+                                &NO_LINES
+                            } else {
+                                body_lines
+                            };
                             for (k, line) in body_lines.iter().enumerate() {
                                 let ly = y - react_off - (lines.len() - 1 - k) as f32 * intra;
                                 let right_aligned = msg.is_outgoing || is_self_contact;

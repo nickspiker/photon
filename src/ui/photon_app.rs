@@ -1020,8 +1020,33 @@ fn is_bond_offer_row(m: &crate::types::ChatMessage) -> bool {
     m.control == Some(crate::types::RowControl::Molecule(crate::types::molecule::MoleculeSignal::Offer))
 }
 
+/// A file row drawn as a tile: every pigeon whose row is not its own picture or waveform.
+/// A document keeps its page preview as it is (owner 2026-12-16: "PDF's are annoying so just render those as is"), and a kept wave is its wave card.
+fn is_file_tile(msg: &crate::types::ChatMessage) -> bool {
+    match (msg.attach, msg.file_parts()) {
+        (Some(a), Some(_)) => !msg.is_wave_recording() && !a.kind.is_image() && !matches!(a.kind, crate::types::AttachKind::Audio | crate::types::AttachKind::Document),
+        _ => false,
+    }
+}
+
+/// A file tile's page icon: its height (two text lines, less a margin) and its width.
+fn file_tile_icon(msg_size: f32) -> (f32, f32) {
+    let h = msg_size * 2.;
+    (h, h * 0.75)
+}
+
+/// The tile's padding inside its panel, and the gap between the icon and the text.
+fn file_tile_pad(msg_size: f32) -> f32 {
+    msg_size * 0.5
+}
+
+/// How much of a row's width a tile's icon and padding take, so its text wraps inside the panel.
+fn file_tile_indent(msg_size: f32) -> f32 {
+    file_tile_icon(msg_size).1 + file_tile_pad(msg_size) * 3.
+}
+
 fn display_row(msg: &crate::types::ChatMessage) -> String {
-    if let (Some(a), Some((hash, name, _size))) = (msg.attach, msg.file_parts()) {
+    if let (Some(a), Some((hash, name, size))) = (msg.attach, msg.file_parts()) {
         if !msg.is_wave_recording() {
             if a.kind.is_image() {
                 let has_visual = crate::types::parse_micro_image(&msg.preview).is_some() || a.preview_hash.is_some() || crate::storage::blob_present_or_pending(&hash);
@@ -1031,12 +1056,19 @@ fn display_row(msg: &crate::types::ChatMessage) -> String {
             if a.kind == crate::types::AttachKind::Audio {
                 return if crate::storage::blob_present_or_pending(&hash) { String::new() } else { "\u{2026}".to_string() };
             }
-            if a.kind.is_text() && !msg.preview.is_empty() {
-                let text = String::from_utf8_lossy(&msg.preview);
-                let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).take(3).collect();
-                if !lines.is_empty() {
-                    return lines.join("\n");
+            // A FILE TILE (owner 2026-12-16: "more of an icon look ... the .md files render kinda like a message"): the name, the size, then a text file's first lines; the render draws these on a dark panel beside a page icon (render.rs, is_file_tile).
+            if is_file_tile(msg) {
+                let mut s = if name.is_empty() { a.kind.glyph().to_string() } else { name };
+                s.push('\n');
+                s.push_str(&crate::types::size_label(size));
+                if a.kind.is_text() {
+                    let text = String::from_utf8_lossy(&msg.preview);
+                    for l in text.lines().filter(|l| !l.trim().is_empty()).take(3) {
+                        s.push('\n');
+                        s.push_str(&l.replace('\t', "    "));
+                    }
                 }
+                return s;
             }
             // A FILE WITH NO VISUAL leads with its kind's glyph (Nick 2026-11-02: "would be nice to have a distinct icon for attachments that we don't generate previews for") — the row reads as a file at a glance, the name after it.
             return if name.is_empty() { a.kind.glyph().to_string() } else { format!("{} {}", a.kind.glyph(), name) };
