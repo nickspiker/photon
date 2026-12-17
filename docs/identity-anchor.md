@@ -177,4 +177,6 @@ The version did not move: a build from before reads the wraps and stops, so ther
 Photon takes the carried keys into its kept priors at every settle and space merge, and no longer lets the kept keys go once fgtw.org's copy is under the current key.
 The ferros identity service re-serialises the fan-out it holds without the trailer and mints with no key named, so it drops the past until it holds the raw blob and calls the `_known` forms.
 
+Gone, 2026-12-17: fgtw's `person::mint` and `person::settle` (the minted person key's only maker), once the ferros session confirmed it has no caller either. What is left of the fact is its shape, for the dated version 0 space conversion, and a seal and open that exist for that conversion's tests alone.
+
 Still to build: the mint claim, the accept prompt and the challenge on a competing claim; the price table; the root's two refusals at the release.
