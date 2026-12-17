@@ -6,6 +6,10 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **Photon on ferros reaches the network again.** On a ferros phone Photon could not talk to fgtw.org at all, so adding a contact answered "not found" and a log could not be sent.
+- **A search that cannot reach anyone says so.** With no connection, adding a contact used to answer "not found"; it now says the connection failed.
+- **Files look like files.** A file sent in a conversation shows as a tile with a page icon, its name and its size, and text files show their first lines, light on dark.
+- **Text files wrap in the reader.** Notes and other prose wrap to the window; code keeps its long lines and scrolls sideways.
 
 ## v163
 - **Quit and Kill really end Photon.** With Photon set to start with the computer, shift+close and Security's Kill ended the window but a background copy came straight back, with a tray icon that would not open anything. Both now stop it fully, and the next launch starts the background copy again.

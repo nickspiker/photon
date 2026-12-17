@@ -1226,8 +1226,9 @@ impl HandleQuery {
                     // Chain fetch failed — fall back to the store ONLY if it holds a record, but that record is unverified against the chain, so it's a last-resort routing hint, not an identity claim.
                     // NEVER log the handle string: it derives the identity seed (the honeypot doctrine).
                     crate::logf!("Network: chain fetch failed ({}) — trying local store as an unverified fallback", e);
+                    // Nothing held either: the answer is that nobody could be asked, never "not found" (Tara 2026-12-17: a failed connection read as a handle that does not exist).
                     return Self::lookup_in_store(handle, handle_proof, peer_store)
-                        .unwrap_or(SearchResult::NotFound);
+                        .unwrap_or_else(|| SearchResult::Error(e.to_string()));
                 }
             },
         };
