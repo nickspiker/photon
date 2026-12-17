@@ -681,6 +681,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "Killswitch bereit".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("Peers: {}, Knoten: {}, antworten: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "mehr über passless gibt es auf".into(),
         Msg::AboutPasslessProse => "Photon hat keine Konten und keine Passwörter. Dein Handle ist der Schlüssel: du tippst es, um zu belegen, wer du bist, und es wird nirgends gespeichert und nirgends hingeschickt.\nEs gibt keine Nachrichtenserver. Nachrichten laufen zwischen den Geräten eines Gesprächs und landen sonst nirgends, also gibt es von nichts eine dritte Kopie.\nDas macht das Löschen echt. Wenn beide sich einig sind, ein Gespräch zu löschen, ist es weg, so wie ein gesprochenes Gespräch weg ist. Allein zu löschen sieht die andere Person, darum sehen Einigkeit und Verrat immer verschieden aus.".into(),
         Msg::AboutConsentHead => "Zustimmung".into(),

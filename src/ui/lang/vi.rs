@@ -678,6 +678,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "killswitch sẵn sàng".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("ngang hàng: {}, nút: {}, đang trả lời: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "tìm hiểu thêm về passless tại".into(),
         Msg::AboutPasslessProse => "Photon không có tài khoản và không có mật khẩu. Handle của bạn chính là chìa khóa: bạn gõ nó để chứng minh mình là ai, và nó không bao giờ được lưu lại hay gửi đi đâu.\nKhông có máy chủ tin nhắn. Tin nhắn đi thẳng giữa các thiết bị trong một cuộc trò chuyện và không đáp xuống chỗ nào khác, nên không hề tồn tại bản sao thứ ba của bất cứ thứ gì.\nĐiều đó khiến việc xóa là thật. Khi cả hai người đồng ý xóa một cuộc trò chuyện, nó biến mất như một câu chuyện nói ra rồi thôi. Xóa một mình thì người kia nhìn thấy, nên đồng thuận và phản bội luôn trông khác nhau.".into(),
         Msg::AboutConsentHead => "sự đồng thuận".into(),

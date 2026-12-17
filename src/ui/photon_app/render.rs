@@ -104,15 +104,28 @@ impl super::app_core::Core {
         if crate::ui::safe_circle().is_some() {
             return String::new();
         }
-        // Nodes, not people (Nick 2026-11-29: "it need not say 7 peers, it need say 16 nodes, or however many devices answer"): every device the phonebook has heard from within its freshness window, our siblings included, this device not.
+        // Nodes, not people (Nick 2026-11-29: "it need not say 7 peers, it need say 16 nodes, or however many devices answer"): every device that has answered this one since its network last came up, our siblings included, this device not.
+        // Until 2026-12-17 it was every phonebook record signed within a week, answered or not, so a MacBook started with no network read 12 nodes.
+        tr(Msg::NodesOnline(self.phonebook_counts().2)).into_owned()
+    }
+
+    /// The phonebook in three numbers: the people in it other than us, their devices other than this one, and how many of those devices have answered since the network last came up.
+    pub(super) fn phonebook_counts(&self) -> (usize, usize, usize) {
         let own_device = self.device_keypair.as_ref().map(|kp| kp.public.to_bytes());
-        let n = self
-            .handle_query
+        let own_person = self.our_handle_proof();
+        self.handle_query
             .as_ref()
             .and_then(|hq| hq.get_transport())
-            .map(|t| t.lock().map(|s| own_device.map_or_else(|| s.peer_count(), |d| s.device_count_excluding(&d))).unwrap_or(0))
-            .unwrap_or(0);
-        tr(Msg::NodesOnline(n)).into_owned()
+            .and_then(|t| {
+                t.lock().ok().map(|s| {
+                    (
+                        own_person.map_or_else(|| s.handle_count(), |hp| s.handle_count_excluding(&hp)),
+                        own_device.map_or_else(|| s.peer_count(), |d| s.device_count_excluding(&d)),
+                        s.heard_count_excluding(own_device.as_ref()),
+                    )
+                })
+            })
+            .unwrap_or((0, 0, 0))
     }
 }
 
@@ -7979,6 +7992,9 @@ impl PhotonApp {
                         None,
                     );
                     y += line_h * 1.3;
+                    // The phonebook in one line (owner 2026-12-17: "would be nice to get a peer count in our about page"): people, their devices, and how many answer now.
+                    let (peers, nodes, answering) = self.core.phonebook_counts();
+                    y = centered_wrapped(&mut canvas, ctx.text, cx, wrap_w, y, &tr(Msg::AboutPhonebook { peers, nodes, answering }), &lead_style, line_h * 0.8, about_clip);
                     y += line_h * 1.4;
                     // The no-servers pitch — what passless actually buys you. Deletion parity with speech: with genuinely two ends and no third copy, mutual deletion is total and silent while unilateral deletion is cryptographically loud (the chain breaks and the other side sees it) — tamper-evidence and consensual ephemerality aren't in tension.
                     let prose_style = TextStyle::new(hspan2 * 0.75, *theme::LABEL_COLOUR)

@@ -679,6 +679,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "killswitch siap".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("peer: {}, simpul: {}, menjawab: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "pelajari passless lebih lanjut di".into(),
         Msg::AboutPasslessProse => "Photon tidak punya akun dan tidak punya kata sandi. Handle-mu adalah kuncinya: kamu mengetiknya untuk membuktikan siapa dirimu, dan ia tidak pernah disimpan atau dikirim ke mana pun.\nTidak ada server pesan. Pesan berjalan di antara perangkat dalam sebuah percakapan dan tidak mendarat di tempat lain, jadi tidak ada salinan ketiga dari apa pun.\nItu membuat penghapusan menjadi nyata. Ketika dua orang sepakat menghapus sebuah percakapan, ia hilang sebagaimana percakapan lisan hilang. Menghapus sendirian terlihat oleh orang satunya, jadi kesepakatan dan pengkhianatan selalu tampak berbeda.".into(),
         Msg::AboutConsentHead => "persetujuan".into(),

@@ -684,6 +684,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "killswitch pronto".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("peer: {}, nodi: {}, rispondono: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "scopri di più su passless su".into(),
         Msg::AboutPasslessProse => "Photon non ha account e non ha password. Il tuo handle è la chiave: lo scrivi per dimostrare chi sei, e non viene mai salvato né mandato da nessuna parte.\nNon ci sono server di messaggi. I messaggi viaggiano tra i dispositivi di una conversazione e non atterrano da nessun’altra parte, quindi di niente esiste una terza copia.\nÈ questo che rende reale la cancellazione. Quando due persone sono d’accordo nel cancellare una conversazione, sparisce come sparisce una conversazione parlata. Cancellare da soli si vede dall’altra parte, così l’accordo e il tradimento hanno sempre un aspetto diverso.".into(),
         Msg::AboutConsentHead => "consenso".into(),

@@ -889,6 +889,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "killswitch ready".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("peers: {}, nodes: {}, answering: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "learn more about passless at".into(),
         Msg::AboutPasslessProse => "Photon has no accounts and no passwords. Your handle is the key: you type it to prove who you are, and it is never stored or sent anywhere.\nThere are no message servers. Messages travel between the devices in a conversation and land nowhere else, so no third copy of anything exists.\nThat makes deletion real. When both people agree to delete a conversation, it is gone the way a spoken conversation is gone. Deleting alone is visible to the other person, so agreement and betrayal always look different.".into(),
         Msg::AboutConsentHead => "consent".into(),

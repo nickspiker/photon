@@ -688,6 +688,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "killswitch pronto".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("pares: {}, nós: {}, respondendo: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "saiba mais sobre passless em".into(),
         Msg::AboutPasslessProse => "O Photon não tem contas nem senhas. Seu handle é a chave: você o digita para provar quem é, e ele nunca é guardado nem enviado a lugar nenhum.\nNão há servidores de mensagens. As mensagens viajam entre os dispositivos de uma conversa e não pousam em nenhum outro lugar, então não existe uma terceira cópia de nada.\nIsso faz com que apagar seja de verdade. Quando as duas pessoas concordam em apagar uma conversa, ela some do jeito que uma conversa falada some. Apagar sozinho fica visível para a outra pessoa, então acordo e traição sempre têm cara diferente.".into(),
         Msg::AboutConsentHead => "consentimento".into(),

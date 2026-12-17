@@ -687,6 +687,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "killswitch तैयार".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("पीयर: {}, नोड: {}, जवाब दे रहे: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "passless के बारे में और जानो यहाँ".into(),
         Msg::AboutPasslessProse => "Photon में न कोई खाता है, न कोई पासवर्ड। तुम्हारा हैंडल ही चाबी है: उसे लिखने से ही साबित होता है कि तुम कौन हो, और वह न कहीं सहेजा जाता है न कहीं भेजा जाता है।\nकोई संदेश-सर्वर है ही नहीं। संदेश बातचीत में शामिल डिवाइसों के बीच चलते हैं और कहीं और नहीं उतरते, इसलिए किसी भी चीज़ की तीसरी नक़ल होती ही नहीं।\nइसी से मिटाना सच्चा हो जाता है। जब दोनों लोग बातचीत मिटाने पर राज़ी हों, तो वह वैसे ही ख़त्म हो जाती है जैसे बोली हुई बात ख़त्म होती है। अकेले मिटाना दूसरे को दिख जाता है, इसलिए रज़ामंदी और धोखा हमेशा अलग-अलग दिखते हैं।".into(),
         Msg::AboutConsentHead => "रज़ामंदी".into(),

@@ -4680,6 +4680,8 @@ async fn run_checker(
                                     if !is_contact && !member_push && !stranger_own {
                                         continue;
                                     }
+                                    // A signed phonebook answer or push is a device answering, as a pong is: it counts as a node.
+                                    peer_store_recv.lock().unwrap().note_heard(responder_pubkey.as_bytes(), true);
                                     // An unsolicited PUSH (one record, the sender's own) rather than an answer to our request.
                                     let is_push = peers.len() == 1 && peers[0].device_pubkey.as_bytes() == responder_pubkey.as_bytes();
                                     let pushed = (is_push && is_contact).then(|| peers[0].clone());

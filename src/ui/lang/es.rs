@@ -676,6 +676,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "killswitch listo".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("pares: {}, nodos: {}, responden: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "conoce más sobre passless en".into(),
         Msg::AboutPasslessProse => "Photon no tiene cuentas ni contraseñas. Tu handle es la llave: lo escribes para probar quién eres, y nunca se guarda ni se envía a ningún lado.\nNo hay servidores de mensajes. Los mensajes viajan entre los dispositivos de una conversación y no aterrizan en ningún otro lugar, así que no existe una tercera copia de nada.\nEso hace que borrar sea real. Cuando dos personas acuerdan eliminar una conversación, desaparece como desaparece una conversación hablada. Borrar por tu cuenta es visible para la otra persona, así que el acuerdo y la traición siempre se ven distintos.".into(),
         Msg::AboutConsentHead => "consentimiento".into(),

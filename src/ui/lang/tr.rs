@@ -684,6 +684,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "öldürme düğmesi hazır".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("eş: {}, düğüm: {}, yanıt veren: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "passless hakkında daha fazlası şurada:".into(),
         Msg::AboutPasslessProse => "Photon'da hesap yok, parola yok. Handle'ın anahtardır: kim olduğunu kanıtlamak için onu yazarsın ve hiçbir yerde saklanmaz, hiçbir yere gönderilmez.\nMesaj sunucusu yok. Mesajlar bir sohbetteki cihazlar arasında gider ve başka hiçbir yere düşmez, yani hiçbir şeyin üçüncü bir kopyası yoktur.\nSilmeyi gerçek yapan da budur. İki kişi bir sohbeti silmeye razı olduğunda, konuşulmuş bir sohbet nasıl yok olursa öyle yok olur. Tek başına silmek karşı tarafa görünür, böylece anlaşma ile ihanet her zaman farklı görünür.".into(),
         Msg::AboutConsentHead => "rıza".into(),

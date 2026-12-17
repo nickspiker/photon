@@ -712,6 +712,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "killswitch готов".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("пиры: {}, узлы: {}, отвечают: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "узнай больше о passless на".into(),
         Msg::AboutPasslessProse => "У Photon нет аккаунтов и нет паролей. Твой handle и есть ключ: ты вводишь его, чтобы доказать, кто ты, и он нигде не хранится и никуда не отправляется.\nСерверов сообщений нет. Сообщения идут между устройствами разговора и больше нигде не оседают, так что третьей копии чего бы то ни было просто не существует.\nИменно поэтому удаление настоящее. Когда оба человека соглашаются удалить разговор, он исчезает так же, как исчезает сказанное вслух. Удаление в одиночку видно другому, так что согласие и предательство всегда выглядят по-разному.".into(),
         Msg::AboutConsentHead => "согласие".into(),

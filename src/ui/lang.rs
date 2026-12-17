@@ -924,6 +924,8 @@ pub enum Msg<'a> {
     // ---- about ----
     AboutKillswitchReady,
     AboutPasslessHead,
+    /// One line on the About card: the people in the phonebook other than us, their devices, and how many of those have answered since the network came up.
+    AboutPhonebook { peers: usize, nodes: usize, answering: usize },
     AboutPasslessLead,
     AboutPasslessProse,
     AboutConsentHead,

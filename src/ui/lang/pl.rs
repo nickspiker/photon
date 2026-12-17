@@ -687,6 +687,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "killswitch gotowy".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("peery: {}, węzły: {}, odpowiada: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "dowiedz się więcej o passless na".into(),
         Msg::AboutPasslessProse => "Photon nie ma kont ani haseł. Twój handle jest kluczem: wpisujesz go, by udowodnić, kim jesteś, i nigdzie nie jest przechowywany ani wysyłany.\nNie ma serwerów wiadomości. Wiadomości podróżują między urządzeniami w rozmowie i nie lądują nigdzie indziej, więc trzecia kopia czegokolwiek nie istnieje.\nDlatego usuwanie jest prawdziwe. Kiedy obie osoby zgodzą się usunąć rozmowę, znika ona tak, jak znika rozmowa wypowiedziana na głos. Usunięcie w pojedynkę jest widoczne dla drugiej strony, więc zgoda i zdrada zawsze wyglądają inaczej.".into(),
         Msg::AboutConsentHead => "zgoda".into(),

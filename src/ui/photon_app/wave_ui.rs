@@ -862,6 +862,10 @@ impl PhotonApp {
     pub(super) fn on_network_changed(&mut self) {
         crate::log("NET: interface changed — forgetting our LAN and public addresses, relearning from the next pong");
         self.core.alias_retry_edge("the network changed");
+        // Nobody has answered on the new network yet, so the node count starts again from nothing.
+        if let Some(store) = self.core.peer_store.as_ref() {
+            store.lock().unwrap().forget_heard();
+        }
         self.core.our_lan_ip = None;
         self.core.our_lan_ips.clear();
         self.core.our_reflexive = None;

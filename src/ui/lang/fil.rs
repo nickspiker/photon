@@ -679,6 +679,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "handa ang killswitch".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("peer: {}, node: {}, sumasagot: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "alamin pa ang tungkol sa passless sa".into(),
         Msg::AboutPasslessProse => "Walang account at walang password ang Photon. Ang handle mo ang susi: ini-type mo ito para patunayan kung sino ka, at hindi ito kailanman itinatago o ipinapadala kahit saan.\nWalang server ng mensahe. Naglalakbay ang mga mensahe sa pagitan ng mga device sa isang usapan at wala nang ibang lalapagan, kaya walang umiiral na pangatlong kopya ng kahit ano.\nDahil doon, totoo ang pagbura. Kapag nagkasundo ang dalawang tao na burahin ang isang usapan, mawawala ito gaya ng pagkawala ng usapang binitawan sa hangin. Nakikita ng kabila ang pagbura nang mag-isa, kaya magkaiba talaga ang hitsura ng pagkakasundo at ng pagtataksil.".into(),
         Msg::AboutConsentHead => "pahintulot".into(),

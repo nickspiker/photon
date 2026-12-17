@@ -688,6 +688,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "kitufe cha kuzima kipo tayari".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("wenzi: {}, nodi: {}, zinazojibu: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "jifunze zaidi kuhusu passless katika".into(),
         Msg::AboutPasslessProse => "Photon haina akaunti wala nywila. Ufunguo ni handle yako: unaiandika ili kuthibitisha wewe ni nani, nayo haihifadhiwi wala kutumwa popote.\nHakuna seva za ujumbe. Jumbe husafiri kati ya vifaa vilivyo katika mazungumzo na hazitui mahali pengine popote, hivyo hakuna nakala ya tatu ya kitu chochote.\nHilo hufanya kufuta kuwe kwa kweli. Watu wote wawili wanapokubaliana kufuta mazungumzo, yanatoweka kama yanavyotoweka mazungumzo ya mdomo. Kufuta peke yako huonekana kwa yule mwingine, hivyo makubaliano na usaliti huonekana tofauti siku zote.".into(),
         Msg::AboutConsentHead => "ridhaa".into(),

@@ -680,6 +680,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "kua rite te whakaweto ohotata".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("hoa: {}, pūtahi: {}, e whakautu ana: {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "ako atu mō passless i".into(),
         Msg::AboutPasslessProse => "Kāore he pūkete, kāore he kupuhipa i a Photon. Ko tō handle te kī: māu e tāuru hei whakaatu ko wai koe, ā, kāore rawa e tiakina, e tukuna rānei ki hea.\nKāore he tūmau karere. Ka haere ngā karere i waenganui i ngā pūrere o te kōrerorero, ā, kāore e tau ki wāhi kē, nō reira kāore he tuarua kape o tētahi mea.\nNā tēnā he tūturu te muku. Ka whakaae ngā tāngata tokorua ki te muku i tētahi kōrerorero, kua ngaro pēnei i te ngaro o te kōrero ā-waha. Ko te muku takitahi ka kitea e tērā atu, nō reira he rerekē tonu te āhua o te whakaaetanga me te tinihanga.".into(),
         Msg::AboutConsentHead => "whakaae".into(),

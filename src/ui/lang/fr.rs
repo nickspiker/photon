@@ -690,6 +690,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         // ---- about ----
         Msg::AboutKillswitchReady => "killswitch prêt".into(),
         Msg::AboutPasslessHead => "passless".into(),
+        Msg::AboutPhonebook { peers, nodes, answering } => format!("pairs : {}, nœuds : {}, répondent : {}", fmt_mag(peers as u64), fmt_mag(nodes as u64), fmt_mag(answering as u64)).into(),
         Msg::AboutPasslessLead => "en savoir plus sur passless sur".into(),
         Msg::AboutPasslessProse => "Photon n\u{2019}a ni comptes ni mots de passe. Ton handle est la clé : tu l\u{2019}écris pour prouver qui tu es, et il n\u{2019}est jamais stocké ni envoyé nulle part.\nIl n\u{2019}y a pas de serveurs de messages. Les messages voyagent entre les appareils d\u{2019}une conversation et n\u{2019}atterrissent nulle part ailleurs, donc aucune troisième copie de quoi que ce soit n\u{2019}existe.\nC\u{2019}est ce qui rend la suppression réelle. Quand les deux personnes acceptent de supprimer une conversation, elle disparaît comme disparaît une conversation parlée. Supprimer tout seul se voit de l\u{2019}autre côté, alors l\u{2019}accord et la trahison n\u{2019}ont jamais la même allure.".into(),
         Msg::AboutConsentHead => "consentement".into(),

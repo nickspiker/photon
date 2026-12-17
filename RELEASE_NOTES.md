@@ -6,6 +6,8 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **Nobody is forgotten after a week.** Photon used to drop a person's or device's address from its phonebook once it had not been heard from for seven days, so someone away for longer could become unreachable until a server was asked again. Nothing is dropped for its age now.
+- **The node count is who answers.** The number in the title counted every device heard of in the last week, online or not. It now counts the devices that have answered since your network came up, and starts again when the network changes. About shows how many people and devices your phonebook holds.
 - **sudo over the bridge.** On a Linux or Mac computer, Security has a new switch, "root for remote commands". Turn it on, type the computer's administrator password once, and a command you send it from another of your devices can use sudo from then on. Each such command is signed by the device that sent it, and the switch is off until you turn it on at that computer.
 - **Photon on ferros reaches the network again.** On a ferros phone Photon could not talk to fgtw.org at all, so adding a contact answered "not found" and a log could not be sent.
 - **A search that cannot reach anyone says so.** With no connection, adding a contact used to answer "not found"; it now says the connection failed.

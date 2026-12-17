@@ -1,7 +1,6 @@
 use super::protocol::PeerRecord;
 use crate::types::DevicePubkey;
 
-use crate::PEER_EXPIRY_OSC;
 
 /// In-memory peer storage for FGTW Stores PeerRecords in a sorted Vec (by handle_proof) for O(log n) lookup Multiple devices per handle are supported (consecutive records with same handle_proof)
 pub struct PeerStore {
@@ -9,6 +8,9 @@ pub struct PeerStore {
     peers: Vec<PeerRecord>,
     /// The identities we keep first (our own and our friends', by handle proof): every device holds the whole phonebook while it fits, and at the cap a stranger's oldest record goes before any friend's (owner, 2026-11-26: "friend priority of course").
     friends: Vec<[u8; 32]>,
+    /// The devices that have answered this one since its network last came up, sorted by key: what the title's node count is (owner 2026-11-29: "however many devices answer").
+    /// Held in RAM only and emptied when the network changes; no record is kept or dropped by it.
+    heard: Vec<[u8; 32]>,
 }
 
 /// How many devices one identity may hold in the store: a fleet of sixteen is far past any real one, and a sender inventing devices under a handle stops here.
@@ -17,12 +19,9 @@ const MAX_DEVICES_PER_HANDLE: usize = 1 << 4;
 const MAX_PEERS: usize = 1 << 12;
 
 
-/// A peer record is fresh while our local view of it (`local_seen`) is inside the expiry window.
-/// WHY: `local_seen` is floored to our clock from ABOVE at ingest, but the peer's signed stamp beneath it can be anything from below, including i64::MIN.
-/// PROOF: `now − i64::MIN` overflows i64; saturating makes an absurd stamp read as the oldest possible (expired) instead of wrapping to a negative age.
-fn is_fresh(now: i64, local_seen: i64) -> bool {
-    now.saturating_sub(local_seen) < PEER_EXPIRY_OSC
-}
+// NO RECORD IS EVER SKIPPED FOR ITS AGE (owner 2026-12-17: "I never asked for any week timer... the fix is to delete the window").
+// Until then a seven-day test from March hid a record from the vault load, the gossip, the digest, the address books and the counts, so a person off the grid for eight days was forgotten at the next start.
+// The store's one bound is its size, with friends kept first.
 
 /// Admit a record at OUR clock: its local view is its signed stamp, floored to now — a claim from the future becomes "seen now", ages from here and can win nothing further.
 fn floor_to_now(mut peer: PeerRecord) -> PeerRecord {
@@ -31,7 +30,7 @@ fn floor_to_now(mut peer: PeerRecord) -> PeerRecord {
 }
 impl PeerStore {
     pub fn new() -> Self {
-        Self { peers: Vec::new(), friends: Vec::new() }
+        Self { peers: Vec::new(), friends: Vec::new(), heard: Vec::new() }
     }
 
     /// Serialise the store for the vault by reusing the GOSSIP MESSAGE codec verbatim — a persisted phonebook is literally a `PhonebookResponse` addressed to ourselves.
@@ -235,37 +234,25 @@ impl PeerStore {
         self.peers[pos..].iter().take_while(|p| p.handle_proof == *handle_proof).cloned().collect()
     }
 
-    /// Get all peer records (all handles, all devices)
+    /// Get all peer records (all handles, all devices), whatever their age.
     pub fn get_all_peers(&self) -> Vec<PeerRecord> {
-        let now = crate::network::time_base::now_osc();
-        self.peers
-            .iter()
-            .filter(|p| is_fresh(now, p.local_seen))
-            .cloned()
-            .collect()
+        self.peers.clone()
     }
 
     /// Get total count of active peer records
     pub fn peer_count(&self) -> usize {
-        let now = crate::network::time_base::now_osc();
-        self.peers
-            .iter()
-            .filter(|p| is_fresh(now, p.local_seen))
-            .count()
+        self.peers.len()
     }
 
     /// Get count of unique handles
     pub fn handle_count(&self) -> usize {
-        let now = crate::network::time_base::now_osc();
         let mut count = 0;
         let mut prev_handle: Option<[u8; 32]> = None;
 
         for p in &self.peers {
-            if is_fresh(now, p.local_seen) {
-                if prev_handle.map_or(true, |h| h != p.handle_proof) {
-                    count += 1;
-                    prev_handle = Some(p.handle_proof);
-                }
+            if prev_handle.map_or(true, |h| h != p.handle_proof) {
+                count += 1;
+                prev_handle = Some(p.handle_proof);
             }
         }
         count
@@ -273,12 +260,11 @@ impl PeerStore {
 
     /// Distinct fresh identities EXCLUDING `own` — the peers-as-PEOPLE count for the title bar. Our own fleet siblings ride this same store (that's how they get addresses for direct routing), but we are not our own peer: without the exclusion, a 2-device fleet reads "1 peer" to itself.
     pub fn handle_count_excluding(&self, own: &[u8; 32]) -> usize {
-        let now = crate::network::time_base::now_osc();
         let mut count = 0;
         let mut prev_handle: Option<[u8; 32]> = None;
 
         for p in &self.peers {
-            if p.handle_proof != *own && is_fresh(now, p.local_seen) {
+            if p.handle_proof != *own {
                 if prev_handle.map_or(true, |h| h != p.handle_proof) {
                     count += 1;
                     prev_handle = Some(p.handle_proof);
@@ -288,10 +274,30 @@ impl PeerStore {
         count
     }
 
-    /// Fresh devices other than `own_device` (Nick 2026-11-29: "it need not say 7 peers, it need say 16 nodes, or however many devices answer"): every device the phonebook has heard from within its freshness window, our own siblings included, this device not.
+    /// Every device held other than `own_device`, whatever its age; the title's count is `heard_count_excluding` (Nick 2026-11-29: "it need not say 7 peers, it need say 16 nodes, or however many devices answer"): every device the phonebook has heard from within its freshness window, our own siblings included, this device not.
     pub fn device_count_excluding(&self, own_device: &[u8; 32]) -> usize {
-        let now = crate::network::time_base::now_osc();
-        self.peers.iter().filter(|p| p.device_pubkey.as_bytes() != own_device && is_fresh(now, p.local_seen)).count()
+        self.peers.iter().filter(|p| p.device_pubkey.as_bytes() != own_device).count()
+    }
+
+    /// A device answered us (`answering`), or was found not to: it joins or leaves the set the node count reads.
+    pub fn note_heard(&mut self, device: &[u8; 32], answering: bool) {
+        match (self.heard.binary_search(device), answering) {
+            (Err(at), true) => self.heard.insert(at, *device),
+            (Ok(at), false) => {
+                self.heard.remove(at);
+            }
+            _ => {}
+        }
+    }
+
+    /// The network changed under us: nobody has answered on the new one yet.
+    pub fn forget_heard(&mut self) {
+        self.heard.clear();
+    }
+
+    /// How many devices other than `own_device` have answered since the network last came up.
+    pub fn heard_count_excluding(&self, own_device: Option<&[u8; 32]>) -> usize {
+        self.heard.iter().filter(|d| Some(*d) != own_device).count()
     }
 
     /// Update last_seen for a specific device
@@ -316,8 +322,7 @@ impl PeerStore {
     /// The whole book in one hash: BLAKE3 over every fresh record's device key and signed stamp, ordered by device key, so two devices holding the same records agree on it whatever order they learned them in.
     /// Pongs carry it; a friend whose hash differs holds something we do not, or lacks something we hold, and the two swap books (every device keeps the whole phonebook while it fits, owner 2026-11-26).
     pub fn digest(&self) -> [u8; 32] {
-        let now = crate::network::time_base::now_osc();
-        let mut rows: Vec<([u8; 32], i64)> = self.peers.iter().filter(|p| is_fresh(now, p.local_seen)).map(|p| (*p.device_pubkey.as_bytes(), p.last_seen)).collect();
+        let mut rows: Vec<([u8; 32], i64)> = self.peers.iter().map(|p| (*p.device_pubkey.as_bytes(), p.last_seen)).collect();
         rows.sort();
         let mut h = blake3::Hasher::new_derive_key("photon phonebook digest v0");
         for (dev, stamp) in rows {
@@ -457,8 +462,7 @@ mod tests {
         let admitted = store.get_all_peers()[0].clone();
         assert!(admitted.local_seen <= crate::network::time_base::now_osc(), "floored to our clock, not an hour ahead");
         assert!(admitted.verify(), "the signed record is untouched — it still verifies for everyone we gossip it to");
-        // It ages from arrival: past the expiry window after its ARRIVAL it is stale, however far ahead it claimed to be.
-        assert!(!is_fresh(admitted.local_seen + PEER_EXPIRY_OSC + 1, admitted.local_seen));
+
         // An honest record arriving after it wins the newest-wins merge — the lie bought nothing past its own arrival.
         std::thread::sleep(std::time::Duration::from_millis(2));
         assert!(store.merge_peer(signed(crate::network::time_base::now_osc())), "the later honest copy replaces the floored liar");
@@ -605,15 +609,21 @@ mod tests {
         );
         // Excluding a handle that isn't in the store changes nothing.
         assert_eq!(store.handle_count_excluding(&[9u8; 32]), 3);
-        // A stale sibling record still doesn't resurrect us, and stale friends age out of the count.
-        let mut stale = PeerStore::new();
-        stale.add_peer(rec(1, 1, now));
-        stale.add_peer(rec(2, 3, now - crate::PEER_EXPIRY_OSC - 1));
-        assert_eq!(
-            stale.handle_count_excluding(&[1u8; 32]),
-            0,
-            "only a stale friend and ourselves → zero peers"
-        );
+        // A friend unseen for a year is still a person in the book: nothing ages out (owner 2026-12-17).
+        let mut old = PeerStore::new();
+        old.add_peer(rec(1, 1, now));
+        old.add_peer(rec(2, 3, now - (1 << 25) * crate::OSC_PER_SEC));
+        assert_eq!(old.handle_count_excluding(&[1u8; 32]), 1, "the old friend is counted");
+        assert_eq!(old.get_all_peers().len(), 2, "and is handed on, loaded and digested like any record");
+        // The node count is who answered, and it empties when the network changes.
+        old.note_heard(&[7; 32], true);
+        old.note_heard(&[7; 32], true);
+        old.note_heard(&[8; 32], true);
+        assert_eq!(old.heard_count_excluding(Some(&[8; 32])), 1);
+        old.note_heard(&[7; 32], false);
+        assert_eq!(old.heard_count_excluding(None), 1);
+        old.forget_heard();
+        assert_eq!(old.heard_count_excluding(None), 0);
     }
     /// A signed record on a routable test address, its device key from `seed`.
     fn routable(handle: [u8; 32], seed: u8, last_seen: i64) -> PeerRecord {
