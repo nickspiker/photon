@@ -83,6 +83,31 @@ Photon answers whether it has a window or runs as the lifeline. With no Photon r
 
 A fleet lock drops the session and the fleet key's copy in RAM, so a locked device fails gate 0 from then on. Windows has no control socket yet, so the bridge cannot ride Photon there.
 
+### Root for remote commands
+
+A second Security switch, **root for remote commands**, on Linux and macOS (owner, 2026-12-17: "check the box, it then asks the system, you type it in and grant it and it sticks forever").
+It can be turned on only while device remote control is on, behind the same typed handle, and then the computer's own administrator prompt comes up once (`pkexec` on Linux, the system dialog on macOS).
+That prompt runs Photon's install verb as root, which puts three things in one directory only root can change (`/usr/local/libexec/photon-root` on Linux, `/Library/PrivilegedHelperTools/photon-root` on macOS) and one line in `/etc/sudoers.d/photon-root`:
+
+0. **The helper.** A copy of the Photon program as it was at that moment. Started from that path it is never Photon: it is the helper and nothing else.
+1. **The pin** (`held.vsf`, readable by root only): the fleet's first link, this device's key, how long the chain was, and the stamp of the newest grant taken.
+2. **`bin/sudo`**, a link to the helper. Every bridge shell has that directory first on its PATH.
+3. **The sudoers line**, which lets this one user run the helper as root with no password. It is checked by `visudo` before it is put in place.
+
+A command row whose text says `sudo` leaves the operator's device with a grant: that device's signature, every scheme the chain declares for it, over the fleet, the host, the command's hash and the time (fgtw `bridge::root_grant`).
+The host keeps the grant while that row runs. When something in the row calls `sudo`, the helper asks Photon's control socket for the chain and the grants of the rows now running, and gives root only if one of them holds against the pin (`bridge::root_take`): the same fleet, a chain no shorter than any shown before, this host named, a signer that is a current, unlocked member, a stamp within 256 seconds of the host's clock and no older than the last one taken.
+Then it hands the command to the system's own sudo, as root.
+
+What that means, plainly:
+
+- The sudoers line by itself gives nothing. A program running as this user can start the helper, and the helper refuses without a grant only an unlocked device of the fleet can sign.
+- While a granted row is running, and inside its 256 seconds, any program of this user can ride that grant. A grant is for a moment, not for one program.
+- A device locked out of the fleet can sign nothing the helper takes, once this host has seen the chain that locks it, and an older chain is refused from then on.
+- A row that never says `sudo` carries no grant, so a script that calls sudo inside needs the word in the line that starts it.
+- A sudo more than 256 seconds into a long row is refused. Send the command again.
+- The helper is the program as it was when root was granted. Turning the switch off and on again installs the current one.
+- Turning the switch off needs no password: Photon stops answering at once and the helper removes itself, its pin and the sudoers line.
+
 ### Invariants learned the hard way
 
 - **Sibling lanes are anchor-only.** The braid weaves each row against the rows before it. With ephemeral rows plus woven strands, the receiver misses a strand, holds the frame forever and never ACKs it. Ephemeral rows are only safe because sibling lanes weave nothing.

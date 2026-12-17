@@ -170,6 +170,9 @@ pub struct BridgeWire {
     /// Name and content hash only — deliberately NO PATH. The host is the only side that knows where its shell actually stands (the client's `cwd` is a snapshot off the last output frame and goes stale the moment a command cds), and a wire that cannot name a destination cannot be used to write outside the directory the operator is already looking at.
     /// The bytes themselves ride the ordinary chunked blob transport under the same relationship key; this is the announcement, not the payload.
     pub pigeon: Option<BridgePigeon>,
+    /// ROOT FOR THIS COMMAND (owner 2026-12-17): the operator device's signed grant (an fgtw `bridge_root` document), on a command row that says sudo.
+    /// The host's root helper is the one that judges it; here it is carried and nothing more.
+    pub root: Option<Vec<u8>>,
 }
 
 /// A file dropped into an open bridge session: what it is called and which bytes it is. Ephemeral by construction — the host writes it to disk and sheds the blob, the client sheds its copy once the landing confirms, and the row carrying this is a bridge row, wiped at the next open.
@@ -189,6 +192,7 @@ impl BridgeWire {
             && self.sig.is_none()
             && !self.delta
             && self.pigeon.is_none()
+            && self.root.is_none()
     }
 }
 
@@ -209,6 +213,7 @@ fn msg_schema() -> SectionSchema {
         .field("bpn", TypeConstraint::Utf8Text) // bridge pigeon: the dropped file's name (no path — the host chooses the directory)
         .field("bph", TypeConstraint::AnyHash) // bridge pigeon: content hash, the key the chunked transport serves under
         .field("bps", TypeConstraint::AnyUnsigned) // bridge pigeon: size in bytes, so the far side can show progress before a manifest lands
+        .field("broot", TypeConstraint::Any) // ge: the operator's signed root grant for this command, a whole fgtw document
         .field("mk", TypeConstraint::AnyUnsigned) // mark kind per entry (1 = link)
         .field("ms", TypeConstraint::AnyUnsigned) // mark byte start per entry
         .field("ml", TypeConstraint::AnyUnsigned) // mark byte len per entry
@@ -332,6 +337,11 @@ pub fn build_message_package_era(
                 .set("bph", VsfType::hb(p.hash.to_vec()))
                 .map_err(|e| e.to_string())?
                 .set("bps", VsfType::u(p.size as usize, false))
+                .map_err(|e| e.to_string())?;
+        }
+        if let Some(g) = b.root.as_ref() {
+            builder = builder
+                .set("broot", VsfType::ge(g.clone()))
                 .map_err(|e| e.to_string())?;
         }
     }
@@ -524,6 +534,10 @@ pub fn parse_message_package(plain: &[u8]) -> Result<MessagePackage, String> {
                 _ => None,
             }
         },
+        root: section.get_fields("broot").first().and_then(|f| f.values.first()).and_then(|v| match v {
+            VsfType::ge(g) => Some(g.clone()),
+            _ => None,
+        }),
     };
     // Marks: four order-correlated multi-fields zipped back into tuples; any length mismatch = drop all (the text stands, links degrade).
     let u_list = |name: &str| -> Vec<u64> {
@@ -853,6 +867,7 @@ mod tests {
             sig: None,
             delta: true,
             pigeon: None,
+            root: None,
         };
         let partial =
             build_message_package("out so far", &[0u8; 32], &[], Some((4, 999)), Some(&wire), &[], &[])
@@ -875,5 +890,11 @@ mod tests {
         let ctl_frame =
             build_message_package(" ", &[0u8; 32], &[], Some((5, 999)), Some(&ctl), &[], &[]).unwrap();
         assert_eq!(parse_message_package(&ctl_frame).unwrap().bridge.unwrap().sig, Some(2));
+
+        // A command row's root grant rides whole, and a row without one says so.
+        let granted = BridgeWire { root: Some(vec![7; 1 << 13]), ..Default::default() };
+        let cmd_frame = build_message_package("sudo true", &[0u8; 32], &[], Some((3, 0)), Some(&granted), &[], &[]).unwrap();
+        assert_eq!(parse_message_package(&cmd_frame).unwrap().bridge.unwrap().root, Some(vec![7; 1 << 13]));
+        assert_eq!(parse_message_package(&ctl_frame).unwrap().bridge.unwrap().root, None);
     }
 }

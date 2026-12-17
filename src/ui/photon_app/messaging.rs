@@ -163,7 +163,14 @@ impl PhotonApp {
             });
         // Tagged links leave with the text: captured from the box BEFORE it clears and handed to the send as its marks.
         let tagged = self.take_compose_tagged_marks();
-        self.core.send_row(id, &text, reference, None, tagged);
+        // A command that says sudo leaves once this device has signed its root grant (about a second, off this thread); every other row leaves now.
+        let root_row = sibling.filter(|_| matches!(reference, Some((crate::types::RefKind::BridgeCmd, _))) && text.contains("sudo"));
+        match root_row {
+            Some(ci) => self.core.send_row_root_signed(id, ci, &text, tagged),
+            None => {
+                self.core.send_row(id, &text, reference, None, tagged);
+            }
+        }
         if let Some(tb) = self.message_textbox.as_mut() {
             tb.clear();
         }
@@ -808,6 +815,7 @@ impl super::app_core::Core {
                     // Every v82+ host frame is a delta; resurrecting without the flag would make a re-served exit frame REPLACE the client's appended transcript with just the last chunk.
                     delta: true,
                     pigeon: None,
+                    root: None,
                 })
             }
             _ => None,

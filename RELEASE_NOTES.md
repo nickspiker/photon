@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **sudo over the bridge.** On a Linux or Mac computer, Security has a new switch, "root for remote commands". Turn it on, type the computer's administrator password once, and a command you send it from another of your devices can use sudo from then on. Each such command is signed by the device that sent it, and the switch is off until you turn it on at that computer.
 - **Photon on ferros reaches the network again.** On a ferros phone Photon could not talk to fgtw.org at all, so adding a contact answered "not found" and a log could not be sent.
 - **A search that cannot reach anyone says so.** With no connection, adding a contact used to answer "not found"; it now says the connection failed.
 - **Files look like files.** A file sent in a conversation shows as a tile with a page icon, its name and its size, and text files show their first lines, light on dark.

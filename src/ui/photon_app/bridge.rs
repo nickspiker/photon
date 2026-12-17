@@ -253,6 +253,13 @@ impl BridgeShell {
             stdin,
             "exec 2>&1; shopt -s expand_aliases 2>/dev/null; [ -f ~/.bashrc ] && source ~/.bashrc 2>/dev/null; [ -f ~/.bash_aliases ] && source ~/.bash_aliases 2>/dev/null; cd 2>/dev/null; PS1=''; PROMPT_COMMAND=''; export GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true GIT_PAGER=cat PAGER=cat EDITOR=true VISUAL=true DEBIAN_FRONTEND=noninteractive; true"
         )?;
+        // Root for remote commands: the helper's directory goes first on PATH (it holds one name, `sudo`) with the control socket's path beside it, after the rc files so neither can be reset by them.
+        // Where nothing is installed the directory does not exist and `sudo` is the system's own, as before.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(sock) = crate::platform::control::bound_socket().as_deref().and_then(|p| p.to_str()).filter(|p| !p.contains('\'')) {
+            // WHY the quote test: the path is written between single quotes for bash, where a single quote would end it; no runtime directory Photon uses has one.
+            writeln!(stdin, "export {}='{}' PATH='{}':\"$PATH\"; true", crate::platform::root::SOCK_ENV, sock, crate::platform::root::shell_dir().display())?;
+        }
         let mut sh = BridgeShell {
             child,
             stdin,
@@ -436,12 +443,17 @@ impl PhotonApp {
     /// HOST role, chat transport: a NEW command arrived as an ordinary chat message in the sibling `ci`'s conversation — dispatch it to the OFF-THREAD bridge executor, which runs it in that sibling's PERSISTENT shell and posts the raw output back for `drain_bridge_output` to reply with (typed RefKind::BridgeOut so it renders but never re-runs). Running the shell inline froze the host's event loop for the command's whole duration, stalling the ACK it owes the operator (field 2026-08-22). ONE shell per sibling, spawned on first command and reused after so `cd`/env/state persist like a real session; the executor thread OWNS the shells so nothing blocks the UI.
     /// With the host's Shell switch off (the default) the command is never run: the executor answers the row with the refusal text instead, so the operator reads WHY at the terminal rather than waiting on silence.
     #[cfg(all(unix, not(target_os = "android")))]
-    pub(super) fn run_bridge_command_chat(&mut self, ci: usize, cmd: &str, cmd_ts: i64) {
+    pub(super) fn run_bridge_command_chat(&mut self, ci: usize, cmd: &str, cmd_ts: i64, root: Option<Vec<u8>>) {
         let Some((contact, dev)) = self.core.contacts.get(ci).and_then(|c| Some((c.id, c.device_key()?))) else {
             return;
         };
         self.ensure_bridge_exec();
         let job = if self.core.bridge_shell {
+            // The row's root grant is held while the row runs, for the helper to be told of; with the root switch off it is dropped here and no sudo in the row gets anything.
+            if let Some(grant) = root.filter(|_| self.core.bridge_root) {
+                crate::log("BRIDGE: this command carries a root grant");
+                self.core.root_grants.push((contact, cmd_ts, grant));
+            }
             BridgeJob::Run(contact, dev, cmd.to_string(), cmd_ts)
         } else {
             crate::log("BRIDGE: a command arrived with Shell off on this host — refused, not run");
@@ -800,6 +812,10 @@ impl PhotonApp {
                 }
             }
         }
+        // A reset kills every command of this sibling's, so none of their grants stands.
+        if let Some(contact) = self.core.contacts.get(ci).map(|c| c.id) {
+            self.core.root_grants.retain(|(c, _, _)| *c != contact);
+        }
         self.ensure_bridge_exec();
         if let Some(tx) = self.core.bridge_cmd_tx.as_ref() {
             crate::log_err!(tx.send(BridgeJob::Reset(dev)), "the bridge reset to its executor");
@@ -947,9 +963,12 @@ impl PhotonApp {
                 exit: e.fin.map(|c| c as i64),
                 sig: None,
                 delta: true,
-                    pigeon: None,
+                pigeon: None,
+                root: None,
             };
             if is_final {
+                // The command is over, and its root grant with it.
+                self.core.root_grants.retain(|(c, t, _)| !(*c == e.contact && *t == e.target));
                 // The exit-carrying delta rides the full durable path (host row + retransmit + held-row re-serve) — it is the one frame that must survive.
                 self.core.bridge_partial_inflight.remove(&e.contact);
                 let sent = self.core.send_chain_message(
@@ -1430,4 +1449,158 @@ fn home_dir() -> Option<std::path::PathBuf> {
     return dirs::home_dir();
     #[cfg(target_os = "ferros")]
     None
+}
+
+/// The device-local setting behind the host's root switch (see `set_bridge_root`).
+const BRIDGE_ROOT_KEY: &str = "bridge.root";
+
+impl super::app_core::Core {
+    /// The root switch (`bridge.root`): device-local, default off, flipped from this device's own Security page once the computer's administrator prompt has installed the helper.
+    pub(super) fn set_bridge_root(&mut self, on: bool) {
+        self.bridge_root = on;
+        if !on {
+            self.root_grants.clear();
+        }
+        let now = vsf::eagle_time_oscillations();
+        if self.ensure_fleet_settings() {
+            let fs = self.fleet_settings.as_mut().unwrap();
+            if fs.linked(BRIDGE_ROOT_KEY) {
+                fs.set_link(BRIDGE_ROOT_KEY, false, now);
+            }
+            if fs.set(BRIDGE_ROOT_KEY, vsf::VsfType::u0(on), now) {
+                crate::logf!("SETTINGS: {} = {} (device-local)", BRIDGE_ROOT_KEY, on);
+                self.persist_and_push_settings();
+            }
+        }
+    }
+
+    /// The root switch, read at session start: absent = off.
+    pub(super) fn load_bridge_root(&mut self) {
+        self.bridge_root = self
+            .fleet_settings
+            .as_ref()
+            .and_then(|fs| fs.device_local(BRIDGE_ROOT_KEY))
+            .and_then(crate::storage::fleet_settings::as_bool)
+            .unwrap_or(false);
+    }
+
+    /// Answer every queued request from the root helper with the chain held and the grants of the rows now running.
+    /// With either switch off, or nobody attested, the connection is closed with nothing written, which the helper reads as no root.
+    /// The helper trusts none of it for being said here: it holds the chain and each grant to the pin root keeps (`fgtw::bridge::root_take`).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn answer_bridge_roots(&mut self) {
+        for mut ask in crate::platform::control::take_roots() {
+            let answer = (self.bridge_shell && self.bridge_root)
+                .then(|| self.session.as_ref().filter(|_| self.phase == super::app_core::Phase::Attested).map(|s| s.handle_proof))
+                .flatten()
+                .and_then(|hp| crate::network::fgtw::fleet::held_chain(&hp))
+                .and_then(|chain| {
+                    let grants: Vec<Vec<u8>> = self.root_grants.iter().map(|(_, _, g)| g.clone()).collect();
+                    fgtw::bridge::root_answer(&chain, &grants).ok()
+                });
+            match answer {
+                Some(answer) => {
+                    crate::logf!("BRIDGE: told the root helper of {} grant(s)", self.root_grants.len());
+                    crate::log_err!(std::io::Write::write_all(&mut ask.stream, &answer), "BRIDGE: the grants to the root helper");
+                }
+                None => crate::log("BRIDGE: the root helper asked and was told nothing (a switch is off, or nobody is attested)"),
+            }
+        }
+    }
+
+    /// OPERATOR: send a command row that says sudo, with this device's signed root grant for the host aboard.
+    /// The signature is every scheme the chain declares for this device and takes about a second, so it is made on its own thread and the row leaves from `drain_root_signed`.
+    pub(super) fn send_row_root_signed(&mut self, conv: crate::types::ConversationId, ci: usize, text: &str, tagged: Vec<crate::types::MessageMark>) {
+        let held = self.session.as_ref().map(|s| s.handle_proof).and_then(|hp| crate::network::fgtw::fleet::held_chain(&hp));
+        let (Some(chain), Some(device), Some(host)) = (held, self.device_keypair.clone(), self.contacts.get(ci).and_then(|c| c.device_key())) else {
+            // Nothing to sign with: the row goes as any command does, and a sudo in it is refused at the host.
+            self.send_row(conv, text, Some((crate::types::RefKind::BridgeCmd, 0)), None, tagged);
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.root_signed.push(rx);
+        let (wake, text, time) = (self.event_proxy.clone(), text.to_string(), crate::network::time_base::stamp_osc());
+        let spawned = std::thread::Builder::new().name("root-sign".to_string()).spawn(move || {
+            let signer = crate::network::fgtw::fleet::signer_for(&device);
+            let grant = fgtw::bridge::root_grant(&signer, &chain, &host, &fgtw::bridge::root_command(text.as_bytes()), time).ok();
+            if grant.is_none() {
+                crate::log("BRIDGE: this device could not sign a root grant (it is not an unlocked member of the chain it holds); the command goes without one");
+            }
+            crate::log_err!(tx.send(super::RootSigned { conv, text, tagged, grant }), "the signed command row to the core");
+            bridge_wake(&wake);
+        });
+        crate::log_err!(spawned, "the root grant's signing thread");
+    }
+
+    /// OPERATOR tick drain: each command row whose grant is signed leaves now.
+    pub(super) fn drain_root_signed(&mut self) {
+        let mut landed = Vec::new();
+        self.root_signed.retain(|rx| match rx.try_recv() {
+            Ok(row) => {
+                landed.push(row);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        });
+        for row in landed {
+            let wire = row.grant.map(|g| crate::network::message_package::BridgeWire { root: Some(g), ..Default::default() });
+            self.send_row(row.conv, &row.text, Some((crate::types::RefKind::BridgeCmd, 0)), wire, row.tagged);
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl PhotonApp {
+    /// The root switch, flipped behind the proven handle.
+    /// ON puts the computer's own administrator prompt up (off this thread) and the switch goes on only when that installed the helper; OFF takes effect at once and has the helper remove itself.
+    pub(super) fn root_switch(&mut self, on: bool) {
+        if !on {
+            self.core.set_bridge_root(false);
+            crate::log("SECURITY: root for remote commands → off (handle proven)");
+            crate::log_err!(std::thread::Builder::new().name("root-remove".to_string()).spawn(crate::platform::root::request_remove), "the root helper's removal thread");
+            self.core.say(tr(fgtw::text::Msg::SecRootOff).into_owned());
+            return;
+        }
+        // The pin: this fleet, this device in it, the chain as long as it is now.
+        let pin = self.core.session.as_ref().map(|s| s.handle_proof).and_then(|hp| crate::network::fgtw::fleet::held_chain(&hp)).and_then(|chain| {
+            let host = self.core.device_keypair.as_ref()?.public.to_bytes();
+            fgtw::bridge::RootHeld::pin(&chain, &host, vsf::eagle_time_oscillations())
+        });
+        let Some(pin) = pin else {
+            crate::log("SECURITY: root for remote commands not turned on: this device holds no chain it is a member of");
+            self.core.say(tr(fgtw::text::Msg::SecRootRefused).into_owned());
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.core.event_proxy.clone();
+        let spawned = std::thread::Builder::new().name("root-install".to_string()).spawn(move || {
+            crate::log_err!(tx.send(crate::platform::root::request_install(&pin)), "the root install's verdict to the UI thread");
+            bridge_wake(&wake);
+        });
+        if crate::log_err!(spawned, "the root install's thread") {
+            self.root_install = Some(rx);
+        }
+    }
+
+    /// Tick drain: the administrator prompt was answered.
+    pub(super) fn drain_root_install(&mut self) {
+        let Some(verdict) = self.root_install.as_ref().map(|rx| rx.try_recv()) else {
+            return;
+        };
+        let installed = match verdict {
+            Ok(installed) => installed,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        };
+        self.root_install = None;
+        if installed {
+            self.core.set_bridge_root(true);
+            crate::log("SECURITY: root for remote commands → on (handle proven, helper installed by the administrator prompt)");
+        } else {
+            crate::log("SECURITY: root for remote commands stays off: the administrator prompt installed nothing");
+        }
+        self.core.say(tr(if installed { fgtw::text::Msg::SecRootOn } else { fgtw::text::Msg::SecRootRefused }).into_owned());
+        self.core.mark_dirty();
+    }
 }

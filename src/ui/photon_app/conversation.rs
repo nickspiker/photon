@@ -1868,7 +1868,7 @@ impl PhotonApp {
         let mut persist_molecule_conv: Option<crate::types::ConversationId> = None;
         // BRIDGE host: a TYPED command arrived as an ordinary sibling message — run it + reply AFTER the chains borrow ends (needs &mut self). Deferred like sibling_push; the i64 is the command row's eagle_time (what the streamed output frames target). A Stop press defers likewise.
         #[cfg(all(unix, not(target_os = "android")))]
-        let mut bridge_run: Option<(usize, String, i64)> = None;
+        let mut bridge_run: Option<(usize, String, i64, Option<Vec<u8>>)> = None;
         // A bridge PIGEON announcement (the operator dropped a file): open its spool once, on first receipt only, like a command.
         let mut bridge_pigeon: Option<(usize, crate::network::message_package::BridgePigeon)> = None;
         #[cfg(all(unix, not(target_os = "android")))]
@@ -2647,11 +2647,11 @@ impl PhotonApp {
                 #[cfg(all(unix, not(target_os = "android")))]
                 if is_new_row {
                     if bridge_reset {
-                        bridge_run = contact_idx.map(|ci| (ci, String::new(), 0)); // sentinel: empty cmd = reset (handled at the drain site)
+                        bridge_run = contact_idx.map(|ci| (ci, String::new(), 0, None)); // sentinel: empty cmd = reset (handled at the drain site)
                     } else if let Some((sig, t)) = bridge_sig {
                         bridge_ctl = contact_idx.map(|ci| (ci, sig, t));
                     } else if let Some(cmd) = bridge_cmd_candidate {
-                        bridge_run = contact_idx.map(|ci| (ci, cmd, msg.timestamp));
+                        bridge_run = contact_idx.map(|ci| (ci, cmd, msg.timestamp, bridge_wire.as_ref().and_then(|b| b.root.clone())));
                     }
                 }
                 // NON-HOST platforms (Android/Windows) REFUSE a typed command instead of swallowing it: from the client a silent host is indistinguishable from a hung one (field 2026-08-26). Only TYPED BridgeCmd refuses — a legacy bare row toward a phone is just a note.
@@ -2844,11 +2844,11 @@ impl PhotonApp {
             self.core.on_pigeon_announced(ci, p);
         }
         #[cfg(all(unix, not(target_os = "android")))]
-        if let Some((ci, cmd, ts)) = bridge_run {
+        if let Some((ci, cmd, ts, root)) = bridge_run {
             if cmd.is_empty() {
                 self.reset_bridge_shell(ci);
             } else {
-                self.run_bridge_command_chat(ci, &cmd, ts);
+                self.run_bridge_command_chat(ci, &cmd, ts, root);
             }
         }
         #[cfg(all(unix, not(target_os = "android")))]

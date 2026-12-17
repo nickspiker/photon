@@ -372,6 +372,12 @@ pub struct Core {
     pub(super) bridge_int: Option<(i64, u8)>,
     /// The bridge shell's host-side switch (`bridge.shell`, DEVICE-LOCAL, default OFF — security audit UPW-027, Nick 2026-11-03): whether a sibling's commands run on THIS device. Set on this device's own Security page, never synced, so a compromised member can never widen what a host offers (docs/bridge.md Law 3, which the shell was the one verb exempt from).
     pub(super) bridge_shell: bool,
+    /// Root for remote commands, the host's switch (`bridge.root`, DEVICE-LOCAL, default off; owner 2026-12-17): whether the root helper is told the grants of the rows now running.
+    pub(super) bridge_root: bool,
+    /// HOST side: the signed root grant each dispatched command row arrived with, by (sibling, the row's eagle_time), held until that row's final frame.
+    pub(super) root_grants: Vec<(ContactId, i64, Vec<u8>)>,
+    /// OPERATOR side: command rows whose root grant is being signed off this thread; each lands in `drain_root_signed` and is sent then.
+    pub(super) root_signed: Vec<std::sync::mpsc::Receiver<super::RootSigned>>,
     /// Fleet-page retired inventory (identity never dies): devices the chain shows signed OUT but whose hardware brand this identity still holds — brands survive departure; freeing one takes the owner's member-signed `device_release`. Refreshed synchronously on each Fleet-page entry; rows render "retired — still yours" with a per-row Release pill.
     pub(super) fleet_retired: Vec<[u8; 32]>,
     /// The fleet's signature-scheme facts, read off OUR chain: the floor every member has proved, each member's declared mask, and the chain-locked set. Refreshed off-thread on every own-fold adopt and after every declare; rendered on the Fleet page so the migration from one egg to the basket is visible per device and as a whole.
@@ -846,6 +852,9 @@ impl Core {
             bridge_locus: None,
             bridge_int: None,
             bridge_shell: false,
+            bridge_root: false,
+            root_grants: Vec::new(),
+            root_signed: Vec::new(),
             fleet_retired: Vec::new(),
             fleet_schemes: None,
             fleet_schemes_rx: None,

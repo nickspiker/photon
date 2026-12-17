@@ -1144,6 +1144,20 @@ impl FluorApp<Px> for PhotonApp {
                             let id = tb.hit_id();
                             self.change_focus(Some(id));
                         }
+                    } else if slot == 7 {
+                        // Root for remote commands: as the switch above, a tap opens the handle gate and the proven handle carries the change; turning it on then puts the computer's own administrator prompt up.
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        {
+                            let on = !self.core.bridge_root;
+                            self.unattended_confirm = Some(on);
+                            self.confirm_switch = super::GatedSwitch::Root;
+                            self.unattended_confirm_failed = false;
+                            if let Some(tb) = self.unattended_confirm_tb.as_mut() {
+                                tb.clear();
+                                let id = tb.hit_id();
+                                self.change_focus(Some(id));
+                            }
+                        }
                     } else if slot == 6 {
                         // "Copy, then release" / "Stop waiting" (holdings.rs, removal safety phase 3): drawn under Release while something exists only here. Slot 6: slot 5 is the Shell switch, which took every tap on this pill before (both read slot 5, the Shell arm first).
                         self.holdings_copy_then_release_tap();
@@ -3936,6 +3950,10 @@ impl FluorApp<Px> for PhotonApp {
                         } else {
                             tr(Msg::UnattendedDisarmedToast).into_owned()
                         });
+                    }
+                    super::GatedSwitch::Root => {
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        self.root_switch(target_on);
                     }
                     super::GatedSwitch::RemoteControl => {
                         self.core.set_bridge_shell(target_on);

@@ -1259,6 +1259,14 @@ pub(crate) struct PigeonOutbound {
     pub(crate) was_held: bool,
 }
 
+/// A bridge command row that says sudo, back from the thread that signed its root grant: everything `send_row` takes, and the grant (`None` = this device could not sign one, and the row goes without).
+pub(crate) struct RootSigned {
+    pub conv: crate::types::ConversationId,
+    pub text: String,
+    pub tagged: Vec<crate::types::MessageMark>,
+    pub grant: Option<Vec<u8>>,
+}
+
 /// A drop the seal worker read, hashed and stored — handed to the tick to announce and send.
 pub(crate) struct PigeonPrepared {
     pub(crate) contact: ContactId,
@@ -2455,6 +2463,8 @@ pub struct PhotonApp {
     unattended_confirm_failed: bool,
     /// In-flight arm/disarm handle-proof check: the ~1s MEMORY-HARD proof runs OFF the UI thread (spawned on the confirm click), and this carries (verdict receiver, target_on) until `tick` drains it. `Some` = verifying (re-clicks ignored). Matching the microsecond identity SEED here — as it did before — made "make this box become you" a cheap brute-force oracle; the proof is memory-hard on purpose.
     unattended_verify: Option<(std::sync::mpsc::Receiver<bool>, bool)>,
+    /// The computer's administrator prompt, up for the root switch: the install's verdict arrives here once the person has answered it.
+    root_install: Option<std::sync::mpsc::Receiver<bool>>,
     /// The wave card whose Export pill is open on the format choice (its row's timestamp) — wave::export::ExportFormat::ALL as pills.
     wave_export_choosing: Option<i64>,
     /// An export running off the UI thread: its result (the saved location, or None on failure) lands here for the toast.
@@ -2631,6 +2641,8 @@ enum GatedSwitch {
     Unattended,
     /// Device remote control: this device taking a sibling's commands, and signing a hello for the local bridge.
     RemoteControl,
+    /// Root for remote commands: a sudo in a sibling's command runs as root here.
+    Root,
 }
 
 impl PhotonApp {
@@ -2667,6 +2679,7 @@ impl PhotonApp {
             unattended_confirm_base: HIT_NONE,
             unattended_confirm_failed: false,
             unattended_verify: None,
+            root_install: None,
             wave_export_choosing: None,
             wave_export_rx: None,
             // From the vault-open worker's read, never from the vault here: `adopt_launch_facts` moves it when the read lands.

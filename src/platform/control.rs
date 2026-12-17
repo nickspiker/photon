@@ -33,7 +33,10 @@ pub fn install_unix_listener(data_dir: &std::path::Path) {
         _ => {}
     }
     match std::os::unix::net::UnixListener::bind(&path) {
-        Ok(l) => *LISTENER.lock().unwrap() = Some(ControlListener::Unix(l)),
+        Ok(l) => {
+            *LISTENER.lock().unwrap() = Some(ControlListener::Unix(l));
+            *BOUND.lock().unwrap() = Some(path);
+        }
         Err(e) => crate::logf!(
             "CONTROL: bind {} failed: {} (second-launch handoff disabled)",
             path.display(),
@@ -70,6 +73,26 @@ static COMMANDS_SERVED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// Kept apart from [`COMMANDS`]: every Photon answers these, with a window or without, so they are queued whether or not a headless pump is serving the CLI's verbs.
 #[cfg(unix)]
 static SIGNS: std::sync::Mutex<std::collections::VecDeque<PendingCommand>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// The root helper's request for the grants of the rows now running (fgtw `bridge_root_ask`), with the connection its answer goes back on.
+#[cfg(unix)]
+static ROOTS: std::sync::Mutex<std::collections::VecDeque<PendingCommand>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Every root request queued since the last call, oldest first.
+#[cfg(unix)]
+pub fn take_roots() -> Vec<PendingCommand> {
+    ROOTS.lock().unwrap().drain(..).collect()
+}
+
+/// Where this process bound its control socket: what a bridge shell hands the root helper so it can ask.
+#[cfg(unix)]
+static BOUND: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// The bound control socket's path, once there is one.
+#[cfg(unix)]
+pub fn bound_socket() -> Option<std::path::PathBuf> {
+    BOUND.lock().unwrap().clone()
+}
 
 /// Every hello request queued since the last call, oldest first.
 #[cfg(unix)]
@@ -176,6 +199,14 @@ pub fn spawn_accept_thread(
                             // Any variant is a pure wake: the core's edges answer the request on the thread that owns the app.
                             if let Some(proxy) = CURRENT_PROXY.lock().unwrap().clone() {
                                 crate::log_err!(proxy.send(crate::ui::PhotonEvent::NetworkUpdate), "CONTROL: waking the core for a hello request");
+                            }
+                            continue;
+                        }
+                        if fgtw::bridge::root_asked(&buf) {
+                            crate::log_err!(s.set_write_timeout(Some(std::time::Duration::from_secs(5))), "CONTROL: write deadline set");
+                            ROOTS.lock().unwrap().push_back(PendingCommand { request: buf, stream: s });
+                            if let Some(proxy) = CURRENT_PROXY.lock().unwrap().clone() {
+                                crate::log_err!(proxy.send(crate::ui::PhotonEvent::NetworkUpdate), "CONTROL: waking the core for a root request");
                             }
                             continue;
                         }

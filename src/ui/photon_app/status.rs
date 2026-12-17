@@ -47,6 +47,10 @@ impl PhotonApp {
         timed_drain!("attach", self.drain_attach_installed());
         timed_drain!("pigeon", self.core.drain_pigeon_landed());
         timed_drain!("pigeon_prep", self.core.drain_pigeon_prepared());
+        // Command rows whose root grant a worker finished signing → sent now, grant aboard.
+        timed_drain!("root_signed", self.core.drain_root_signed());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.drain_root_install();
         // Picked files the preparation worker finished (kind, dims, micro preview) → row + blob send.
         timed_drain!("attach_prep", self.drain_attach_prepared());
         // Decoded attachment pictures → the cache; preview wants → decode jobs / fetches.

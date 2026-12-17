@@ -6472,6 +6472,20 @@ impl PhotonApp {
                                 &tr(fgtw::text::Msg::SecRemoteHint),
                                 5, if self.core.bridge_shell { *theme::PILL_GREEN } else { *theme::PILL_GREY }, false, true);
                         }
+                        // ROOT FOR REMOTE COMMANDS (owner 2026-12-17): a sudo in a sibling's command runs as root here, each one under that device's signed grant.
+                        // It can be turned on only while remote control is on, and off at any time.
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if let Some(target_on) = self.unattended_confirm.filter(|_| self.confirm_switch == super::GatedSwitch::Root) {
+                            handle_gate!(
+                                tr(if target_on { fgtw::text::Msg::SecRootEnableAsk } else { fgtw::text::Msg::SecRootDisableAsk }),
+                                tr(if target_on { fgtw::text::Msg::SecEnable } else { fgtw::text::Msg::SecDisable })
+                            );
+                        } else {
+                            action(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map,
+                                &tr(fgtw::text::Msg::SecRoot { on: self.core.bridge_root }),
+                                &tr(fgtw::text::Msg::SecRootHint),
+                                7, if self.core.bridge_root { *theme::PILL_GREEN } else { *theme::PILL_GREY }, false, self.core.bridge_shell || self.core.bridge_root);
+                        }
                         flow.gap(hspan2 * 0.4);
                         // LEAVER's pending departure (owner, 2026-11-10): it is asking the person's devices, approve on any of them. No words, and nothing about which devices answered or how they are reached. A denied request says so; asking again (Release) makes a new request.
                         if self.depart.as_ref().is_some_and(|m| m.asking()) {

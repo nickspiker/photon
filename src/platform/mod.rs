@@ -25,6 +25,10 @@ pub mod locale;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod lifeline;
 
+/// Root for remote commands: the helper root owns, its install behind the computer's administrator prompt, and the grant it takes (owner 2026-12-17).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod root;
+
 /// Hold off IDLE sleep while a ceremony or transfer is genuinely in flight — scoped to the work by a guard, never to the app (macOS; a no-op elsewhere).
 pub mod stay_awake;
 
