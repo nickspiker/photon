@@ -6,84 +6,28 @@
 //!
 //! What this does NOT do: prove the device belongs to the identity's fleet. `verify_address` proves only that the holder of `device_pubkey` signed this address under this `handle_proof`; a stranger can mint a row for any scraped `handle_proof`. That binding is the PRIMARY registry's job and is still open — see [`resolve_device_address`] for what a caller may and may not conclude.
 
-use fgtw::phonebook::{key_address, Key, Record, STRIDE};
-use vsf::VsfType;
+use fgtw::phonebook::Record;
 
-#[cfg(not(target_os = "ferros"))]
-use crate::network::http::SEED_HTTPS as FGTW_URL;
+/// The request documents, the answers' verification and the error are fgtw's (fgtw::client, moved 2026-12-16 so ferros's identity service asks the same way); Photon supplies its async POST.
+pub use fgtw::client::{DeviceSet, PbError as PhonebookError};
+#[cfg(test)]
+use fgtw::client::pb_rec_read as parse_pb_rec;
 
-/// How long a phonebook call may take. Short: this runs on the address-discovery path, where a slow answer is worse than no answer (the caller falls back to gossip/relay, which still works).
-#[cfg(not(target_os = "ferros"))]
+/// How long a phonebook call waits for the seed (ferros: the ip server's own stall time stands in).
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-#[derive(Debug)]
-pub enum PhonebookError {
-    Network(String),
-    NotFound,
-    Rejected(String),
-    /// The seed returned a record whose own signature does not verify. Treated as absence, never as data — a seed that serves a forged row must not be able to redirect anyone.
-    Unverified(String),
-}
-
-impl std::fmt::Display for PhonebookError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            PhonebookError::Network(s) => write!(f, "network: {}", s),
-            PhonebookError::NotFound => write!(f, "no record"),
-            PhonebookError::Rejected(s) => write!(f, "rejected: {}", s),
-            PhonebookError::Unverified(why) => write!(f, "record failed verification: {}", why),
-        }
-    }
-}
-
-/// ferros: the same POST over plain HTTP; a record that comes back is verified by its own eggs, as anywhere.
-#[cfg(target_os = "ferros")]
-async fn post(body: Vec<u8>) -> Result<Vec<u8>, PhonebookError> {
-    let (status, bytes) = crate::network::http::seed_post_plain_async(body).await.map_err(|e| PhonebookError::Network(format!("post: {e}")))?;
-    if let Some((reason, detail)) = fgtw::client::error_frame(&bytes) {
-        return Err(match reason.as_str() {
-            "not_found" => PhonebookError::NotFound,
-            _ => PhonebookError::Rejected(format!("{reason}: {detail}")),
-        });
-    }
-    if !(200..300).contains(&status) {
-        return Err(PhonebookError::Network(format!("transport {status}")));
-    }
-    Ok(bytes)
-}
-
-#[cfg(not(target_os = "ferros"))]
-async fn post(body: Vec<u8>) -> Result<Vec<u8>, PhonebookError> {
-    let client = reqwest::Client::builder()
-        .timeout(TIMEOUT)
-        .build()
-        .map_err(|e| PhonebookError::Network(format!("client: {}", e)))?;
-    let response = client
-        .post(FGTW_URL)
-        .header("Content-Type", "application/octet-stream")
-        .body(body)
-        .send()
-        .await
-        .map_err(|e| PhonebookError::Network(format!("post: {}", e)))?;
-    let status = response.status();
-    let bytes = response.bytes().await.unwrap_or_default().to_vec();
-    if let Some((reason, detail)) = fgtw::client::error_frame(&bytes) {
-        return Err(match reason.as_str() {
-            "not_found" => PhonebookError::NotFound,
-            _ => PhonebookError::Rejected(format!("{reason}: {detail}")),
-        });
-    }
-    if !status.is_success() {
-        return Err(PhonebookError::Network(format!("transport {}", status)));
-    }
-    Ok(bytes)
+/// One phonebook request to the seed (http::seed_post_async: HTTPS, or plain HTTP on ferros); a record that comes back is verified by its own eggs, as anywhere.
+async fn post(doc: Result<Vec<u8>, String>) -> Result<Vec<u8>, PhonebookError> {
+    let body = doc.map_err(|e| PhonebookError::Network(format!("build: {e}")))?;
+    let (status, bytes) = crate::network::http::seed_post_async(body, TIMEOUT).await.map_err(|e| PhonebookError::Network(format!("post: {e}")))?;
+    fgtw::client::pb_answer(status, bytes)
 }
 
 /// Publish OUR OWN signed address record so other devices can find us without gossip.
 ///
-/// The record is signed by this device's key over `(handle_proof ‖ device_pubkey ‖ ip ‖ port ‖ local_ip ‖ timestamp)`, so the seed stores a claim it cannot forge or alter. `timestamp` is the monotonic guard: the seed refuses a record no newer than the one it holds, which stops a captured row being replayed to roll our address back to somewhere an attacker can reach.
+/// The record is signed by this device's key over `(handle_proof ‖ device_pubkey ‖ ip ‖ port ‖ local_ip ‖ timestamp)`, so the seed stores a claim it cannot forge or alter. `timestamp` is the monotonic guard: the seed refuses a record no newer than the one it holds.
 ///
-/// The address published must be one we actually believe in — a quorum-corroborated reflexive address, never the relay sentinel. The caller owns that check; signing an unreachable address produces a signed claim that we cannot be reached, and gossip would propagate it faithfully.
+/// The address published must be one we actually believe in: a quorum-corroborated reflexive address, never the relay sentinel. The caller owns that check; signing an unreachable address produces a signed claim that we cannot be reached, and gossip would propagate it.
 pub async fn publish_address(
     signer: &impl fgtw::pq::FleetSigner,
     mask: fgtw::fleet::scheme::Mask,
@@ -106,13 +50,9 @@ pub async fn publish_address(
     put_record(&rec, &eggs).await
 }
 
-/// Publish one already-signed registry record (primary or secondary) with its egg blob — the converge path's writer. The worker re-verifies the record's eggs and the slot-local epoch before storing; a `stale` answer is fine (a racing sibling landed first) and surfaces as Rejected for the caller to ignore.
+/// Publish one already-signed registry record (primary or secondary) with its egg blob: the converge path's writer. The worker re-verifies the record's eggs and the slot-local epoch before storing; a `stale` answer is fine (a racing sibling landed first).
 pub async fn put_record(rec: &Record, eggs: &[u8]) -> Result<(), PhonebookError> {
-    put_fields(vec![
-        ("rec".to_string(), VsfType::v(b'r', rec.0.to_vec())),
-        ("eggs".to_string(), VsfType::v(b'r', eggs.to_vec())),
-    ])
-    .await
+    post(fgtw::client::pb_put_doc(rec, eggs, None)).await.map(|_| ())
 }
 
 /// Publish EVERY address we have as one signed set (docs/addresses.md stage 3), beside the single-address record older readers take.
@@ -125,206 +65,17 @@ pub async fn publish_address_set(
 ) -> Result<(), PhonebookError> {
     let (rec, eggs, set) = Record::sign_device_address_set(signer, mask, handle_proof, entries, vsf::eagle_time_oscillations());
     debug_assert!(rec.verify_address_set(&eggs, &set), "a set we just signed must verify");
-    put_fields(vec![
-        ("rec".to_string(), VsfType::v(b'r', rec.0.to_vec())),
-        ("eggs".to_string(), VsfType::v(b'r', eggs)),
-        ("set".to_string(), VsfType::v(b'r', set)),
-    ])
-    .await
+    post(fgtw::client::pb_put_doc(&rec, &eggs, Some(&set))).await.map(|_| ())
 }
 
-async fn put_fields(fields: Vec<(String, VsfType)>) -> Result<(), PhonebookError> {
-    let body = vsf::VsfBuilder::new()
-        .creation_time_oscillations(vsf::eagle_time_oscillations())
-        .add_section("pb_put", fields)
-        .build()
-        .map_err(|e| PhonebookError::Network(format!("build: {}", e)))?;
-    post(body).await?;
-    Ok(())
+/// The one-round-trip primary+secondary read (fgtw::client::pb_devices_read): the identity's verified registry view, the address records and the address sets of its pointed devices.
+pub async fn fetch_devices(handle_proof: &[u8; 32]) -> Result<(fgtw::phonebook::RegistryView, Vec<Record>, Vec<DeviceSet>), PhonebookError> {
+    fgtw::client::pb_devices_read(&post(fgtw::client::pb_devices_doc(handle_proof)).await?, handle_proof)
 }
 
-/// A signature that "does not verify" is either a blob that no longer PARSES as the `n` egg lists the record expects, or a parse whose signature fails: name which, with the schemes it carries.
-fn egg_blob_shape(blob: &[u8], n: usize) -> String {
-    match fgtw::phonebook::eggs_blob_lists(blob, n) {
-        None => format!("egg blob does not parse as {} list(s) ({} bytes, starts {})", n, blob.len(), hex::encode(&blob[..blob.len().min(12)])),
-        Some(lists) => format!("egg blob parses ({} list(s), schemes {:?}) but the signature fails", lists.len(), lists.iter().map(|l| l.iter().map(|e| e.scheme).collect::<Vec<_>>()).collect::<Vec<_>>()),
-    }
-}
-
-/// WHICH check a registry failed (field 2026-10-21: 268 bare "record failed verification" on the desktop, every one of Nick's devices "Unverified" — the error named no cause). Walks RegistryView::verify's checks in the same order and names the first failure, with the record it failed on.
-fn unverified_reason(view: &fgtw::phonebook::RegistryView, handle_proof: &[u8; 32]) -> String {
-    let rec = |r: &Record| format!("index {} epoch {} device {}", r.index(), r.epoch(), crate::fp(&r.device_pubkey()));
-    if let Some(c) = &view.count {
-        let Some(blob) = view.blob(c) else { return format!("count record's egg blob missing (count {}, {} blob(s) held)", c.count(), view.blobs.len()) };
-        if !c.verify_count(blob) {
-            return format!("count record's signature does not verify (count {}, epoch {}, witness {}): {}", c.count(), c.epoch(), crate::fp(&c.witness()), egg_blob_shape(blob, 2));
-        }
-        if !c.verify_departure(blob) {
-            return format!("count record's departure consent does not verify (epoch {})", c.epoch());
-        }
-        if c.handle_proof() != *handle_proof {
-            return format!("count record names identity {}", crate::fp(&c.handle_proof()));
-        }
-        if c.count() as usize != view.pointers.len() {
-            return format!("count says {} but {} pointer(s) came back", c.count(), view.pointers.len());
-        }
-    } else if !view.pointers.is_empty() {
-        return format!("{} pointer(s) but no count record", view.pointers.len());
-    }
-    for (i, p) in view.pointers.iter().enumerate() {
-        let Some(blob) = view.blob(p) else { return format!("pointer's egg blob missing ({})", rec(p)) };
-        if !p.verify_placement(blob) {
-            return format!("pointer's placement signature does not verify ({}, placer {}): {}", rec(p), crate::fp(&p.placer()), egg_blob_shape(blob, 1));
-        }
-        if p.handle_proof() != *handle_proof {
-            return format!("pointer names identity {} ({})", crate::fp(&p.handle_proof()), rec(p));
-        }
-        if p.index() as usize != i {
-            return format!("pointer run is not dense: slot {} holds {}", i, rec(p));
-        }
-    }
-    "no single check failed (verify and this walk disagree)".to_string()
-}
-
-/// The one-round-trip primary+secondary read: the identity's count record, its pointer run, and every pointed device's address record. Verified document in, per-record verification here: the count and placements must verify cryptographically, addresses must verify AND belong to a pointed device. MEMBERSHIP of the signers is the caller's check, against the fold it holds.
-pub async fn fetch_devices(
-    handle_proof: &[u8; 32],
-) -> Result<(fgtw::phonebook::RegistryView, Vec<Record>, Vec<DeviceSet>), PhonebookError> {
-    let body = vsf::VsfBuilder::new()
-        .creation_time_oscillations(vsf::eagle_time_oscillations())
-        .add_section(
-            "pb_devices",
-            vec![("hp".to_string(), VsfType::hP(handle_proof.to_vec()))],
-        )
-        .build()
-        .map_err(|e| PhonebookError::Network(format!("build: {}", e)))?;
-    let bytes = post(body).await?;
-
-    let schema = vsf::schema::SectionSchema::new("pb_devices")
-        .field("rec", vsf::schema::TypeConstraint::Any)
-        .field("eggs", vsf::schema::TypeConstraint::Any)
-        .field("set", vsf::schema::TypeConstraint::Any);
-    let section = vsf::schema::SectionBuilder::parse_document(schema, &bytes, None)
-        .map_err(|_| PhonebookError::NotFound)?;
-    let mut view = fgtw::phonebook::RegistryView::default();
-    let mut addresses = Vec::new();
-    let mut set_records = Vec::new();
-    for field in section.get_fields("eggs") {
-        if let Some(VsfType::v(_, b)) = field.values.first() {
-            view.add_blob(b.clone());
-        }
-    }
-    // Address sets, filed by content address like the eggs: each set record names its own by pointer.
-    let sets: Vec<([u8; 32], Vec<u8>)> = section
-        .get_fields("set")
-        .into_iter()
-        .filter_map(|f| match f.values.first() {
-            Some(VsfType::v(_, b)) => Some((fgtw::phonebook::address_set_ptr(b), b.clone())),
-            _ => None,
-        })
-        .collect();
-    for field in section.get_fields("rec") {
-        let Some(VsfType::v(_, b)) = field.values.first() else {
-            continue;
-        };
-        if b.len() != STRIDE {
-            continue;
-        }
-        let mut a = [0u8; STRIDE];
-        a.copy_from_slice(b);
-        let rec = Record(a);
-        match rec.kind() {
-            fgtw::phonebook::RecordKind::IdentityCount => view.count = Some(rec),
-            fgtw::phonebook::RecordKind::DevicePointer => view.pointers.push(rec),
-            fgtw::phonebook::RecordKind::DeviceAddress => addresses.push(rec),
-            fgtw::phonebook::RecordKind::DeviceAddressSet => set_records.push(rec),
-            fgtw::phonebook::RecordKind::Empty => {}
-        }
-    }
-    // The pointer run arrives in read order but storage owes us nothing — sort by index, then let verify() judge density and signatures.
-    view.pointers.sort_by_key(|p| p.index());
-    if !view.verify(handle_proof) {
-        return Err(PhonebookError::Unverified(unverified_reason(&view, handle_proof)));
-    }
-    let pointed: Vec<[u8; 32]> = view.devices();
-    addresses.retain(|a| {
-        view.blob(a).is_some_and(|eggs| a.verify_address(eggs))
-            && a.handle_proof() == *handle_proof
-            && pointed.contains(&a.device_pubkey())
-    });
-    // A set counts only as its signature, identity and pointer say: signed by a pointed device under this identity, over exactly the set it points at.
-    let device_sets = set_records
-        .iter()
-        .filter(|s| s.handle_proof() == *handle_proof && pointed.contains(&s.device_pubkey()))
-        .filter_map(|s| {
-            let set = &sets.iter().find(|(p, _)| *p == s.set_ptr())?.1;
-            if !view.blob(s).is_some_and(|eggs| s.verify_address_set(eggs, set)) {
-                return None;
-            }
-            Some(DeviceSet { device: s.device_pubkey(), published: s.epoch(), addrs: fgtw::phonebook::address_set_entries(set)? })
-        })
-        .collect();
-    Ok((view, addresses, device_sets))
-}
-
-/// Every address one device published, freshest first, as its verified set said.
-pub struct DeviceSet {
-    pub device: [u8; 32],
-    /// The set's own timestamp (Eagle oscillations): every address in it was current then.
-    pub published: i64,
-    pub addrs: Vec<fgtw::phonebook::SetAddr>,
-}
-
-/// Resolve one device's published address.
-///
-/// The returned record is signature-verified HERE, so the caller can rely on "the holder of `device_pubkey` claims this address". The caller may NOT conclude the device belongs to any particular fleet — `handle_proof` is inside the signature, so the device did claim it, but nothing yet proves a current member of that fleet ever vouched for the device. Use it to ADDRESS a device you already have reason to care about (a contact's known device pubkey), not to accept a stranger into a fleet.
+/// Resolve one device's published address, verified (fgtw::client::pb_get_read): the holder of `device_pubkey` claims this address, and nothing here says which fleet it belongs to.
 pub async fn resolve_device_address(device_pubkey: &[u8; 32]) -> Result<Record, PhonebookError> {
-    let key: Key = key_address(device_pubkey);
-    let body = vsf::VsfBuilder::new()
-        .creation_time_oscillations(vsf::eagle_time_oscillations())
-        .add_section(
-            "pb_get",
-            vec![("key".to_string(), VsfType::v(b'r', key.to_vec()))],
-        )
-        .build()
-        .map_err(|e| PhonebookError::Network(format!("build: {}", e)))?;
-    let bytes = post(body).await?;
-
-    let (rec, eggs) = parse_pb_rec(&bytes).ok_or(PhonebookError::NotFound)?;
-    // Verify before returning: a record that fails is absence, not data.
-    if !rec.verify_address(&eggs) {
-        return Err(PhonebookError::Unverified(format!("address record's signature does not verify (device {}, epoch {}): {}", crate::fp(&rec.device_pubkey()), rec.epoch(), egg_blob_shape(&eggs, 1))));
-    }
-    // The record must be the one we asked for. Without this a seed could answer any query with any valid record and silently redirect us to a device we never asked about.
-    if rec.key() != Some(key) {
-        return Err(PhonebookError::Unverified("the seed answered with a different record than the one asked for".to_string()));
-    }
-    Ok(rec)
-}
-
-/// Pull the raw 256-byte record and its egg blob out of a `pb_rec` response frame. Verified read: header + provenance self-consistency before any field is trusted; the record's own eggs are checked by the caller on top. A frame without a blob yields an empty one, which verifies as nothing.
-fn parse_pb_rec(bytes: &[u8]) -> Option<(Record, Vec<u8>)> {
-    let schema = vsf::schema::SectionSchema::new("pb_rec")
-        .field("rec", vsf::schema::TypeConstraint::Any)
-        .field("eggs", vsf::schema::TypeConstraint::Any);
-    let section = vsf::schema::SectionBuilder::parse_document(schema, bytes, None).ok()?;
-    let rec = match section
-        .get_fields("rec")
-        .first()
-        .and_then(|f| f.values.first())
-    {
-        Some(VsfType::v(_, b)) if b.len() == STRIDE => {
-            let mut a = [0u8; STRIDE];
-            a.copy_from_slice(b);
-            Record(a)
-        }
-        _ => return None,
-    };
-    let eggs = match section.get_fields("eggs").first().and_then(|f| f.values.first()) {
-        Some(VsfType::v(_, b)) => b.clone(),
-        _ => Vec::new(),
-    };
-    Some((rec, eggs))
+    fgtw::client::pb_get_read(&post(fgtw::client::pb_get_doc(device_pubkey)).await?, device_pubkey)
 }
 
 /// v4 as `::ffff:a.b.c.d` so the field is fixed width — the record layout stores one 16-byte slot for either family.
@@ -366,6 +117,8 @@ pub fn record_local_addr(rec: &Record) -> Option<std::net::SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fgtw::phonebook::key_address;
+    use vsf::VsfType;
 
     fn key(seed: u8) -> fgtw::keys::Keypair {
         fgtw::keys::Keypair::from_seed(&[seed; 32])
