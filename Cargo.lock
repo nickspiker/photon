@@ -6876,7 +6876,7 @@ checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 
 [[package]]
 name = "spirix"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "num-complex",
  "num-integer",
@@ -7916,7 +7916,7 @@ dependencies = [
 
 [[package]]
 name = "vsf"
-version = "0.11.3"
+version = "0.11.4"
 dependencies = [
  "aes-gcm 0.10.3",
  "bitvec",
@@ -7940,7 +7940,7 @@ dependencies = [
 
 [[package]]
 name = "vsf-derive"
-version = "0.11.3"
+version = "0.11.4"
 dependencies = [
  "proc-macro2",
  "quote",
