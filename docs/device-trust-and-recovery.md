@@ -57,6 +57,8 @@ Custodians batch all of this into one K-of-N vouch instead of you personally rea
 
 ## Total-loss recovery: custodian-authorized supersession
 
+> **Revised 2026-12-18:** the custodian set is no longer an op readable from the chain, and a person with no custodians recovers friend by friend. The current model is [identity-anchor.md](identity-anchor.md) "Custodians". What stands from below: a quorum and never a secret share, and a friend-confirmed migration.
+
 When every device is gone, you have no member device to pair a new one and can't remove the dead ones. The resolution is to SUPERSEDE the whole chain, never edit it.
 
 **Foundational choice — quorum, not secret-share.** Custodians hold no secret and no Shamir share of your identity; they hold the STANDING to co-sign a succession attestation. K-of-N signing "old identity → new identity" is a one-time bridge, not standing power. Reject secret-reconstruction: K compromised custodians reconstructing your identity would silently *become* you forever and read everything. Under the quorum model, a rogue K is a LOUD, alerted, reversible succession *attempt* that leaks nothing.

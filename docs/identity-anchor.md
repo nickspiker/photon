@@ -117,8 +117,8 @@ Nothing is added to the owner's chain before the fleet key split is healed, whic
 
 ## Open
 
-- The price table's entries.
-- The exact shape of the custodian stub.
+- The price table's entries. Not shown anywhere for now (owner, 2026-12-17: "I wouldn't show the price yet. I'll figure out a good spot for those kind of metrics"); the Widevine plate taken at its word is fine.
+- The custodian stub's shape follows "Custodians" below: the claim carries the blinded knocks and the vouch slots, and nothing fills them yet.
 - Whether a ferros kist other than Photon keyed data by its alias.
 - How the worker's alias list moves: one signed record, or a re-put that the derived alias makes valid by construction.
 
@@ -161,6 +161,60 @@ pub enum Anchor {
 - **"Does not change" has one exception.** The ira is an interim today, per board and versioned, and a change to a board's source set re-keys everything derived from it; PIPE will be such a change. So a ferros anchor survives every reset and reinstall but not a change of the ira itself. Without a way for an anchor to name its successor, every ferros device becomes a new anchor the day PIPE lands, and the one-anchor rule refuses its own identity.
 - Proposed (the ferros session's, and I agree): an op in which the old anchor key signs the anchor that replaces it, made at the moment the device holds both. It goes in the op set now even if nothing sends it yet. The owner's to confirm.
 - **Not built, by the owner's word (2026-12-14):** "Every ferros device? Well, pretty sure they don't exist yet and when they do, they won't already be provisioned... PIPE is a ways out". A PIPE device is new hardware provisioned as itself; today's ferros devices are the owner's development boards. No successor op goes in the op set now. If a board's ira source changes before PIPE, that board is a new anchor and is re-added by its person's other devices.
+
+## Custodians (owner, 2026-12-17 and 2026-12-18)
+
+Talked thru with the owner over two days; each line is his decision unless it says proposal. Nothing here is built.
+It replaces "Total-loss recovery" in device-trust-and-recovery.md where the two differ: custodians are still a quorum and never a secret share, but the set is no longer readable from the chain.
+
+### What a person sets
+
+- **How many, and how many must agree.** The default is more than half ("I think more than half works!"): 2 of 3, 3 of 5, 4 of 7. Fewer than three custodians is refused: with two, both are needed and losing either strands the person; with one, that person alone moves the identity.
+- **Unlock and approve are two numbers.** Approve is how many must co-sign a claim. Unlock is how many correct handles (and approvals) it takes before the rest of the list is revealed to the claiming device. Unlock defaults to approve and is adjustable; lower is easier to remember and easier to guess.
+- Nobody has custodians today, so the defaults bind no one yet.
+
+### Not in the plain
+
+The owner: "I think not in the plain. I'd want to type in each handle exactly and then they'd get a notification."
+
+- The chain holds one fingerprint over the custodian set and nothing else of it. Nothing public can be guessed against.
+- Each custodian's device holds a **sealed blob** for the person, and cannot tell whose it is. The owner: a blob "they don't know who it is unless they enumerated other contacts on my custodian list and my handle".
+- The blob is filed under opaque **tags**. A tag is a memory-hard derivation over the person's handle, that custodian's handle and the handles of (unlock − 1) other custodians, under a domain of its own. With five custodians and unlock at three, each blob carries six tags; with seven and four, twenty.
+- The blob's contents (that custodian's share of the list, and the opening that proves the custodian is under the chain's fingerprint) are sealed under a key from the same derivation, which the custodian's device never has.
+- So a curious custodian must guess the person and (unlock − 1) of the other custodians from among people whose handles they know, at about a second a guess, to place one blob.
+
+### Who a device takes a blob from
+
+- A person **opts in** to being a custodian. Only then does their device take custodian blobs.
+- **The intake key** (owner, 2026-12-18, to "intake vs ring": "Deal"): the opted-in device makes one key and hands it to each of its friends over their conversation. A blob stamped with it is from one of that person's friends, and says no more than that.
+- The proof's kind is a typed field of the blob, so a ring signature can take the intake key's place later with nothing else changed.
+- **BLOB STUFFING IS POSSIBLE, and accepted for now.** A friend can pass the intake key to anyone, and the device cannot count blobs per sender because it does not know the sender. Its only defence is a cap on how many blobs it holds in all. What an attacker gains is a custodian's storage filled with junk, and room denied to real blobs once the cap is reached; no identity is exposed or moved by it. Unfriending someone means a new key handed out again.
+- **The ring signature, if stuffing turns out to be a nuisance:** a linkable ring signature over throwaway keys each friend registers with the custodian. It cannot be passed on and allows one blob per friend without naming the friend. Its costs: a new primitive on the curve, an enrolment step per friend, a size that grows with the friend count, and no post-quantum half (a forgery there is junk blobs again, not exposure).
+- **Delivery.** The owner: "Obviously it would come from one of my devices but once we get the web part of the fgtW working we can bounce it." Until blobs can be bounced, one sent over the person's own conversation with that friend arrives with its source plain; an honest Photon stores it without recording where it came from, and a modified one need not.
+
+### Recovery, the sole device in the ocean
+
+0. On a device bound to nobody (an anchored one: a claim costs real hardware), the person types their handle. The device finds the chain, is not a member, and **knocks on the fleet first** (owner: "Might be good to ping my fleet"). A device with someone at it adds the new one the ordinary way and no custodian hears of it. A device that answers by itself is evidence shown to the custodians, never a veto.
+1. The person types the custodian handles they remember. The claim fixes its knocks up front, blinded, and a device gets one claim.
+2. Each knock goes to whoever owns that handle. A custodian's device finds the tag among its blobs, learns from the claim whose blob it was, and shows the prompt. Any other device ignores the knock and says nothing; a handle nobody owns goes nowhere.
+3. **A typo locks you out and nothing tells you** (owner: "Type-o should lock you out and not tell you"). The claiming device says the same thing whatever happened: the custodians have been asked. Fewer correct handles than the unlock number make no valid tag at all.
+4. The custodian sees who claims, that the hardware differs, when the old device was last seen and whether it answered, and what the other custodians have done. Then **a live beam** before the buttons (owner: they "see my face thru Photon and have an approve/reject option"); an avatar proves nothing. The beam rides a session keyed to the claim and reads as an unverified device claiming to be the person.
+5. Approve and reject are both signed and both shown to the other custodians. Enough rejects that the approve number can no longer be reached end the claim.
+6. **No timer** (owner: "I like your minute correction and the wait for sigs"). The window is however long the custodians take. The old device proving its handle before the last signature contests the claim; after it, the chain has moved.
+7. At the unlock number the shares open the list and the custodians not typed are asked too. At the approve number the chain moves, the lost plate is locked, and each friend checks the signers against the chain's fingerprint; the custodians who did not sign are never shown.
+
+### A device that was separated, not dead
+
+- Found before the last signature: proving the handle on it withdraws the claim.
+- Found after: it holds a superseded chain and a locked plate. PROPOSAL, not answered: the new chain may unlock that plate and add the device back as an ordinary one, which also returns the settings, drafts and notes to self the loss took.
+- What it wrote while apart was signed under the old chain: held on the device and offered again after it rejoins, never delivered as it is.
+
+### Still to settle
+
+- Whether the new chain may unlock a found device's plate (above).
+- Whether designation is built now and delivered over the conversation, or waits for bouncing.
+- With no custodians at all: whether fgtw.org shows both chains and never picks, and whether a friend's accept is published as a signed record (the mint claim's two questions).
+- Changing custodians: a new fingerprint replaces the old in the chain and old blobs stay on the old custodians' devices, where they verify against nothing.
 
 ## Built, 2026-12-15
 

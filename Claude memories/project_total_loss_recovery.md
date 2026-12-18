@@ -16,3 +16,5 @@ Mechanics: custodian designation = identity-signed op in the chain (survives dev
 Bonus: this is also the stolen-everything answer — supersede off the chain the thief holds.
 Open: custodian set as commitment vs plaintext (trust-graph privacy).
 Related: [[project_token_private_identity]], [[succession-emit-side-unwired]] (docs/identity-succession.md).
+
+**2026-12-18:** revised with the owner; the current model is docs/identity-anchor.md "Custodians": the set is hidden (one fingerprint in the chain, a sealed blob on each custodian filed under tags needing the person and other custodians), more than half by default with a minimum of three, typed handles, a typo locks out silently, a live beam before approve or reject, an intake key as the friend check (ring signature later; blob stuffing accepted and documented). Nothing built.
