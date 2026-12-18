@@ -91,7 +91,7 @@ Owner, 2026-12-14, to the combination below: "I'd say we do it that way."
 
 - **Challenge on claim.** A competing mint makes the device still in the chain prove the handle again. Without it its objection lapses and its session ends. An edge, not a timer.
 - **Lock on accept.** A mint names the plate it replaces as lost; a friend who accepts stops answering that device, and the worker marks the plate locked.
-- **A voucher by default.** The first contact or two vouch for the person unless they say no (the first-run steps). Stubbed with the custodians.
+- **A voucher by default.** The first contact or two vouch for the person unless they say no (the first-run steps). Stubbed with the custodians, and gating nothing: see "Vouches" below.
 - **A contested claim says so**: friends see that two devices claim the person.
 - What remains: a thief with the only device and the handle, whom only people can tell from the owner.
 
@@ -208,6 +208,15 @@ The owner: "I think not in the plain. I'd want to type in each handle exactly an
 - Found before the last signature: proving the handle on it withdraws the claim.
 - Found after: it holds a superseded chain and a locked plate. PROPOSAL, not answered: the new chain may unlock that plate and add the device back as an ordinary one, which also returns the settings, drafts and notes to self the loss took.
 - What it wrote while apart was signed under the old chain: held on the device and offered again after it rejoins, never delivered as it is.
+
+### Vouches (owner, 2026-12-18)
+
+- **Founding needs no vouch.** Anyone mints an identity freely, whatever the number of members.
+- **Nothing depends on reputation yet.** Owner: "When we start dealing with currency, title transfers and other high value transactions then we'll need it. until then, messaging and my map settings don't really depend on reputation or sybill yet."
+- When it does, the gate is a threshold per operation and never a gate on existing: an identity under the threshold still messages, and adds people to vouch for it to pass.
+- **One record, two kinds.** A vouch and a custodian's approval are the same signed word about an identity, told apart by a typed kind. The sets are separate: a custodian is chosen and hidden, a voucher is anyone who says so.
+- PROPOSAL, not answered: a vouch is worth no more than the voucher's own standing, so a ring of fresh identities vouching for each other adds up to nothing.
+- In this release the claim carries the typed slots and nothing collects, counts or reads them.
 
 ### Still to settle
 
