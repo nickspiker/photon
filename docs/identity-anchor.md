@@ -206,7 +206,7 @@ The owner: "I think not in the plain. I'd want to type in each handle exactly an
 ### A device that was separated, not dead
 
 - Found before the last signature: proving the handle on it withdraws the claim.
-- Found after: it holds a superseded chain and a locked plate. PROPOSAL, not answered: the new chain may unlock that plate and add the device back as an ordinary one, which also returns the settings, drafts and notes to self the loss took.
+- Found after: it holds a superseded chain and a locked plate. Owner, 2026-12-18: the new chain may unlock that plate and add the device back as an ordinary one, which also returns the settings, drafts and notes to self the loss took.
 - What it wrote while apart was signed under the old chain: held on the device and offered again after it rejoins, never delivered as it is.
 
 ### Vouches (owner, 2026-12-18)
@@ -233,10 +233,20 @@ The owner: "I think not in the plain. I'd want to type in each handle exactly an
 
 ### Still to settle
 
-- Whether the new chain may unlock a found device's plate (above).
-- Whether designation is built now and delivered over the conversation, or waits for bouncing.
-- With no custodians at all: whether fgtw.org shows both chains and never picks, and whether a friend's accept is published as a signed record (the mint claim's two questions).
+- Settled, owner 2026-12-18: with no custodians at all fgtw.org keeps both chains, shows both and never picks. Each friend decides on their own device.
+- Settled, owner 2026-12-18: a friend's accept is not published. It stays on that friend's device.
+- Settled, owner 2026-12-18: designation waits for bouncing thru the fgtw web. It is not built over the conversation.
 - Changing custodians: a new fingerprint replaces the old in the chain and old blobs stay on the old custodians' devices, where they verify against nothing.
+
+## The mint claim, built in fgtw 2026-12-18 (`fgtw::mint`, 96914a4)
+
+- **A document beside the two chains, never an op in either.** Neither chain's hashes move, and a build that has never heard of a claim folds both as before.
+- **What the founder signs:** the handle proof, the older chain's genesis and the head it last saw, the newer chain's genesis, its own device key, the anchor it says is lost (none when the same box returns under a new key), the time, and the blinded custodian knocks. Every egg the newer chain declares for it.
+- **`weigh` refuses on facts only:** a chain that does not fold, another handle, other chains than the two named, a signer that is not the newer chain's founder, a founder with no anchor, a founder on a plate the older chain locked, a lost anchor that is the founder's own or that no current device of the older chain holds.
+- **What it returns is evidence, never a verdict:** the founder's anchor (its kind is its price), whether that is hardware the older chain already knew, whether the older chain moved after the claim, and how many custodians it knocks at.
+- **The objection:** a current, unlocked device of the older chain signs the claim's identity. The device has the person prove the handle first; that step is the embedding's.
+- The knocks are a stub: carried under the signature, filled and read by nothing.
+- Not built: the worker keeping a claim beside the chain, the friend's prompt and private accept, the lock on accept, the challenge that leads to an objection, taking a found device back.
 
 ## Built, 2026-12-15
 
