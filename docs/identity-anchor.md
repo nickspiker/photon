@@ -118,7 +118,7 @@ Nothing is added to the owner's chain before the fleet key split is healed, whic
 ## Open
 
 - The price table's entries. Not shown anywhere for now (owner, 2026-12-17: "I wouldn't show the price yet. I'll figure out a good spot for those kind of metrics"); the Widevine plate taken at its word is fine.
-- The custodian stub's shape follows "Custodians" below: the claim carries the blinded knocks and the vouch slots, and nothing fills them yet.
+- The custodian stub's shape follows "Custodians" below: the claim carries the blinded knocks and the custodian approval slots, and nothing fills them yet. It carries no vouch slots ("Vouches").
 - Whether a ferros kist other than Photon keyed data by its alias.
 - How the worker's alias list moves: one signed record, or a re-put that the derived alias makes valid by construction.
 
@@ -214,9 +214,22 @@ The owner: "I think not in the plain. I'd want to type in each handle exactly an
 - **Founding needs no vouch.** Anyone mints an identity freely, whatever the number of members.
 - **Nothing depends on reputation yet.** Owner: "When we start dealing with currency, title transfers and other high value transactions then we'll need it. until then, messaging and my map settings don't really depend on reputation or sybill yet."
 - When it does, the gate is a threshold per operation and never a gate on existing: an identity under the threshold still messages, and adds people to vouch for it to pass.
-- **One record, two kinds.** A vouch and a custodian's approval are the same signed word about an identity, told apart by a typed kind. The sets are separate: a custodian is chosen and hidden, a voucher is anyone who says so.
-- PROPOSAL, not answered: a vouch is worth no more than the voucher's own standing, so a ring of fresh identities vouching for each other adds up to nothing.
-- In this release the claim carries the typed slots and nothing collects, counts or reads them.
+- **Two different things.** A custodian's approval is a signature anyone can check, because it moves the chain. A vouch is private to whoever is asking (below), so the two are not one record, and the claim carries custodian slots and no vouch slots.
+- **No global reputation number exists.** The unit is one anchored identity, one vote, shown with the voucher's anchor kind and price. One person, one vote cannot be checked: nothing tells a person from an identity.
+- **Weight is the viewer's distance to the voucher**, counted as independent paths thru the viewer's own contacts ("3 of your friends vouch for them"), never as a shortest path. One fooled friend buys a farm one path, however many fakes sit behind it.
+- **Vouches are presented by their subject, never published**, so no social graph leaves anyone's device.
+
+#### How a vouch stays private (design, not built)
+
+- Every pair of friends derives one stable value from their shared secret for this purpose alone, so it does not move when the conversation ratchets.
+- **Vouching:** the voucher's device makes one 32-byte tag per friend it has, a keyed hash of that friendship's value over the subject's identity, and hands the subject the pile padded to a power of two.
+- **Presenting:** the subject shows the viewer every tag it holds, from every voucher, shuffled.
+- **Checking:** the viewer's device computes the tag each of its own contacts would have made for this subject and counts the matches.
+- The viewer learns which of its own friends vouch and a padded total, and no voucher it does not already know. The subject learns a padded friend count per voucher. The voucher learns nothing at check time. fgtw.org never sees a tag.
+- No probing: a viewer cannot test a voucher who is not its friend, and a directory of every identity does not help. No forging: the subject cannot make a tag, and a tag made for another subject does not verify. Deniable: a tag proves the voucher's word to that one viewer and to nobody they show it to.
+- A friend made after the vouch has no tag until the voucher's device issues the pile again: an edge, not a timer.
+- Degree 3 (a friend's friend vouches) means handing the tags to the viewer's friends for a count, which tells each of them the viewer is checking someone. Stop at degree 2 until there is a reason.
+- With a small network a padded count still narrows things down, whatever the cryptography does.
 
 ### Still to settle
 
