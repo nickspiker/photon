@@ -268,7 +268,11 @@ Owner: "Someone contacting me outside Photon after they typed my handle in to do
 - **The card warns once, in fixed words:** anyone asking for an accept by text, email or a call outside Photon is not them.
 - **The claimant's screen** says to wave or beam friends from there, and never suggests reaching them another way.
 - Custodians get the same check before they approve or reject.
-- Not built. PROPOSED, not answered: "Not them" says nothing to the claimant's device; the claim line on the attest screen is always shown under the join offer, never after a wait.
+- Owner, 2026-12-22: "Not them" says nothing to the claimant's device, and the claim line on the attest screen is always shown under the join offer, never after a wait.
+- **A friend's device learns of a claim from the claimant's device, peer to peer** (owner, 2026-12-22: fgtw.org "possibly ... for a backstop but ideally we do it without since fgtw.org should literally be a phonebook"). The claimant cannot tell its friends, since the contact list went with the lost device, so the friend's device finds it: in its ordinary lookup of that person's devices it meets one outside the chain it pinned, asks that device for its chain, and the answer carries the claim, weighed against the chain the friend already holds. fgtw.org is asked only when no peer path reaches that device.
+- That needs a device to hold two chains for one handle (it holds one today) and the chain answer between devices to carry a claim beside the chain.
+- An attacker's device may announce under a handle and hand over a claim the same way: it is the claim it could have filed at fgtw.org, it gets the same card with the same evidence, and it still needs real anchored hardware.
+- Not built.
 
 ### fgtw.org keeping claims (owner, 2026-12-22; worker source fgtw-bootstrap, NOT deployed; fgtw 6836ae2)
 
