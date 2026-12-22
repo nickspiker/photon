@@ -135,7 +135,7 @@ impl fgtw::held::ChainHold for Held {
     }
 }
 
-/// The bundle each device declared, off every chain held this session: what a frame from that device is checked against ([`frame_eggs`]).
+/// The bundle each device declared, off every chain held this session and every contact record read from the vault: what a frame from that device is checked against ([`frame_eggs`]).
 /// A plain list searched in order: a few devices per person, read once per frame.
 static DEVICE_BUNDLES: std::sync::Mutex<Vec<([u8; 32], KeyBundle)>> = std::sync::Mutex::new(Vec::new());
 
@@ -147,6 +147,20 @@ fn note_bundles(blob: &MembershipBlob) {
             Some(entry) => entry.1 = bundle,
             None => known.push((device, bundle)),
         }
+    }
+}
+
+/// The bundle a chain held this session, or the vault's contact record, declares for `device`.
+pub fn device_bundle(device: &[u8; 32]) -> Option<KeyBundle> {
+    DEVICE_BUNDLES.lock().ok().and_then(|known| known.iter().find(|(d, _)| d == device).map(|(_, b)| b.clone()))
+}
+
+/// A member's bundle read back from a contact record in the vault (storage/contacts.rs), where it was written from a fold this device made: kept unless a chain held this session already gave one for the device, which is the newer word.
+pub fn note_stored_bundle(bundle: &KeyBundle) {
+    let device = bundle.ed25519();
+    let Ok(mut known) = DEVICE_BUNDLES.lock() else { return };
+    if !known.iter().any(|(d, _)| *d == device) {
+        known.push((device, bundle.clone()));
     }
 }
 
@@ -164,9 +178,7 @@ pub enum FrameEggs {
 /// A device that declared a lattice key is held to it on every frame: a frame from it with the anchor alone is a stripped frame, the downgrade the second egg exists to close.
 pub fn frame_eggs(bytes: &[u8]) -> FrameEggs {
     let Ok(signer) = vsf::verification::extract_signer_pubkey(bytes) else { return FrameEggs::Good };
-    let Some(bundle) = DEVICE_BUNDLES.lock().ok().and_then(|known| known.iter().find(|(d, _)| *d == signer).map(|(_, b)| b.clone())) else {
-        return FrameEggs::Good;
-    };
+    let Some(bundle) = device_bundle(&signer) else { return FrameEggs::Good };
     let lattice = bundle.mask() & scheme::MASK_LATTICE;
     if lattice == 0 {
         return FrameEggs::Good;

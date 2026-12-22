@@ -669,6 +669,9 @@ pub struct Contact {
     pub public_identity: Option<DevicePubkey>,
     /// The friend's CURRENT fleet device set, folded from their public membership chain (`fleet::current_members` by `handle_proof`). A contact is an IDENTITY, not a device: pings/pongs/offers/messages are honoured from ANY member here, not just `public_identity` (which is only the device we happened to meet first). Empty until the first refresh; refreshed on load and on a `fleet` bump for this contact. Now persisted alongside `fleet_folded_once` / `fleet_members_ts` so a restart resumes fold-respecting trust immediately instead of a trust-nobody gap while the re-fold is in flight.
     pub fleet_members: Vec<[u8; 32]>,
+    /// The key bundle each of those devices declared in the chain, kept from the adopted fold: what a frame from the device is held to (`fleet::frame_eggs`) from the first moment after a launch, before the chain has been read again.
+    /// A member with no entry declared none, and stands on its Ed25519 key.
+    pub fleet_bundles: Vec<fgtw::pq::KeyBundle>,
     /// True once this contact's fleet chain has SUCCESSFULLY folded at least once. Arms the fold-respecting trust rule in `knows_device`: once armed, only current folded members are trusted, and `public_identity` loses its unconditional pass if the fold excluded it (that device was removed). A fold FAILURE never arms it — only a real adopted fold does — so a network outage never flips a healthy contact to trust-nobody. Siblings never fold (their proof routes to `reconcile_fleet_siblings`), so this stays false for them and they keep the bootstrap path.
     pub fleet_folded_once: bool,
     /// The chain-tip eagle time of the last adopted fold — a monotonic guard so we never adopt an OLDER fold over a newer one (guards against an R2 eventual-consistency read serving a stale pre-removal member set over a fresh post-removal one). 0 means no fold adopted yet.
@@ -917,6 +920,7 @@ impl Contact {
             handle_hash: party_id,
             public_identity,
             fleet_members: Vec::new(), // Folded from the friend's chain on the first refresh
+            fleet_bundles: Vec::new(),
             fleet_folded_once: false,  // Armed only by a successful adopted fold
             fleet_members_ts: 0,       // No fold adopted yet (bootstrap)
             pinned_genesis: [0u8; 32], // Pinned at the first adopted fold

@@ -128,7 +128,7 @@ Every parser in `fgtw/protocol.rs` reads thru `read_frame`, the CLUTCH parsers t
 A device that declared a lattice key and sends the anchor alone is refused: that is the stripped frame the second egg exists to close.
 A device no held chain declares a bundle for stands on its anchor, as a stranger's opening frames must.
 A frame under the lattice scheme the held bundle does not name is refused and raises the stale-fold notice, so that device's fleet is read again; the chain itself travels in `fleet_resp`, whose parser is fgtw's and checks the anchor only, since the chain proves itself.
-The bundles are held in memory: a contact's are known once its chain has been read in the session, this identity's own from the attest.
+Each contact record in the vault keeps its member devices' declared bundles (`fleet_bundle`, written when a fold is adopted), so a contact's devices are held to both eggs from the launch; a bundle a chain gives during the session replaces the stored one.
 
 ## Sending Data
 

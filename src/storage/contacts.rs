@@ -175,6 +175,7 @@ fn contact_state_schema() -> SectionSchema {
         .field("blind", TypeConstraint::Any) // multi-value per deposited blind: (depositor device ke, 64B blob tensor, deposited-at e6). Friend-side storage of OTP-blinded S blobs; absent = none.
         .field("blind_deposited", TypeConstraint::AnyUnsigned) // bool: OUR blind is disk-confirmed at this friend (their blind_ack arrived). Absent = false.
         .field("fleet_member", TypeConstraint::Ed25519Key) // multi-value: one folded member device pubkey. Absent = empty folded set (bootstrap).
+        .field("fleet_bundle", TypeConstraint::Any) // multi-value: one folded member device's declared key bundle (fgtw KeyBundle bytes, `ge`; the device is the bundle's own Ed25519 key). Absent = none declared, or a vault written before the second egg was checked on frames.
         .field("fleet_folded_once", TypeConstraint::AnyUnsigned) // bool: chain folded ≥1 time (arms members-only trust). Absent = false (bootstrap).
         .field("fleet_members_ts", TypeConstraint::Any) // e6: chain-tip eagle time of last adopted fold (monotonic floor). Absent = 0.
         .field("roster_updated", TypeConstraint::Any) // e6: roster LWW clock — last change to the synced identity fields (published_name/avatar_pin). Absent = `added` (pre-feature contacts).
@@ -334,6 +335,11 @@ pub fn save_contact_state(contact: &Contact, storage: &FlatStorage) -> Result<()
     for m in &contact.fleet_members {
         builder = builder
             .append_multi("fleet_member", vec![VsfType::ke(m.to_vec())])
+            .map_err(|e| StorageError::Parse(e.to_string()))?;
+    }
+    for bundle in &contact.fleet_bundles {
+        builder = builder
+            .append_multi("fleet_bundle", vec![VsfType::ge(bundle.to_bytes())])
             .map_err(|e| StorageError::Parse(e.to_string()))?;
     }
     if contact.fleet_folded_once {
@@ -591,6 +597,16 @@ fn apply_contact_state(contact: &mut Contact, vsf_bytes: &[u8]) -> Result<(), St
                 if let Ok(arr) = <[u8; 32]>::try_from(v.as_slice()) {
                     contact.fleet_members.push(arr);
                 }
+            }
+        }
+    }
+    // The members' declared bundles: folded from the chain before they were written, so read back as held, and handed to the frame check at once (it keeps a newer one a chain already gave it this session).
+    // A value this build cannot read as a bundle leaves that device on its Ed25519 key until its chain is read again.
+    for field in section.get_fields("fleet_bundle") {
+        if let Some(VsfType::ge(b)) = field.values.first() {
+            if let Ok(bundle) = fgtw::pq::KeyBundle::from_bytes(b) {
+                crate::network::fgtw::fleet::note_stored_bundle(&bundle);
+                contact.fleet_bundles.push(bundle);
             }
         }
     }
@@ -2257,6 +2273,8 @@ mod tests {
             DevicePubkey::from_bytes([0x20; 32]),
         );
         c.fleet_members = vec![[0x20; 32], [0x21; 32]];
+        let declared = fgtw::pq::SigningBundle::derive(b"contact-bundle-test-machine").public();
+        c.fleet_bundles = vec![declared.clone()];
         c.fleet_folded_once = true;
         c.fleet_members_ts = 12_345;
 
@@ -2274,6 +2292,8 @@ mod tests {
             let loaded = load_contact_state(&identity, &storage).unwrap();
             assert_eq!(loaded.fleet_members, vec![[0x20; 32], [0x21; 32]]);
             assert!(loaded.fleet_folded_once, "the arm flag persists");
+            assert_eq!(loaded.fleet_bundles, vec![declared.clone()], "each member's declared bundle persists");
+            assert_eq!(crate::network::fgtw::fleet::device_bundle(&declared.ed25519()), Some(declared.clone()), "and the frame check holds it from the load");
             assert_eq!(loaded.fleet_members_ts, 12_345);
         }
 
@@ -2288,6 +2308,7 @@ mod tests {
             save_contact_state(&bare, &storage).unwrap();
             let loaded = load_contact_state(&identity, &storage).unwrap();
             assert!(loaded.fleet_members.is_empty(), "absent = empty folded set");
+            assert!(loaded.fleet_bundles.is_empty());
             assert!(!loaded.fleet_folded_once, "absent = bootstrap");
             assert_eq!(loaded.fleet_members_ts, 0);
         }

@@ -1187,8 +1187,11 @@ impl PhotonApp {
                 let grew = members.iter().any(|m| !c.fleet_members.contains(m));
                 let set_changed = c.fleet_members != members;
                 let arming = !c.fleet_folded_once;
-                if set_changed || arming || tip_ts != c.fleet_members_ts {
+                // The members' declared bundles, off the chain this fold came from (it was held before its fold was sent here): kept in the contact so the frame check has them at the next launch.
+                let bundles: Vec<fgtw::pq::KeyBundle> = members.iter().filter_map(crate::network::fgtw::fleet::device_bundle).collect();
+                if set_changed || arming || tip_ts != c.fleet_members_ts || bundles != c.fleet_bundles {
                     c.fleet_members = members;
+                    c.fleet_bundles = bundles;
                     c.fleet_members_ts = tip_ts;
                     c.fleet_folded_once = true; // armed ONLY here, on an adopted fold — never on Err/stale
                     if c.pinned_genesis == [0u8; 32] {
