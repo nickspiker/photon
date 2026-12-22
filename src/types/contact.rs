@@ -1297,6 +1297,8 @@ impl Contact {
         match &self.alias {
             Some((kept, _)) if *kept == b.alias => return Ok(false),
             Some((_, when)) if b.when <= *when => return Err("older than the alias kept".to_string()),
+            // The alias's lattice key moves to the Spirix scheme once and never back: a later stamp on the Falcon bundle is a device of theirs on a build from before the move.
+            Some((kept, _)) if fgtw::alias::moved_back(kept, &b.alias) => return Err("the alias kept is on the Spirix lattice scheme and this one would take it back to Falcon".to_string()),
             _ => {}
         }
         self.alias = Some((b.alias.clone(), b.when));
@@ -1849,6 +1851,21 @@ mod profile_record_tests {
         let stale = Rotation::make(Binding::sign(&dev, mask, &HP, &PHOTON_DEVELOPER, &PHOTON_OPTION, earlier.public(), 1_500), &earlier, None);
         assert!(c.take_rotation(&stale, &chain).is_err());
         assert_eq!(c.alias.as_ref().map(|(a, _)| a.ed25519()), Some(alias.public().ed25519()));
+
+        // THE LATTICE MOVE: the friend's devices update and bind the same alias on the Spirix lattice scheme; the later binding is taken, and the alias's records hold under the new key.
+        let alias_seed = fgtw::alias::seed(&[9; 32], &PHOTON_DEVELOPER, &PHOTON_OPTION);
+        let moved = fgtw::alias::bundle_on(&alias_seed, true);
+        assert_eq!(moved.public().ed25519(), alias.public().ed25519());
+        let to_spirix = Rotation::make(Binding::sign(&dev, mask, &HP, &PHOTON_DEVELOPER, &PHOTON_OPTION, moved.public(), 4_000), &moved, Some(&friend_seed));
+        assert_eq!(c.take_rotation(&to_spirix, &chain), Ok(true));
+        assert!(c.offer_profile_record(ProfileRecord::sign_by(&moved, &HP, Field::Name, b"Petal".to_vec(), 400)));
+        assert_eq!(c.published_name, "Petal");
+        assert!(!c.offer_profile_record(ProfileRecord::sign_by(&alias, &HP, Field::Name, b"Thorn".to_vec(), 500)), "the alias's Falcon key signs for it no more");
+        // A device of theirs still on a build from before the move binds the Falcon bundle with a later stamp: never back.
+        let old = fgtw::alias::bundle_on(&alias_seed, false);
+        let back = Rotation::make(Binding::sign(&dev, mask, &HP, &PHOTON_DEVELOPER, &PHOTON_OPTION, old.public(), 5_000), &old, Some(&friend_seed));
+        assert!(c.take_rotation(&back, &chain).is_err());
+        assert_eq!(c.alias.as_ref().map(|(a, _)| a.clone()), Some(moved.public()));
     }
 
     #[test]

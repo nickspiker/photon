@@ -364,7 +364,8 @@ fn fetch_signed_slot(keys: &PhotonKeys, chain: &fgtw::fleet::MembershipBlob) -> 
     match with_seed!(|t| fgtw::client::fetch_alias_slot(t, &keys.handle_proof)) {
         Ok(Some((b, l, s))) => match fgtw::alias_devices::check_signed(&b, &l, chain) {
             // With whether the list is under OUR alias: one bound to another alias (the minted person key's, before 2026-12-14) names the person's devices truly but is signed by a key this device does not speak as, so it is a base to sign again from, never a list to keep as it is.
-            Ok(bound) => Ok(Some((l, s, bound.alias_key() == fgtw::alias::ed25519_public(&keys.alias)))),
+            // The whole bundle, not the Ed25519 key alone: the alias's lattice key moved to the Spirix scheme with the same Ed25519 key (fgtw::alias::bundle_on), and a list its Falcon key signed does not verify beside the binding this device now hands out.
+            Ok(bound) => Ok(Some((l, s, fgtw::binding::Binding::from_vsf_bytes(&keys.binding).is_ok_and(|mine| mine.alias == bound.alias)))),
             Err(e) => {
                 crate::logf!("ALIAS: fgtw.org's device list does not check ({}); starting from the one kept here", e);
                 Ok(None)
@@ -415,7 +416,7 @@ pub fn join_list(keys: &PhotonKeys, device: &[u8; 32], kept: &Kept) -> Joined {
             }
         };
         if !ours {
-            crate::log("ALIAS: fgtw.org's device list is under another alias of this person (the one before the person key was derived); its devices are signed again under this one");
+            crate::log("ALIAS: fgtw.org's device list is under another alias bundle of this person (the one before the person key was derived, or the alias's Falcon key before its move to the Spirix scheme); its devices are signed again under this one");
         }
         let signouts = all_signouts(&fetched_signouts, &kept.signouts);
         // Put back what fgtw.org's list leaves out with nothing backing it.
