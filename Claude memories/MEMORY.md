@@ -11,6 +11,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [one build per check](feedback-one-build-per-check.md) — capture once to scratchpad, grep the capture
 - [builds off /tmp](feedback_builds_off_tmp.md) — HARD: cargo targets on /mnt/Harbor/Code, never tmpfs /tmp (EDQUOT for every session)
 - [test discipline](feedback_test_discipline.md) — ONE full cargo test per batch; never --lib alone
+- [fgtw client builds no_std](feedback_fgtw_client_builds_no_std.md) — after a client.rs change check `--no-default-features --features protocol`; ferros compiles it without std
 - [render never touches vault](feedback_render_never_touches_vault.md) — HARD: UI thread makes no vault call
 - [reload timing](feedback_reload_mid_ceremony.md) — default: reload when no round is progressing and no wave is live; a stuck round may be dropped (owner 2026-11-17, not a hard rule)
 - [commit trailer](commit-trailer-built-with.md) — "Built with Claude <model>"; never Co-Authored-By
