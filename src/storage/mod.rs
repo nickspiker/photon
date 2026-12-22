@@ -65,8 +65,16 @@ static DEVICE_SALT_RETIRES: std::sync::atomic::AtomicBool = std::sync::atomic::A
 /// Where the chip salt's record is kept in the vault's device scope: the salt's mark and one wrap per copy (tohu `device::SaltKept`), each its own 32-byte entry like the device-scope salt before them.
 const SALT_MARK: &str = "vault/salt_mark";
 const SALT_WRAPS: [&str; 2] = ["vault/salt_wrap_first", "vault/salt_wrap_second"];
+/// The mark of a chip salt still on trial ([`CHIP_PROVES_FIRST`]): what the chip gave at one launch, to be matched by a later one before any value is sealed under it.
+const SALT_TRIAL: &str = "vault/salt_trial";
 
-/// The chip-held salt where a chip answers this process (tohu `device::chip_salt_kept`: two NV indexes on Linux, two Platform Crypto Provider keys on Windows), None elsewhere, once per process.
+/// Whether this platform's chip must give the same salt in two separate launches before the vault moves onto it.
+/// True on Android (Keystore keys), whose form has never run against a real chip (2026-12-22): a chip whose answer differed from one launch to the next would, once the device-scope salt was deleted, leave a vault nothing opens.
+/// So the first launch makes the keys and keeps the salt's mark as a trial while the vault stays on its device-scope salt; a later launch that reads a salt of that mark has the proof, and the move happens then.
+/// Linux and Windows were measured on real chips (2026-12-02) and move at the first ask.
+const CHIP_PROVES_FIRST: bool = cfg!(target_os = "android");
+
+/// The chip-held salt where a chip answers this process (tohu `device::chip_salt_kept`: two NV indexes on Linux, two Platform Crypto Provider keys on Windows, two Android Keystore keys), None elsewhere, once per process.
 /// The chip keeps it twice (owner, 2026-12-22): a copy found lost or damaged is made again from the other in the same ask, told apart by the mark kept here, and the line below says so.
 fn chip_salt(vault: &FlatStorage) -> Option<[u8; 32]> {
     if !CHIP_SALT.load(std::sync::atomic::Ordering::Relaxed) {
@@ -75,14 +83,34 @@ fn chip_salt(vault: &FlatStorage) -> Option<[u8; 32]> {
     if let Some(seen) = CHIP_SALT_SEEN.lock().ok().and_then(|g| *g) {
         return seen;
     }
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
     let answer = {
         // WHY try_from: the entry is read from disk, and one of another length is no mark and no wrap.
         let entry = |name: &str| vault.read_device(name).ok().flatten().and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
         // An absent wrap is zeros: Linux's copies hold the salt itself, and a device of before the second copy has no wrap for the first.
-        let kept = entry(SALT_MARK).map(|mark| tohu::device::SaltKept { mark, wraps: SALT_WRAPS.map(|name| entry(name).unwrap_or([0u8; 32])) });
+        let wraps = || SALT_WRAPS.map(|name| entry(name).unwrap_or([0u8; 32]));
+        let proven = entry(SALT_MARK).map(|mark| tohu::device::SaltKept { mark, wraps: wraps() });
+        // The trial's mark stands in for the proven one until a launch matches it.
+        let trial = entry(SALT_TRIAL).filter(|_| CHIP_PROVES_FIRST && proven.is_none()).map(|mark| tohu::device::SaltKept { mark, wraps: wraps() });
+        let on_trial = CHIP_PROVES_FIRST && proven.is_none();
+        let kept = proven.or(trial);
         match tohu::device::chip_salt_kept(kept.as_ref()) {
+            // First launch of the trial: the keys are made and the mark kept; the vault stays on its device-scope salt.
+            Ok(got) if on_trial && trial.is_none() => {
+                crate::log_err!(vault.write_device(SALT_TRIAL, &got.kept.mark), "STORAGE: the chip salt's trial mark");
+                for copy in 0..SALT_WRAPS.len() {
+                    crate::log_err!(vault.write_device(SALT_WRAPS[copy], &got.kept.wraps[copy]), "STORAGE: a chip salt wrap");
+                }
+                crate::logf!("STORAGE: the chip made a salt (copies made: first {}, second {}); the vault moves onto it once a later launch reads the same one", got.good[0] || got.mended[0], got.good[1] || got.mended[1]);
+                None
+            }
             Ok(got) => {
+                if on_trial {
+                    // A later launch read a salt of the trial's mark: the chip answers the same across launches, and the mark is the vault's from here.
+                    crate::log_err!(vault.write_device(SALT_MARK, &got.kept.mark), "STORAGE: the chip salt's mark");
+                    crate::log_err!(vault.delete_device(SALT_TRIAL), "STORAGE: the chip salt's trial mark");
+                    crate::log("STORAGE: the chip gave the same salt in a second launch; the vault moves onto it");
+                }
                 if got.good != [true, true] {
                     crate::logf!("STORAGE: the chip's salt read from {} of its 2 copies (first {}, second {}); made again: first {}, second {}", got.good.iter().filter(|g| **g).count(), got.good[0], got.good[1], got.mended[0], got.mended[1]);
                 }
@@ -100,13 +128,19 @@ fn chip_salt(vault: &FlatStorage) -> Option<[u8; 32]> {
                 }
                 Some(got.salt)
             }
+            // The trial failed: the chip did not give the salt it gave before, so nothing was ever sealed under it and the vault stays where it is. The trial's mark goes, and the next launch starts another.
+            Err(e) if on_trial && trial.is_some() => {
+                crate::log_err!(vault.delete_device(SALT_TRIAL), "STORAGE: the chip salt's trial mark");
+                crate::logf!("STORAGE: the chip did not give in this launch the salt it gave in the last ({}); the vault's salt stays in the device scope", e);
+                None
+            }
             Err(e) => {
                 crate::logf!("STORAGE: no chip-held salt for this process ({}); {}", e, if kept.is_some() { "this vault's salt was the chip's, so nothing opens until it answers" } else { "the vault's salt stays in the device scope" });
                 None
             }
         }
     };
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
     let answer: Option<[u8; 32]> = {
         let _ = vault;
         None
@@ -523,7 +557,7 @@ pub fn retire_and_discard_device_vault() -> Result<bool, String> {
     #[cfg(not(target_os = "ferros"))]
     {
         // THE SHRED IS THE SALT (owner 2026-11-24): the chip's salt destroyed first, so every value sealed under it is dead whatever the flash keeps of the files discarded next.
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
         if CHIP_SALT.load(std::sync::atomic::Ordering::Relaxed) {
             match tohu::device::chip_salt_destroy() {
                 Ok(()) => crate::log("STORAGE: the chip's salt destroyed"),
