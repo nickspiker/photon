@@ -24,3 +24,5 @@ Related: [[project_security_audit]], [[project_identity_anchor_rule]].
 **Egg policy by size and importance (owner, 2026-12-22):** "For signatures on kists, pucks, OS updates and other sensitive items, three eggs, for stuff like mahere map cells since we want to keep it lean, we use the two smaller so if/when Ed25519 breaks we still have one covering it, thus letting us migrate."
 My reading: the two smaller are Ed25519 and the lattice egg (the hash-based egg is the large one). He did not say in that message whether the lattice egg on devices' own keys moves to scheme 3; that part of the flag-day question is still his.
 Also that day: "Units is basically base at this point. we will eventually add more details to that screen."
+
+**DECIDED 2026-12-22 (owner, to this session):** devices' own lattice egg moves to scheme 3 in the one identity release, not later. His words on my advice to wait for the sampler's timing to be shown: "I'd not wait. We can fix timings. We can't fix different signatures." So: fgtw signer for scheme 3, the chain's doors accept it, every device re-keys its lattice half and declares it, at the flag day.
