@@ -20,3 +20,7 @@ NOT built, waiting on the owner's word given to this session:
 
 **How to apply:** if the fgtw signer is asked for, make the same key and eggs ferros does; the derivation strings are in ferros tools/flash/src/eggs.rs (key under `{label}_FN_DSA_512_SPIRIX_v1`, its own domain, never the `{label}_FALCON512_v1` key). Photon's release signature is still Falcon (`RELEASE_MASK` = `MASK_ALL`).
 Related: [[project_security_audit]], [[project_identity_anchor_rule]].
+
+**Egg policy by size and importance (owner, 2026-12-22):** "For signatures on kists, pucks, OS updates and other sensitive items, three eggs, for stuff like mahere map cells since we want to keep it lean, we use the two smaller so if/when Ed25519 breaks we still have one covering it, thus letting us migrate."
+My reading: the two smaller are Ed25519 and the lattice egg (the hash-based egg is the large one). He did not say in that message whether the lattice egg on devices' own keys moves to scheme 3; that part of the flag-day question is still his.
+Also that day: "Units is basically base at this point. we will eventually add more details to that screen."
