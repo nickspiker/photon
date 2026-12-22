@@ -2258,6 +2258,7 @@ pub fn build_depart_deny_vsf(handle_proof: &[u8; 32], leaver: &[u8; 32], salt: &
 
 /// Parse + verify a `depart_deny`. Returns (fleet handle proof, leaving device, the request's salt, its consent stamp, the device that denied). The caller checks the denier is a current member of our fleet.
 pub fn parse_depart_deny_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32], [u8; 32], i64, [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_depart_deny(vsf_bytes)
 }
 
@@ -2268,6 +2269,7 @@ pub fn build_fleet_req_vsf(handle_proof: &[u8; 32], _device_pubkey: &[u8; 32], d
 
 /// Parse + verify a `fleet_req`. Returns (handle proof asked for, sender device pubkey).
 pub fn parse_fleet_req_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_fleet_req(vsf_bytes)
 }
 
@@ -2278,6 +2280,7 @@ pub fn build_fanout_req_vsf(handle_proof: &[u8; 32], held_revision: u64, device_
 
 /// Parse + verify a `fanout_req`. Returns (handle proof, the revision the asker holds, the asking device).
 pub fn parse_fanout_req_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], u64, [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_fanout_req(vsf_bytes)
 }
 
@@ -2288,6 +2291,7 @@ pub fn build_bind_select_vsf(handle_proof: &[u8; 32], joiner: &[u8; 32], device_
 
 /// Parse + verify a `bind_select`. Returns (the fleet's handle proof, the selected joiner, the selecting sponsor).
 pub fn parse_bind_select_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32], [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_bind_select(vsf_bytes)
 }
 
@@ -2297,6 +2301,7 @@ pub fn build_fleet_resp_vsf(handle_proof: &[u8; 32], chain: &[u8], _device_pubke
 }
 
 /// Parse + verify a `fleet_resp`. Returns (handle proof, the chain's bytes, sender device pubkey). The chain itself is NOT verified here — `fleet::adopt_chain_bytes` parses and folds it.
+// The one fleet frame read on its Ed25519 anchor alone: it carries the chain, which proves itself op by op, and it is how a device whose lattice key moved gets the new chain to a reader still holding the old one (fleet::frame_eggs would refuse it on the old chain's word).
 pub fn parse_fleet_resp_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], Vec<u8>, [u8; 32]), String> {
     fgtw::protocol::parse_fleet_resp(vsf_bytes)
 }
@@ -2308,6 +2313,7 @@ pub fn build_rotation_push_vsf(handle_proof: &[u8; 32], rotation: &[u8], device_
 
 /// Parse + verify a `rotation_push`. Returns (handle proof, the rotation's bytes, sender device pubkey). The rotation itself is NOT verified here: the UI checks it against the chain it holds for `hp`.
 pub fn parse_rotation_push_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], Vec<u8>, [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_rotation_push(vsf_bytes)
 }
 
@@ -2318,6 +2324,7 @@ pub fn build_bind_req_vsf(req: &crate::network::fgtw::fleet::BindRequest, handle
 
 /// Parse + verify a `bind_req` envelope. Returns (handle proof, the request, sender device pubkey). The request's own signatures are checked by the receiver (`BindRequest::verify` needs the identity pubkey); the envelope signer must be the request's device.
 pub fn parse_bind_req_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], crate::network::fgtw::fleet::BindRequest, [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_bind_req(vsf_bytes)
 }
 
@@ -2328,6 +2335,7 @@ pub fn build_fanout_resp_vsf(handle_proof: &[u8; 32], blob: &[u8], _device_pubke
 
 /// Parse + verify a `fanout_resp`. Returns (handle proof, blob bytes, sender device pubkey).
 pub fn parse_fanout_resp_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], Vec<u8>, [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_fanout_resp(vsf_bytes)
 }
 
@@ -2338,6 +2346,7 @@ pub fn build_fstate_push_vsf(handle_proof: &[u8; 32], sealed: &[u8], device_secr
 
 /// Parse + verify an `fstate_push`. Returns (handle proof, sealed state, sender device pubkey). The sender's membership and the seal are the receiver's to check.
 pub fn parse_fstate_push_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], Vec<u8>, [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_fstate_push(vsf_bytes)
 }
 
@@ -2348,6 +2357,7 @@ pub fn build_alias_list_vsf(handle_proof: &[u8; 32], doc: &[u8], device_secret: 
 
 /// Parse + verify an `alias_list`: (handle proof, the slot document, the sender). The document is checked against the chain by the receiver.
 pub fn parse_alias_list_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], Vec<u8>, [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_alias_list(vsf_bytes)
 }
 
@@ -2358,11 +2368,13 @@ pub fn build_space_push_vsf(handle_proof: &[u8; 32], sealed: &fgtw::space::Seale
 
 /// Parse + verify a `space_push`: (handle proof, the sealed space, the sender).
 pub fn parse_space_push_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], fgtw::space::Sealed, [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_space_push(vsf_bytes)
 }
 
 /// Parse + verify a `space_want`, a fleet device asking for our copy of the space: (handle proof, the asker's own copy's digest, the asker).
 pub fn parse_space_want_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32], [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_space_want(vsf_bytes)
 }
 
@@ -4790,6 +4802,7 @@ pub fn build_avatar_want_vsf(handle_proof: &[u8; 32], who: &[u8; 32], device_sec
 
 /// Parse + verify an `avatar_want`: (handle proof, the friend's party id, sender device pubkey).
 pub fn parse_avatar_want_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32], [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_avatar_want(vsf_bytes)
 }
 
@@ -4800,6 +4813,7 @@ pub fn build_avatar_give_vsf(handle_proof: &[u8; 32], who: &[u8; 32], sealed: &[
 
 /// Parse + verify an `avatar_give`: (handle proof, the friend's party id, the sealed avatar, sender device pubkey).
 pub fn parse_avatar_give_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32], Vec<u8>, [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_avatar_give(vsf_bytes)
 }
 

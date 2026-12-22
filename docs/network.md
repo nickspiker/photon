@@ -129,7 +129,7 @@ A device that declared a lattice key and sends the anchor alone is refused: that
 Six kinds go out with ONE egg, the anchor (`ANCHOR_ONLY`: `ping`, `pong`, `reflect`, `reflect_resp`, `punch`, `punch_ack`; owner, 2026-12-22): presence and path chatter on a cadence, where a forged frame buys a false presence or a wrong address for traffic that stays sealed, and the lattice egg was about 700 bytes on each.
 A lattice egg found on one of them is still checked, so they can take the second egg back, senders first, with no flag day.
 A device no held chain declares a bundle for stands on its anchor, as a stranger's opening frames must.
-A frame under the lattice scheme the held bundle does not name is refused and raises the stale-fold notice, so that device's fleet is read again; the chain itself travels in `fleet_resp`, whose parser is fgtw's and checks the anchor only, since the chain proves itself.
+A frame under the lattice scheme the held bundle does not name is refused and raises the stale-fold notice, so that device's fleet is read again; the chain itself travels in `fleet_resp`, the one frame read on its anchor alone, since the chain proves itself and this is how the new chain reaches a reader holding the old one.
 Each contact record in the vault keeps its member devices' declared bundles (`fleet_bundle`, written when a fold is adopted), so a contact's devices are held to both eggs from the launch; a bundle a chain gives during the session replaces the stored one.
 
 ## Sending Data

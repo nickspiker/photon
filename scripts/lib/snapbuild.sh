@@ -12,7 +12,13 @@ SNAPBUILD_ROOT="$SNAPBUILD_CODE_ROOT/.build-snap"
 
 # photon + the full path-dep closure, computed from the Cargo.tomls at snapshot time (walk `path = "../X"` entries to a fixed point) — a hardcoded list rots the day a crate gains a dep.
 snapbuild_crates() {
-    local pending=(photon) done_list=() c dep
+    # Cargo's own answer, beside the walk's: every package the build resolves, by its manifest's place under the code root.
+    # The walk below reads only `path = "../X"` in each sibling's top manifest, so it never saw a dependency on a crate INSIDE a sibling (fgtw's `../fn-dsa-spirix/fn-dsa`, 2026-12-22), and a walk that did follow those would also drag in a sibling named only by an optional dependency no build enables (tapuwae's valhall, in ferros).
+    local code_root resolved
+    code_root="$(cd "$SNAPBUILD_CODE_ROOT" && pwd)"
+    resolved="$(cd "$code_root/photon" && cargo metadata --format-version 1 --offline 2>/dev/null | grep -o "\"manifest_path\":\"$code_root/[A-Za-z0-9_-]*/" | sed 's|/$||; s|.*/||' | sort -u | tr '\n' ' ')"
+    # Both lists together: the walk's alone misses the crate inside a sibling, and cargo's alone leaves out a sibling the snapshot has always carried (an optional dependency's).
+    local pending=(photon $resolved) done_list=() c dep
     while [ ${#pending[@]} -gt 0 ]; do
         c="${pending[0]}"
         pending=("${pending[@]:1}")

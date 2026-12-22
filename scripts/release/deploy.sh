@@ -23,7 +23,8 @@ SEAM_STRICT=1 preflight_gates
 # The commit of every sibling path-dep crate, read HERE, the moment the strict seam gate has proved each one pushed and clean and before the snapshot freezes them (security audit UPW-012): a sibling that moves during the build must not change what the tag records. The tag message and the notes footer are written from these below.
 SIBLING_LINES=""
 SIBLING_SHORT=""
-for sib in $(grep -oE 'path = "\.\./[a-z0-9_-]+"' Cargo.toml | sed -E 's|path = "\.\./([a-z0-9_-]+)"|\1|' | sort -u); do
+# The whole path-dep closure (snapbuild_crates), not photon's own Cargo.toml alone: a sibling's sibling is built from just as much (fgtw's fn-dsa-spirix, 2026-12-22).
+for sib in $(snapbuild_crates | tr ' ' '\n' | grep -v '^photon$' | sort -u); do
     [ -d "../$sib/.git" ] || continue
     git -C "../$sib" remote | grep -q . || continue
     h="$(git -C "../$sib" rev-parse HEAD)"
