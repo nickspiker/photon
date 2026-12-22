@@ -256,6 +256,20 @@ The owner: "I think not in the plain. I'd want to type in each handle exactly an
 - The knocks are a stub: carried under the signature, filled and read by nothing.
 - Not built: the worker keeping a claim beside the chain, the friend's prompt and private accept, the lock on accept, the challenge that leads to an objection, taking a found device back.
 
+### The friend's check stays inside Photon (owner, 2026-12-22)
+
+Owner: "Someone contacting me outside Photon after they typed my handle in to do a recovery is very scammey", and "Green check is ferros only. And yes, the only thing a green check promises is that I'm seeing a feed from a real device and not a fake aside from the fact it could be pointed at a screen."
+
+- **The claim's card lives in the conversation with that person**, and carries a wave and a beam to the claiming device. That channel is keyed to the claim's founder key, is no contact and is never in the contact list, so a claimant cannot pose as the person anywhere else in Photon.
+- **The green check is ferros only and means one thing:** the feed is live from a real device's own camera and microphone, not a fake fed in. It does not promise the camera is not pointed at a screen; asking something only the person would know is what a live beam is for.
+- Until PIPE it is ferros's own statement (the ferros anchor, one level under a TPM), never a proof.
+- **What the card says the friend has seen,** strongest first: tapped devices in person; saw them live here, with the green check; saw them here, camera not verified (any other platform, plain text and no mark); has not seen or heard them here.
+- **Accept asks "sure?" only when the friend has not seen or heard them here.** It never blocks: the friend may be standing next to them.
+- **The card warns once, in fixed words:** anyone asking for an accept by text, email or a call outside Photon is not them.
+- **The claimant's screen** says to wave or beam friends from there, and never suggests reaching them another way.
+- Custodians get the same check before they approve or reject.
+- Not built. PROPOSED, not answered: "Not them" says nothing to the claimant's device; the claim line on the attest screen is always shown under the join offer, never after a wait.
+
 ### fgtw.org keeping claims (owner, 2026-12-22; worker source fgtw-bootstrap, NOT deployed; fgtw 6836ae2)
 
 - **Approved:** two new prefixes in the bucket, `claim/<handle proof>/<new genesis hash>` for a claim and `claim_obj/<handle proof>/<claim id>/<device>` for each objection to it.
