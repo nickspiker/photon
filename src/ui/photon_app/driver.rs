@@ -1183,14 +1183,14 @@ impl FluorApp<Px> for PhotonApp {
                         self.add_custom_field();
                     }
                 } else if page == SettingsPage::Language {
-                    // One tap per language button — adopt, persist device-local, refresh constructor-frozen labels; the next paint re-translates everything else thru tr().
+                    // One tap per language button — adopt, write into the identity space, refresh constructor-frozen labels; the next paint re-translates everything else thru tr().
                     // The slot is a position in ALL (DISPLAY order), so it resolves thru ALL — not thru from_index, which reads the stable STORAGE order. The two coincided only while ALL happened to be sorted by index; the moment the picker is re-sorted (alphabetical by autonym, say) a from_index lookup would select a different language than the one tapped.
                     let n = crate::ui::lang::Lang::ALL.len() as HitId;
                     if slot < n {
                         let l = crate::ui::lang::Lang::ALL[slot as usize];
                         if l != crate::ui::lang::lang() {
                             crate::ui::lang::set_lang(l);
-                            self.core.save_lang_setting(l);
+                            self.core.set_pref(crate::network::fgtw::alias::Prefs { base: None, lang: Some(l.iso()) });
                             self.relabel_for_language();
                         }
                     }
@@ -1353,7 +1353,7 @@ impl FluorApp<Px> for PhotonApp {
                 } else if page == SettingsPage::Beam {
                     self.on_beam_pill(slot);
                 } else if page == SettingsPage::Dozenal {
-                    // The base pills (slots 0..=2): the render-edge static flips NOW so every number on screen switches base this frame, and the fleet-wide linked write follows the identity to every device.
+                    // The base pills (slots 0..=2): the render-edge static flips NOW so every number on screen switches base this frame, and the choice goes into the identity space, which every device of the person's follows.
                     // Historical order, matching the pills in render.rs (Nick 2026-09-30): arabic, hexadecimal, dozenal.
                     let pick = match slot {
                         0 => Some(crate::NumBase::Arabic),
@@ -1364,9 +1364,7 @@ impl FluorApp<Px> for PhotonApp {
                     if let Some(b) = pick {
                         if b != crate::num_base() {
                             crate::set_num_base(b);
-                            if self.core.settings_set("display.base", vsf::VsfType::u(b.radix() as usize, false)) {
-                                crate::logf!("SETTINGS: display.base = {} (linked write)", b.radix());
-                            }
+                            self.core.set_pref(crate::network::fgtw::alias::Prefs { base: Some(b as u8), lang: None });
                         }
                     }
                     if slot == 5 {

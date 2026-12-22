@@ -774,48 +774,21 @@ impl PhotonApp {
         if let Some(cb) = self.settings_autoupdate_check.as_mut() {
             cb.set_checked(auto);
         }
-        // Numeral base (the Dozenal page's pills, fleet-wide): `display.base` = the radix; a pre-base-key fleet's `display.dozenal` bool still reads (true → dozenal, false → arabic). Absent = house default dozenal.
-        // A host that says the base (ferros: the device's own setting) decides it over the fleet's.
-        let base = crate::host_base()
-            .or_else(|| {
-                self.core.fleet_settings.as_ref().and_then(|fs| {
-                    fs.effective("display.base")
-                        .and_then(|v| v.as_u64())
-                        .and_then(crate::NumBase::from_radix)
-                        .or_else(|| {
-                            fs.effective("display.dozenal")
-                                .and_then(crate::storage::fleet_settings::as_bool)
-                                .map(|d| if d { crate::NumBase::Dozenal } else { crate::NumBase::Arabic })
-                        })
-                })
-            })
-            .unwrap_or(crate::NumBase::Dozenal);
-        // Adoption edge made LOUD (field 2026-09-02: "not sure why that checkbox isn't synchronizing fleetwide") — if this line never fires on the other device, the merge/event path lost the write (LWW clock skew or a dropped fstate event), not this mirror.
+        // The number base and the language are the person's, kept in their identity space (fgtw::prefs) for every app of theirs; Photon follows them (owner 2026-11-22).
+        // A host that says either (ferros: the device's own setting) decides it over the space.
+        // Until the space has been read or holds one, what the fleet settings kept is shown (legacy_display_prefs, under its dated pin); with neither, the base is the house default dozenal and the language is the OS's, shown and never written.
+        let (legacy_base, legacy_lang) = self.core.legacy_display_prefs();
+        let base = crate::host_base().or_else(|| self.core.space_prefs.base.or(legacy_base.map(|(b, _)| b)).and_then(|b| crate::NumBase::from_radix(b as u64))).unwrap_or(crate::NumBase::Dozenal);
         if crate::num_base() != base {
-            crate::logf!("SETTINGS: base → {} (fleet adopt)", base.radix());
+            crate::logf!("SETTINGS: base → {}", base.radix());
         }
         crate::set_num_base(base);
-        // UI language (docs/languages.md): fleet-LINKED typed string code — a language picked anywhere follows the identity to every device. Absent = first launch → seed ONCE from the OS locale, then the value is the user's and never live-follows the host. `effective` also swallows the pre-2026-09-04 device-local entries (an unlinked local wins until the owner re-picks, which re-links).
-        let stored_lang = self
-            .core
-            .fleet_settings
-            .as_ref()
-            .and_then(|fs| fs.effective("display.lang"))
-            .and_then(crate::storage::fleet_settings::as_text);
-        // A host that says the language (ferros: the device's own setting) decides it over the fleet's, and never seeds the fleet's from the OS.
-        match crate::host_lang().or_else(|| stored_lang.as_deref().and_then(crate::ui::lang::Lang::from_code)) {
-            Some(l) => crate::ui::lang::set_lang(l),
-            None => {
-                if stored_lang.is_none() {
-                    if let Some(l) = crate::platform::locale::os_language().and_then(|c| crate::ui::lang::Lang::from_code(&c)) {
-                        if l != crate::ui::lang::Lang::En {
-                            crate::ui::lang::set_lang(l);
-                            crate::logf!("SETTINGS: display.lang seeded from OS locale = {}", l.code());
-                            self.core.save_lang_setting(l);
-                        }
-                    }
-                }
-            }
+        let lang = crate::host_lang()
+            .or_else(|| self.core.space_prefs.lang.or(legacy_lang.map(|(l, _)| l)).and_then(crate::ui::lang::Lang::from_iso))
+            .or_else(|| crate::platform::locale::os_language().and_then(|c| crate::ui::lang::Lang::from_code(&c)));
+        if let Some(l) = lang.filter(|l| *l != crate::ui::lang::lang()) {
+            crate::logf!("SETTINGS: language → {}", l.code());
+            crate::ui::lang::set_lang(l);
         }
         // Hard logs: DEVICE-LOCAL (an investigation concerns one piece of hardware — never the fleet global) and self-expiring; the stored value is the ARM TIME, the sink owns the 24h window, and the checkbox displays the sink's verdict so the two can't disagree.
         let armed_at = self
@@ -990,20 +963,41 @@ impl super::app_core::Core {
         }
     }
 
-    /// Persist the UI language as `display.lang`, fleet-LINKED (Nick 2026-09-04: "identities can't copy — if I speak Spanish I prolly want all my devices to"; the earlier device-local rationale was wrong, one human = one fleet = one tongue). Re-links any device that stored the old unlinked entry, so upgraded fleets converge.
-    pub(super) fn save_lang_setting(&mut self, l: crate::ui::lang::Lang) {
-        if !self.ensure_fleet_settings() {
-            return;
-        }
-        let now = vsf::eagle_time_oscillations();
-        let fs = self.fleet_settings.as_mut().unwrap();
-        if !fs.linked("display.lang") {
-            fs.set_link("display.lang", true, now);
-        }
-        if fs.set("display.lang", vsf::VsfType::x(l.code().to_string()), now) {
-            crate::logf!("SETTINGS: display.lang = {} (fleet-linked)", l.code());
-            self.persist_and_push_settings();
-        }
+    /// The person chose a number base or a language here: kept as what the space holds from now, and written into the identity space off the UI thread (fgtw::prefs), whose settle carries it to fgtw.org and every sibling.
+    /// With no session or fleet key (not signed in, or ferros's Photon, whose host says both) the choice lasts for this run and nothing is written.
+    pub(super) fn set_pref(&mut self, want: crate::network::fgtw::alias::Prefs) {
+        self.space_prefs.base = want.base.or(self.space_prefs.base);
+        self.space_prefs.lang = want.lang.or(self.space_prefs.lang);
+        let (Some(kp), Some(session), Some(fleet_key)) = (self.device_keypair.clone(), self.session.clone(), self.fleet_key_cached()) else { return };
+        let me = kp.public.to_bytes();
+        let wake = self.event_proxy.clone();
+        std::thread::spawn(move || match crate::network::fgtw::alias::set_prefs(&session.identity_seed, &fleet_key, &me, want) {
+            Ok(changed) => {
+                crate::logf!("SETTINGS: the person's {} into the identity space ({})", if want.base.is_some() { "number base" } else { "language" }, if changed { "written" } else { "already held" });
+                if let Some(w) = wake.as_ref() {
+                    super::wake_ui(w);
+                }
+            }
+            Err(e) => crate::logf!("SETTINGS: the choice did not reach the identity space ({})", e),
+        });
+    }
+
+    /// The number base and language Photon's own fleet settings kept before both moved to the identity space, each with the stamp it was set at: `display.base` (the radix), a still older fleet's `display.dozenal` bool, and `display.lang` (the language's code as text).
+    /// MIGRATION-EXPIRES: 2027-02-01. Read to move each into the space once (alias.rs seed_prefs) and to show it until the space has been read; nothing writes these keys any more.
+    pub(super) fn legacy_display_prefs(&self) -> (Option<(u8, i64)>, Option<([u8; 3], i64)>) {
+        use crate::storage::fleet_settings::{as_bool, as_text};
+        let Some(fs) = self.fleet_settings.as_ref() else {
+            return (None, None);
+        };
+        let base = fs
+            .effective("display.base")
+            .and_then(|v| v.as_u64())
+            .and_then(crate::NumBase::from_radix)
+            .zip(fs.effective_stamp("display.base"))
+            .or_else(|| fs.effective("display.dozenal").and_then(as_bool).map(|d| if d { crate::NumBase::Dozenal } else { crate::NumBase::Arabic }).zip(fs.effective_stamp("display.dozenal")))
+            .map(|(b, at)| (b as u8, at));
+        let lang = fs.effective("display.lang").and_then(as_text).and_then(|c| crate::ui::lang::Lang::from_code(&c)).zip(fs.effective_stamp("display.lang")).map(|(l, at)| (l.iso(), at));
+        (base, lang)
     }
 }
 

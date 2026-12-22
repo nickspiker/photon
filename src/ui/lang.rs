@@ -26,7 +26,7 @@ pub mod tr;
 pub mod uk;
 pub mod vi;
 
-/// The UI language: fgtw's one list (fgtw::text::Lang), shared with ferros. A device-local typed setting (display.lang, x-string code), seeded once from the OS locale at first launch, the user's after that.
+/// The UI language: fgtw's one list (fgtw::text::Lang), shared with ferros. The person's, kept in their identity space (fgtw::prefs) and followed here; until they choose one the OS locale's is shown and never written.
 /// Its `index()` is the storage form of the session atomic below and never moves; `ALL` is the picker order.
 pub use fgtw::text::Lang;
 

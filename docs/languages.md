@@ -31,7 +31,9 @@ If non-programmer translators ever join, a build-script generating arms from a f
 
 ## Selection
 
-Language is a typed device-local setting (fstate), seeded once from the OS locale at first launch, then the user's — it never live-follows the host, so rendering stays deterministic.
+The language is the person's, kept in their identity space (fgtw::prefs, the "language" kind, an ISO 639-3 code) with their number base, so every device and every app of theirs follows one choice; Photon keeps no store of its own for either.
+Until the person chooses one, the OS locale's language is shown and never written, so a new device never stamps its locale over a choice made elsewhere.
+On ferros the host says both and Photon follows the host.
 The picker lives on the You/personal settings page; each language is named in itself, bare and parallel: English, Español, Māori — not "Te Reo Māori", since te reo just means "the language" (Nick 2026-09-03).
 `Lang::index` is the stable storage/atomic order and never moves once shipped; `Lang::ALL` is display order and may be re-sorted freely.
 Switching languages triggers a full damage/redraw; every layout measures text, so string-length changes just flow.

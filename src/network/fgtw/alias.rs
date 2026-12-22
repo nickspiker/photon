@@ -122,6 +122,93 @@ pub fn prior_fleet_keys(storage: &crate::storage::FlatStorage, vault_seed: &[u8;
 /// A sibling's space landed and changed ours (merge_space): the UI tick runs a settle, which takes what it holds (a person key it lacked, a newer SELF).
 pub static SPACE_MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The person's number base and language as the identity space holds them (fgtw::prefs): each None until the person has chosen one.
+/// These are the person's, kept in fgtw's space for every app of theirs; Photon follows them and keeps no store of its own (owner 2026-11-22).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Prefs {
+    /// The number base, tatau's code (fgtw::prefs::BASES).
+    pub base: Option<u8>,
+    /// The language, its ISO 639-3 code.
+    pub lang: Option<[u8; 3]>,
+}
+
+/// The person's preferences as `space` holds them.
+fn prefs_of(space: &fgtw::space::Space, kk: &fgtw::space::KindKey) -> Prefs {
+    Prefs { base: fgtw::prefs::base(space, kk), lang: fgtw::prefs::language(space, kk) }
+}
+
+/// The preferences as the space last read here, for the UI tick to take (take_prefs): the UI thread never reads the vault.
+static PREFS: std::sync::Mutex<Option<Prefs>> = std::sync::Mutex::new(None);
+
+/// One writer of the held space at a time: the settle's last write, a sibling's merge and a preference the person set each read the vault copy, change it and write it back, and two of them interleaved would drop one's change.
+static SPACE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Hand the preferences of `space` to the UI tick.
+fn publish_prefs(space: &fgtw::space::Space, kk: &fgtw::space::KindKey) {
+    if let Ok(mut g) = PREFS.lock() {
+        *g = Some(prefs_of(space, kk));
+    }
+}
+
+/// The preferences a space read left for the UI, once.
+pub fn take_prefs() -> Option<Prefs> {
+    PREFS.lock().ok().and_then(|mut g| g.take())
+}
+
+/// One change to the held space under the write lock: read, `change` it, write it back when it changed, and hand the preferences it then holds to the UI tick.
+/// A change asks for a settle (SPACE_MOVED), which carries it to fgtw.org and the siblings.
+fn change_space(identity_seed: &[u8; 32], fleet_key: &[u8; 32], change: impl FnOnce(&mut fgtw::space::Space, &fgtw::space::KindKey) -> bool) -> Result<bool, String> {
+    let vault = crate::storage::device_vault().ok_or("no vault")?;
+    let kk = fgtw::space::kind_key(fleet_key);
+    let _one = SPACE_WRITE.lock().map_err(|_| "the space write lock is poisoned")?;
+    let mut space = match vault.read_addr(&space_addr(identity_seed)).map_err(|e| format!("space read: {e}"))? {
+        // A held copy that does not read is left for the settle, which replaces it; nothing is written over it here.
+        Some(d) => space_from_doc(&d, &kk)?.0,
+        None => fgtw::space::Space::new(),
+    };
+    let changed = change(&mut space, &kk);
+    if changed {
+        vault.write_addr(&space_addr(identity_seed), &space.to_doc(crate::network::time_base::now_osc())?).map_err(|e| format!("space write: {e}"))?;
+        SPACE_MOVED.store(true, std::sync::atomic::Ordering::Release);
+    }
+    publish_prefs(&space, &kk);
+    Ok(changed)
+}
+
+/// The person chose a number base or a language here: written into the held space, stamped now. `me` is this device's key, the writer.
+/// Blocking (a vault read and write): run off the UI thread.
+pub fn set_prefs(identity_seed: &[u8; 32], fleet_key: &[u8; 32], me: &[u8; 32], want: Prefs) -> Result<bool, String> {
+    let now = crate::network::time_base::now_osc();
+    change_space(identity_seed, fleet_key, |space, kk| {
+        let base = want.base.is_some_and(|b| fgtw::prefs::set_base(space, kk, me, b, now));
+        let lang = want.lang.is_some_and(|l| fgtw::prefs::set_language(space, kk, me, l, now));
+        base || lang
+    })
+}
+
+/// Read the held space's preferences for the UI tick, first moving in what Photon's own fleet settings held and the space lacks.
+/// MIGRATION-EXPIRES: 2027-02-01 for `base` and `lang`, each the value the fleet settings kept (`display.base` or `display.dozenal`, `display.lang`) with the stamp it was set at.
+/// Each goes in at its own stamp, so every device of the person's moves the same value in at the same instant, and a choice the space took since is the newer and wins the merge.
+/// After that date the two arguments go and this is the read alone.
+/// Blocking (a vault read and write): run off the UI thread.
+pub fn seed_prefs(identity_seed: &[u8; 32], fleet_key: &[u8; 32], me: &[u8; 32], base: Option<(u8, i64)>, lang: Option<([u8; 3], i64)>) -> Result<bool, String> {
+    change_space(identity_seed, fleet_key, |space, kk| {
+        let moved = fill_prefs(space, kk, me, base, lang);
+        if moved {
+            crate::log("ALIAS: the number base or language moved from Photon's fleet settings into the identity space");
+        }
+        moved
+    })
+}
+
+/// What the fleet settings kept, into `space` where it holds none, each at the stamp it was set at. True when the space changed.
+fn fill_prefs(space: &mut fgtw::space::Space, kk: &fgtw::space::KindKey, me: &[u8; 32], base: Option<(u8, i64)>, lang: Option<([u8; 3], i64)>) -> bool {
+    let held = prefs_of(space, kk);
+    let base = base.filter(|_| held.base.is_none()).is_some_and(|(b, at)| fgtw::prefs::set_base(space, kk, me, b, at));
+    let lang = lang.filter(|_| held.lang.is_none()).is_some_and(|(l, at)| fgtw::prefs::set_language(space, kk, me, l, at));
+    base || lang
+}
+
 /// The identity space as this device's vault holds it, for a push to a sibling; None with nothing held yet.
 pub fn held_space_doc(identity_seed: &[u8; 32]) -> Option<Vec<u8>> {
     crate::storage::device_vault()?.read_addr(&space_addr(identity_seed)).ok().flatten()
@@ -136,6 +223,7 @@ pub fn merge_space(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof
     let kk = fgtw::space::kind_key(fleet_key);
     // A sibling still on version 0 pushes the old shape: read converted, so its push merges instead of erroring at every push until it updates.
     let (remote, _) = space_from_doc(&doc, &kk)?;
+    let _one = SPACE_WRITE.lock().map_err(|_| "the space write lock is poisoned")?;
     // The held copy re-keyed under the current fleet key counts as a change: it is written back so the kinds on disk match the key.
     let (mut space, rekeyed) = match vault.read_addr(&space_addr(identity_seed)).map_err(|e| format!("space read: {e}"))? {
         Some(d) => match space_from_doc(&d, &kk) {
@@ -153,6 +241,7 @@ pub fn merge_space(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof
     let changed = space.merge(remote) || rekeyed;
     if changed {
         vault.write_addr(&space_addr(identity_seed), &space.to_doc(crate::network::time_base::now_osc())?).map_err(|e| format!("space write: {e}"))?;
+        publish_prefs(&space, &kk);
     }
     Ok(changed)
 }
@@ -195,6 +284,8 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
     let mut remote_current = false;
     // fgtw.org's SELF as it answered (None while it did not answer), so a SELF it lacks is pushed.
     let mut remote_self = None;
+    // fgtw.org's number base and language as it answered, so a choice it lacks is pushed.
+    let mut remote_prefs = None;
     // Whether fgtw.org's copy must be replaced whatever else changed: it was converted, it reads under no version, or it opens under no key held here.
     let mut replace = false;
     let heard = match &pulled {
@@ -208,6 +299,7 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
                         }
                         remote_current = !converted && sealed.kfp == fgtw::fanout::fleet_key_fingerprint(fleet_key);
                         remote_self = Some(self_of(&remote, &kk));
+                        remote_prefs = Some(prefs_of(&remote, &kk));
                         space.merge(remote);
                     }
                     // fgtw.org holds a copy that reads under neither version: read as none, so the settle goes on and replaces it with a version 1 document.
@@ -250,15 +342,21 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
         }
     };
     self_into_space(&mut space, &kk, &me, own_local);
+    // What a sibling merged or the person set while the pull ran is in the vault and not in this copy: merged in before anything is compared or pushed.
+    // A held copy that no longer reads is passed over; this settle's write replaces it.
+    if let Some(now_held) = vault.read_addr(&space_addr(identity_seed)).ok().flatten().and_then(|d| space_from_doc(&d, &kk).ok()) {
+        space.merge(now_held.0);
+    }
     let self_behind = remote_self.as_ref().is_some_and(|r| *r != self_of(&space, &kk));
+    let prefs_behind = remote_prefs.is_some_and(|r| r != prefs_of(&space, &kk));
     if heard {
         // A rotation that landed while this settle ran (its pull takes seconds): the key this settle was started with is no longer the fleet's, and a space pushed under it would put fgtw.org's copy back under a key the fleet has left. The push waits for the settle the rotation itself asks for (FLEET_KEY_MOVED).
         let still_current = vault.read_addr(&crate::storage::vault_key("fleet_key", vault_seed)).ok().flatten().is_some_and(|b| b.as_slice() == fleet_key.as_slice());
         if !still_current {
             crate::log("ALIAS: the fleet key moved while this settle ran; nothing is pushed under the key it started with, and the next settle seals under the new one");
         }
-        // Sent when fgtw.org's copy must be replaced, when it is not yet under the current key (a push that failed earlier is sent again), and whenever its SELF is not ours.
-        if still_current && (replace || !remote_current || self_behind || converted_here) {
+        // Sent when fgtw.org's copy must be replaced, when it is not yet under the current key (a push that failed earlier is sent again), and whenever its SELF, number base or language is not ours.
+        if still_current && (replace || !remote_current || self_behind || prefs_behind || converted_here) {
             let sealed = fgtw::space::seal(&space.to_doc(now)?, handle_proof, fleet_key)?;
             match with_seed!(|t| fgtw::client::push_space(t, handle_proof, signer, &sealed)) {
                 Ok(()) => {}
@@ -267,7 +365,17 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
         }
     }
     // Every change hits the vault: the merged space is this device's copy from now on.
-    vault.write_addr(&space_addr(identity_seed), &space.to_doc(now)?).map_err(|e| format!("space write: {e}"))?;
+    {
+        let _one = SPACE_WRITE.lock().map_err(|_| "the space write lock is poisoned")?;
+        // The push above took seconds: what landed in the vault since is merged in, never written over.
+        if let Some(now_held) = vault.read_addr(&space_addr(identity_seed)).ok().flatten().and_then(|d| space_from_doc(&d, &kk).ok()) {
+            if space.merge(now_held.0) {
+                SPACE_MOVED.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        vault.write_addr(&space_addr(identity_seed), &space.to_doc(now)?).map_err(|e| format!("space write: {e}"))?;
+        publish_prefs(&space, &kk);
+    }
     // The keys a rotation left behind stay kept: the fan-out carries them to every holder of the current key anyway (docs/identity-anchor.md §4), and this device's next fan-out reads them from here.
 
     let alias = fgtw::alias::seed(&person_key, &fgtw::alias::PHOTON_DEVELOPER, &fgtw::alias::PHOTON_OPTION);
@@ -492,13 +600,31 @@ pub fn leave_list(keys: &PhotonKeys, device_key: &impl fgtw::pq::FleetSigner, ke
 
 #[cfg(test)]
 mod tests {
-    use super::{self_into_space, self_of};
+    use super::{fill_prefs, prefs_of, self_into_space, self_of, Prefs};
     use fgtw::profile::Field;
     use fgtw::space::Space;
 
     const DESK: [u8; 32] = [1; 32];
     /// The kind key of a test fleet: every kind id in a space derives from it.
     static KK: std::sync::LazyLock<fgtw::space::KindKey> = std::sync::LazyLock::new(|| fgtw::space::kind_key(&[9; 32]));
+
+    /// The number base and language the fleet settings kept move into the space at the stamps they were set at: two devices moving them agree, a space that already holds a choice keeps it, and a choice made since on another device wins the merge.
+    #[test]
+    fn the_fleet_settings_base_and_language_move_in_at_their_own_stamps() {
+        const PHONE: [u8; 32] = [2; 32];
+        let mut desk = Space::new();
+        assert!(fill_prefs(&mut desk, &KK, &DESK, Some((10, 500)), Some((*b"mri", 600))));
+        assert_eq!(prefs_of(&desk, &KK), Prefs { base: Some(10), lang: Some(*b"mri") });
+        assert!(!fill_prefs(&mut desk, &KK, &DESK, Some((16, 900)), Some((*b"spa", 900))), "a space that holds a choice keeps it");
+        // The phone chose hexadecimal after the fleet settings were last written, and moves the same old language in itself.
+        let mut phone = Space::new();
+        assert!(fgtw::prefs::set_base(&mut phone, &KK, &PHONE, 16, 700));
+        assert!(fill_prefs(&mut phone, &KK, &PHONE, Some((10, 500)), Some((*b"mri", 600))));
+        desk.merge(phone.clone());
+        phone.merge(desk.clone());
+        assert_eq!(prefs_of(&desk, &KK), Prefs { base: Some(16), lang: Some(*b"mri") });
+        assert_eq!(prefs_of(&phone, &KK), prefs_of(&desk, &KK));
+    }
 
     /// The first settle after this build lands carries Photon's own name and pin into SELF at the stamps they were set at, so the records every device signs keep their revisions.
     #[test]

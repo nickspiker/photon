@@ -437,6 +437,8 @@ pub struct Core {
     pub(super) self_settled: Vec<(fgtw::profile::Field, Vec<u8>, i64)>,
     /// Our own name or pin changed past what SELF holds and no settle has carried it yet (settings.rs publish_profile_records).
     pub(super) self_owed: bool,
+    /// The person's number base and language as the identity space holds them (fgtw::prefs), as last read off the UI thread or chosen here; each None until the space holds one.
+    pub(super) space_prefs: crate::network::fgtw::alias::Prefs,
     pub(super) alias_pairs_rx: Option<std::sync::mpsc::Receiver<Vec<([u8; 32], [u8; 32])>>>,
     /// Alias siblings owed every friendship's chains whole on the next replication pass (alias::owe_alias_chains).
     pub(super) alias_chains_owed: Vec<[u8; 32]>,
@@ -887,6 +889,7 @@ impl Core {
             alias_rx: None,
             self_settled: Vec::new(),
             self_owed: false,
+            space_prefs: Default::default(),
             alias_pairs_rx: None,
             alias_chains_owed: Vec::new(),
             alias_list: None,

@@ -41,7 +41,18 @@ impl super::app_core::Core {
                 let secret = *kp.secret.as_bytes();
                 let kept = self.alias_kept();
                 let own = self.own_profile_stamped();
+                let (legacy_base, legacy_lang) = self.legacy_display_prefs();
+                let wake = self.event_proxy.clone();
                 std::thread::Builder::new().name("alias".into()).spawn(move || {
+                    // The number base and language as the held space has them, to the UI before the settle's network round.
+                    match crate::network::fgtw::alias::seed_prefs(&session.identity_seed, &fleet_key, &device, legacy_base, legacy_lang) {
+                        Ok(_) => {
+                            if let Some(w) = wake.as_ref() {
+                                super::wake_ui(w);
+                            }
+                        }
+                        Err(e) => crate::logf!("ALIAS: the held space's number base and language were not read ({})", e),
+                    }
                     let r = crate::network::fgtw::alias::settle(&session.identity_seed, &session.identity_seed, &session.handle_proof, &fleet_key, &bundle, &secret, &kept, &own);
                     crate::log_err!(tx.send(r), "the alias settle to the UI thread");
                 })
@@ -60,16 +71,33 @@ impl super::app_core::Core {
 }
 
 impl PhotonApp {
+    /// The number base and language the identity space holds, shown here: kept for the settings mirror (apply_settings_to_ui) and applied at once. True when what is on screen changed.
+    pub(super) fn adopt_prefs(&mut self, prefs: crate::network::fgtw::alias::Prefs) -> bool {
+        self.core.space_prefs = prefs;
+        let (base, lang) = (crate::num_base(), crate::ui::lang::lang());
+        self.apply_settings_to_ui();
+        let lang_moved = crate::ui::lang::lang() != lang;
+        if lang_moved {
+            self.relabel_for_language();
+        }
+        if crate::num_base() != base || lang_moved {
+            crate::logf!("SETTINGS: base {} and language {} from the identity space", crate::num_base().radix(), crate::ui::lang::lang().code());
+            return true;
+        }
+        false
+    }
 
     /// Take the settle's answer: the keys (the desktop and Android hold the alias from now on; nothing moves while the identity seed is held), the device list kept in the vault, and the siblings reconciled against it. True when it landed.
     pub(super) fn drain_alias(&mut self) -> bool {
         self.core.alias_mesh_tick();
+        // The number base and language as a space read left them: a change repaints.
+        let shown = crate::network::fgtw::alias::take_prefs().is_some_and(|p| self.adopt_prefs(p));
         let Some(rx) = self.core.alias_rx.as_ref() else {
-            return false;
+            return shown;
         };
         let r = match rx.try_recv() {
             Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return shown,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the settle thread ended without an answer".to_string()),
         };
         self.core.alias_rx = None;
@@ -451,7 +479,7 @@ impl super::app_core::Core {
         });
     }
 
-    /// The tick's share of the mesh exchange: space frames built off the UI thread go to their siblings, and a space a sibling changed runs a settle.
+    /// The tick's share of the mesh exchange: space frames built off the UI thread go to their siblings, and a held space that changed (a sibling's merge, a preference set here) runs a settle.
     pub(super) fn alias_mesh_tick(&mut self) {
         let frames: Vec<(Vec<u8>, Vec<[u8; 32]>)> = SPACE_FRAMES.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
         for (frame, sibs) in frames {
@@ -459,8 +487,9 @@ impl super::app_core::Core {
                 self.dispatch_frame_to_sibling(frame.clone(), Some(d));
             }
         }
-        if crate::network::fgtw::alias::SPACE_MOVED.swap(false, std::sync::atomic::Ordering::AcqRel) {
-            self.spawn_alias_settle("a sibling's space changed ours");
+        // Taken only when no settle runs: one taken during a settle would start nothing, and the change would wait for a settle nothing asks for.
+        if self.alias_rx.is_none() && crate::network::fgtw::alias::SPACE_MOVED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            self.spawn_alias_settle("the held space changed");
         }
     }
 
