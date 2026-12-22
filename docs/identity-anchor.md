@@ -95,6 +95,14 @@ Owner, 2026-12-14, to the combination below: "I'd say we do it that way."
 - **A contested claim says so**: friends see that two devices claim the person.
 - What remains: a thief with the only device and the handle, whom only people can tell from the owner.
 
+### 7. A sole device stays with its identity
+
+Owner, 2026-12-22: "a sole device cannot be unbound from an identity. That's a rule."
+
+- A chain never folds to no members, and hardware is freed at fgtw.org only by a surviving member of the fleet that lists it. Both were already so; this names the consequence as intended.
+- To hand on an only device, the person first adds another device, then removes this one from it. Until then the hardware is theirs and a new handle cannot be founded on it.
+- A sole device lost is the mint claim's case (above), never an unbind.
+
 ## Migration
 
 The alias changes once for everyone, since the person key changes. No contact has been told an alias: the rotation has a reader and no sender.
