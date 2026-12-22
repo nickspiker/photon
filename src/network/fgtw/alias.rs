@@ -4,7 +4,7 @@
 //! Nothing moves on disk here: PhotonKeys carries the identity seed as `legacy_seed`, so every vault address stays where it was until this device speaks the alias.
 //! Blocking: run off the UI thread.
 
-use super::fleet::{held_chain, SigningBundle};
+use super::fleet::held_chain;
 use crate::crypto::photon_keys::PhotonKeys;
 use fgtw::alias_devices::{DeviceList, SignOut};
 use fgtw::pq::FleetSigner;
@@ -160,7 +160,7 @@ pub fn merge_space(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof
 /// `fleet_key` opens the fleet's space, which carries the person's SELF and what their other holders keep in it; `vault_seed` addresses the fleet keys a rotation left behind on this device ([`keep_prior_fleet_key`]), under which an older copy of the space still opens.
 /// Err when the space does not seal or the chain is not held; the person key itself cannot fail, being derived.
 /// `own_local` is the person's own name and avatar pin as this Photon holds them (its fleet settings), each with the stamp it was set at: the newer of each and the space's SELF goes into the space, and the answer carries SELF back for the app to take where it is the newer (the owner, 2026-11-26: the identity manager keeps the person's preferred name and avatar for every kist).
-pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u8; 32], fleet_key: &[u8; 32], signer: &SigningBundle, _device_secret: &[u8; 32], kept: &Kept, own_local: &[(fgtw::profile::Field, Vec<u8>, i64)]) -> Result<AliasReady, String> {
+pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u8; 32], fleet_key: &[u8; 32], signer: &super::fleet::DeviceSigner, _device_secret: &[u8; 32], kept: &Kept, own_local: &[(fgtw::profile::Field, Vec<u8>, i64)]) -> Result<AliasReady, String> {
     let vault = crate::storage::device_vault().ok_or("no vault")?;
     let me = signer.keypair().public.to_bytes();
     let now = crate::network::time_base::now_osc();

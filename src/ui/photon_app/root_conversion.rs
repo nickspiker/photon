@@ -136,7 +136,7 @@ pub fn move_onto_member_papers(chain: &fleet::MembershipBlob, identity_seed: &[u
 
 /// The signer a root derives: the PQ bundle, whose Ed25519 half is the device key.
 fn signer_of(root: &[u8]) -> DeviceSigner {
-    DeviceSigner::Pq(SigningBundle::derive(root))
+    DeviceSigner::of(SigningBundle::derive(root))
 }
 
 fn pubkey_of(signer: &DeviceSigner) -> [u8; 32] {

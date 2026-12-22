@@ -100,7 +100,31 @@ macro_rules! with_seed {
 }
 pub(crate) use with_seed;
 
-static HELD_CHAINS: std::sync::Mutex<fgtw::held::HeldChains> = std::sync::Mutex::new(fgtw::held::HeldChains::new());
+static HELD_STORE: std::sync::Mutex<fgtw::held::HeldChains> = std::sync::Mutex::new(fgtw::held::HeldChains::new());
+
+/// The held chains as every chain call sees them: the store, and one thing read off each chain offered to it, which lattice key the chain knows this device by ([`lattice_word`]).
+/// Read at the offer and not by the caller, because a chain write fetches, holds and signs inside one fgtw call: the signer has to know the chain's word before the signature, and the hold is the one step between.
+struct Held;
+static HELD_CHAINS: Held = Held;
+
+impl fgtw::held::ChainHold for Held {
+    fn held(&self, handle_proof: &[u8; 32]) -> Option<MembershipBlob> {
+        HELD_STORE.held(handle_proof)
+    }
+    fn hold(&self, blob: &MembershipBlob) -> bool {
+        lattice_word(blob);
+        HELD_STORE.hold(blob)
+    }
+    fn held_claimed(&self, handle_proof: &[u8; 32], genesis: &[u8; 32]) -> Option<MembershipBlob> {
+        HELD_STORE.held_claimed(handle_proof, genesis)
+    }
+    fn held_at_handle(&self, handle_proof: &[u8; 32]) -> Option<MembershipBlob> {
+        HELD_STORE.held_at_handle(handle_proof)
+    }
+    fn hold_claimed(&self, blob: &MembershipBlob) -> bool {
+        HELD_STORE.hold_claimed(blob)
+    }
+}
 
 /// Should `new` replace `old` as the held copy of one fleet's chain? Both must have folded already.
 pub(crate) fn prefer(new: &MembershipBlob, old: &MembershipBlob) -> bool {
@@ -266,8 +290,15 @@ pub fn current_fleet_adopting(handle_proof: &[u8; 32]) -> Result<Option<(fgtw::c
 }
 
 /// Publish this device's key bundle to the chain — the op that lifts the fleet's scheme floor once every member has done it. Idempotent when the chain already holds at least this bundle.
-pub fn declare_device(signer: &impl FleetSigner, handle_proof: &[u8; 32]) -> Result<(), String> {
+pub fn declare_device(signer: &DeviceSigner, handle_proof: &[u8; 32]) -> Result<(), String> {
     let (plate, kind) = our_plate();
+    // THE LATTICE MOVE (fgtw::pq::LATTICE_MOVE): once the switch is thrown this device declares its Spirix bundle, signed by that bundle itself, and the hold of the chain that carries the Declare turns the live signer over ([`lattice_word`]).
+    // Nothing to do when the chain knows the device by that key already; with the switch off the live signer declares whichever bundle the chain's word gives it, which is the one it holds.
+    let moving = match signer {
+        DeviceSigner::Live(_, spirix) if fgtw::pq::LATTICE_MOVE => Some(DeviceSigner::Pq((**spirix).clone())),
+        _ => None,
+    };
+    let signer = moving.as_ref().unwrap_or(signer);
     with_seed!(|t| fgtw::held::declare_device_held(t, &HELD_CHAINS, signer, handle_proof, plate, kind))?;
     chain_moved_here();
     Ok(())
@@ -283,12 +314,69 @@ fn chain_moved_here() {
 pub enum DeviceSigner {
     Pq(SigningBundle),
     Ed(Keypair),
+    /// A device's signer across the lattice move: its Falcon bundle and the Spirix bundle that succeeds it, one Ed25519 key and one SLH-DSA key under both.
+    /// Which lattice key signs is the chain's word and never this signer's choice: a chain op is asked for by the mask the chain declares for the device, and the egg comes from the key that mask names; an envelope and a declaration follow [`lattice_now`].
+    Live(Box<SigningBundle>, Box<SigningBundle>),
+}
+
+impl DeviceSigner {
+    /// The signer for a derived bundle: live across the lattice move when the bundle holds the seed of its Spirix successor, which every derived bundle does.
+    pub fn of(bundle: SigningBundle) -> Self {
+        match bundle.on_spirix() {
+            Some(spirix) if bundle.lattice_scheme() == scheme::FALCON512 => DeviceSigner::Live(Box::new(bundle), Box::new(spirix)),
+            _ => DeviceSigner::Pq(bundle),
+        }
+    }
+}
+
+/// No chain has said which lattice key it knows this device by: the state before the device's own chain is first held, and of a device that is in no chain.
+const LATTICE_NO_WORD: u8 = u8::MAX;
+
+/// The lattice scheme the device's own chain declares for it (`scheme::FALCON512` or `scheme::FN_DSA_512_SPIRIX`), read off every chain offered to the held set; [`LATTICE_NO_WORD`] until one says.
+/// In memory only: the chain in the vault is the record, and it is held again at every attest before anything is signed for the seed.
+static LATTICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(LATTICE_NO_WORD);
+
+/// The lattice scheme `me` is declared under in `blob`, if `me` is a current member that declared one. The caller has folded the chain.
+fn lattice_word_of(blob: &MembershipBlob, me: &[u8; 32]) -> Option<u8> {
+    // Most chains offered are a contact's and name this device nowhere: those are told apart by a walk of the ops, before any fold.
+    if !blob.ops.iter().any(|op| op.device_pubkey == *me || op.signer_pubkey == *me) || !blob.is_member(me) {
+        return None;
+    }
+    let mask = blob.declared_mask(me);
+    [scheme::FN_DSA_512_SPIRIX, scheme::FALCON512].into_iter().find(|s| mask & (1 << s) != 0)
+}
+
+/// Take the chain's word for this device's lattice key from a chain offered to the held set.
+/// One way only: a chain that declares the Spirix key never declares Falcon again (the fold refuses it), so an older copy arriving late does not turn the signer back.
+fn lattice_word(blob: &MembershipBlob) {
+    use std::sync::atomic::Ordering;
+    if LATTICE.load(Ordering::Acquire) == scheme::FN_DSA_512_SPIRIX {
+        return;
+    }
+    let Some(me) = DEVICE_SIGNER.get().map(|s| s.keypair().public.to_bytes()) else { return };
+    let Some(word) = lattice_word_of(blob, &me) else { return };
+    if LATTICE.swap(word, Ordering::AcqRel) != word && word == scheme::FN_DSA_512_SPIRIX {
+        crate::log("FLEET: the chain knows this device by its Spirix lattice key; it signs with that key from here on");
+    }
+}
+
+/// Whether this device signs its envelopes and states its bundle under the Spirix lattice key: the chain's word when it has given one, else the move's switch (a device in no chain yet joins under the key the build declares).
+fn lattice_now() -> bool {
+    match LATTICE.load(std::sync::atomic::Ordering::Acquire) {
+        scheme::FN_DSA_512_SPIRIX => true,
+        scheme::FALCON512 => false,
+        _ => fgtw::pq::LATTICE_MOVE,
+    }
 }
 
 /// The process's device signer, installed once at init (driver.rs) beside `storage::install_device_secret`. Every device-signed envelope built anywhere in photon — request builders that were handed only a `(pubkey, secret)` pair, fgtw wrappers handed a bare `Keypair` — resolves through it, so an envelope carries everything this device holds at the envelope tier (Ed25519 + Falcon) without threading a bundle through 60 call sites. A key that is not this device's (a test key, a peer's) falls back to a single Ed25519 egg.
 static DEVICE_SIGNER: std::sync::OnceLock<DeviceSigner> = std::sync::OnceLock::new();
 
 pub fn install_device_signer(signer: DeviceSigner) {
+    let signer = match signer {
+        DeviceSigner::Pq(bundle) => DeviceSigner::of(bundle),
+        other => other,
+    };
     if DEVICE_SIGNER.set(signer).is_err() {
         crate::log("FLEET: device signer already installed — keeping the first");
     }
@@ -328,18 +416,24 @@ impl FleetSigner for DeviceSigner {
         match self {
             DeviceSigner::Pq(b) => b.keypair(),
             DeviceSigner::Ed(k) => k,
+            DeviceSigner::Live(falcon, _) => falcon.keypair(),
         }
     }
     fn eggs(&self, msg: &[u8], schemes: scheme::Mask) -> Vec<Egg> {
         match self {
             DeviceSigner::Pq(b) => b.eggs(msg, schemes),
             DeviceSigner::Ed(k) => k.eggs(msg, schemes),
+            // By the scheme asked for: the mask is the chain's word for this device on a chain op, and this signer's own bundle on an envelope or a declaration.
+            DeviceSigner::Live(_, spirix) if schemes & (1 << scheme::FN_DSA_512_SPIRIX) != 0 => spirix.eggs(msg, schemes),
+            DeviceSigner::Live(falcon, _) => falcon.eggs(msg, schemes),
         }
     }
     fn bundle(&self) -> Option<KeyBundle> {
         match self {
             DeviceSigner::Pq(b) => b.bundle(),
             DeviceSigner::Ed(_) => None,
+            DeviceSigner::Live(_, spirix) if lattice_now() => spirix.bundle(),
+            DeviceSigner::Live(falcon, _) => falcon.bundle(),
         }
     }
 }
@@ -1310,6 +1404,36 @@ mod tests {
 
     fn pk(k: &Keypair) -> [u8; 32] {
         k.public.to_bytes()
+    }
+
+    /// The live signer across the lattice move: each chain op carries the lattice egg of the key the chain knows the device by, so its ops fold before its Spirix Declare and after it, and the chain's word for the device is read off the chain alone.
+    #[test]
+    fn the_live_signer_signs_with_the_key_the_chain_knows() {
+        let falcon = SigningBundle::derive(b"live-signer-test-machine");
+        let live = DeviceSigner::of(falcon.clone());
+        let DeviceSigner::Live(_, spirix) = &live else { panic!("a derived bundle makes a live signer") };
+        let me = pk(live.keypair());
+        let schemes = |mask| live.eggs(b"m", mask).iter().map(|e| e.scheme).collect::<Vec<u8>>();
+        assert_eq!(schemes(scheme::MASK_ALL), vec![scheme::ED25519, scheme::FALCON512, scheme::SPHINCS_PLUS]);
+        assert_eq!(schemes(scheme::MASK_SPIRIX), vec![scheme::ED25519, scheme::SPHINCS_PLUS, scheme::FN_DSA_512_SPIRIX]);
+
+        let hp = [0x31; 32];
+        let mut chain = MembershipBlob::genesis(&falcon, hp, &[0x32; 32], 100);
+        assert_eq!(lattice_word_of(&chain, &me), None, "no bundle declared, no word");
+        chain.declare(&falcon, 150);
+        assert_eq!(lattice_word_of(&chain, &me), Some(scheme::FALCON512));
+        chain.checkpoint(&live, 200, 1, [0x41; 32], 1);
+        assert_eq!(chain.fold().map(|m| m.len()), Ok(1));
+
+        // The move is declared by the Spirix bundle itself (`declare_device`); from that op the same live signer signs under the new key.
+        chain.declare(&**spirix, 300);
+        assert_eq!(lattice_word_of(&chain, &me), Some(scheme::FN_DSA_512_SPIRIX));
+        chain.checkpoint(&live, 400, 2, [0x42; 32], 1);
+        assert_eq!(chain.fold().map(|m| m.len()), Ok(1));
+
+        // A chain that names this device nowhere has no word for it.
+        let other = MembershipBlob::genesis(&Keypair::from_seed(&[7; 32]), [0x33; 32], &[0x34; 32], 100);
+        assert_eq!(lattice_word_of(&other, &me), None);
     }
 
     /// End-to-end against LIVE fgtw.org: genesis a fresh fleet, run the full words-first device-ADD ceremony (binding request → member-gated list → matcher words → consent-carrying bind → rotate → recover → withdraw), and confirm the new device folds in with the fleet key.

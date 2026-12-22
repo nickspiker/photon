@@ -3061,11 +3061,7 @@ impl super::app_core::Core {
     /// The devices the fleet has LOCKED OUT (treat-as-stolen): per-key entries `fleet.locked.<hex pubkey>` unioned with the legacy one-blob key (see FleetSettings::pubkey_set_union for why per-key — the B4 race where concurrent locks of DIFFERENT devices dropped one). The sweep clears `locked_out` only on an AFFIRMATIVE emptied entry (see unlocked_tombstones), never on mere absence.
     /// What this device signs fleet writes with — the full bundle when it has one, else the bare keypair. `None` before the keypair exists.
     pub(super) fn device_signer(&self) -> Option<crate::network::fgtw::fleet::DeviceSigner> {
-        use crate::network::fgtw::fleet::DeviceSigner;
-        self.signing_bundle
-            .clone()
-            .map(DeviceSigner::Pq)
-            .or_else(|| self.device_keypair.clone().map(DeviceSigner::Ed))
+        self.device_keypair.as_ref().map(crate::network::fgtw::fleet::signer_for)
     }
 }
 
@@ -3073,8 +3069,8 @@ impl PhotonApp {
 
     /// Publish this device's key bundle off-thread, if it has one beyond Ed25519. Fired on every attest, so a device on a build that knows the new schemes declares itself the first time it runs — and when the last member does, the fleet's floor rises on its own. Idempotent: the wrapper skips when the chain already holds this bundle.
     pub(super) fn spawn_declare_device(&self, handle_proof: &[u8; 32]) {
-        use crate::network::fgtw::fleet::{self, DeviceSigner};
-        let Some(DeviceSigner::Pq(bundle)) = self.core.device_signer() else { return };
+        use crate::network::fgtw::fleet::{self, FleetSigner};
+        let Some(bundle) = self.core.device_signer().filter(|s| s.bundle().is_some()) else { return };
         let hp = *handle_proof;
         std::thread::spawn(move || match fleet::declare_device(&bundle, &hp) {
             Ok(()) => crate::log("FLEET: key bundle declared (or already on the chain)"),

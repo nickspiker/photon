@@ -28,7 +28,7 @@ impl super::app_core::Core {
                 })
             }
             None => {
-                let (Some(session), Some(bundle)) = (self.session.clone(), self.signing_bundle.clone()) else {
+                let (Some(session), Some(bundle)) = (self.session.clone(), self.device_signer().filter(|s| fgtw::pq::FleetSigner::bundle(s).is_some())) else {
                     return;
                 };
                 let Some(fleet_key) = crate::storage::device_vault()
