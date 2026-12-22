@@ -34,26 +34,19 @@ pub enum FgtwMessage {
     },
     /// P2P status ping - "are you online?"
     ///
-    /// Simplified header-only format: RÅ< z4 y2 ef6[timestamp] hp[provenance] ke[pubkey] ge[signature] n1 (ping) >
+    /// Like every signed kind below, a device-signed envelope ([`FgtwMessage::signed_bytes`]): the signature covers the whole file, stamp included, and the sender a reader sees is the device whose signature verified.
+    /// `provenance_hash` in these kinds is the CORRELATOR a request chooses and its answer echoes (the `ask` field on the wire), no longer the header's hash, which is the content's own as in every other frame.
     ///
-    /// - provenance_hash = BLAKE3(sender_pubkey || timestamp_nanos)
-    /// - ke = sender's Ed25519 public key (for signature verification)
-    /// - ge = signature of provenance_hash
-    ///
-    /// Note: Avatar is fetched by handle, not exchanged in ping/pong. Storage key = BLAKE3(BLAKE3(handle) || "avatar")
+    /// Note: Avatar is fetched by handle, not exchanged in ping/pong.
     StatusPing {
-        timestamp: i64,              // Eagle time oscillations (i64)
+        timestamp: i64,              // Eagle time oscillations (i64), from photon's own clock
         sender_pubkey: DevicePubkey, // Who is pinging (for response routing)
-        provenance_hash: [u8; 32],   // BLAKE3(sender_pubkey || timestamp_oscillations)
-        signature: [u8; 64],         // Ed25519 signature of provenance_hash
+        provenance_hash: [u8; 32],   // The ping's correlator: BLAKE3(sender_pubkey || timestamp_oscillations)
     },
     /// P2P status pong - "yes I'm online"
     ///
-    /// Format: RÅ< z4 y2 ef6[timestamp] hp[SAME provenance] ke[pubkey] ge[signature] n1 (pong) > [pong (obs: hb) (enc: t_u3)]
+    /// Section `pong`: `ask` (the ping's correlator, echoed: proves we saw it), `obs`, `enc`.
     ///
-    /// - Echoes same provenance_hash from ping (proves we saw it)
-    /// - ke = responder's Ed25519 public key (for signature verification)
-    /// - ge = signature of provenance_hash (proves we processed it)
     /// - enc = the pairwise-sealed sensitive tail (sync records + display name + avatar pin); see [`seal_pong_sensitive`]
     ///
     /// The outer signature authenticates the frame but the frame used to be PLAINTEXT, leaking the display name, the 64-byte avatar pin (a bearer capability — key ‖ lookup, enough to fetch AND decrypt the avatar), and the per-conversation sync rows (conversation tokens + last-received times + counts + digests = who-talks-to-whom metadata) to any on-path observer and to the relay worker. The sensitive tail now rides ONLY inside `enc`, sealed under a pairwise key the two identities derive locally (friend: static identity DH; sibling: shared identity seed + device pair) — opaque to the relay and the path either way.
@@ -62,16 +55,9 @@ pub enum FgtwMessage {
     StatusPong {
         timestamp: i64,                 // Responder's current Eagle time oscillations (i64)
         responder_pubkey: DevicePubkey, // Who is responding
-        provenance_hash: [u8; 32],      // Same hash from ping (proves we received it)
-        signature: [u8; 64],            // Ed25519 signature of provenance_hash
-        /// Per-conversation sync records: (conversation_token, last_received_osc) Tells peer: "For this conversation, your last message I received was at time X" Peer retransmits any pending messages with eagle_time > X PARSE-SIDE LEGACY ONLY: filled from the old plaintext `sync` rows of a not-yet-updated peer. This build NEVER emits plaintext sync rows — outbound they travel inside `sealed`.
-        sync_records: Vec<SyncRecord>,
+        provenance_hash: [u8; 32],      // The ping's correlator, echoed (proves we received it)
         /// The source address the responder observed this pong's ping arriving from — i.e. the requester's reflexive (public) address on the live UDP data socket. `None` from legacy peers. This is the peer-echoed STUN primitive: a node learns its own public address from any node whose pong it receives (see the traversal plan, P0), on the exact socket the data flows over — unlike fgtw.org's `cf-connecting-ip`, which only sees the TLS flow and is thus cone-NAT-only. Deliberately PLAINTEXT: it is the PINGER'S own address bootstrapping information and predates any pairing.
         observed_addr: Option<SocketAddr>,
-        /// The responder's chosen display name (the contact-system ALWAYS-GRANTED `name` slot) — riding the pong means a friend's name reaches every peer within one ping cycle of being set/changed, self-healing, no extra message type. `None`/empty = unset (receiver keeps its stored value). PARSE-SIDE LEGACY ONLY, like `sync_records` — outbound it travels inside `sealed`.
-        display_name: Option<String>,
-        /// The responder's avatar PIN (64 = random AES key ‖ FGTW lookup): the friend-gated BEARER capability to fetch + decrypt the avatar blob. Neither half is handle-derivable, so knowing the handle no longer yields the avatar. `None` = unset (no avatar / receiver keeps its stored pin). PARSE-SIDE LEGACY ONLY, like `sync_records` — outbound it travels inside `sealed`.
-        avatar_pin: Option<[u8; 64]>,
         /// The pairwise-sealed sensitive tail, both directions of the new wire form. EMIT: `Some` = the pre-sealed [`seal_pong_sensitive`] blob to ride as `enc` (the builder holds the pairwise key, this codec stays key-free); `None` = no key for the pinging device yet, so the pong goes out with NO sensitive tail at all (presence still works; name/pin/sync arrive once keys are seeded). PARSE: `Some` = the raw `enc` blob for the caller to open with the RESPONDING device's key via [`open_pong_sensitive`]; `None` = legacy plaintext pong (fields above carry whatever it sent openly).
         sealed: Option<Vec<u8>>,
     },
@@ -91,7 +77,6 @@ pub enum FgtwMessage {
         prev_msg_hp: [u8; 32],
         ciphertext: Vec<u8>,
         sender_pubkey: DevicePubkey,
-        signature: [u8; 64],
         /// The sender's public era tag (clutch::era_tag of the root this frame was encrypted under). Absent = a pre-era peer: the receiver treats it as its current era, exactly as before. Additive, name-keyed; old parsers never look for it.
         era: Option<u32>,
     },
@@ -109,21 +94,18 @@ pub enum FgtwMessage {
         /// BLAKE3 hash of decrypted plaintext - proves we decrypted correctly
         plaintext_hash: [u8; 32],
         sender_pubkey: DevicePubkey,
-        signature: [u8; 64],
     },
     /// Phonebook gossip REQUEST — "send me your peer list". The peers-are-FGTW mesh: when fgtw.org is unreachable (or just to stay fresh), ask known peers for their phonebook and merge by Eagle-time. Signed like a ping so the responder can authenticate + route the reply to `sender_pubkey`.
     PhonebookRequest {
         timestamp: i64,
         sender_pubkey: DevicePubkey,
         provenance_hash: [u8; 32], // BLAKE3(sender_pubkey || timestamp)
-        signature: [u8; 64],       // Ed25519 over provenance_hash
     },
     /// Phonebook gossip RESPONSE — our known peer records, each SELF-SIGNED (see PeerRecord). The receiver verifies + merge_peers each one, so trust rides the record, not this relay.
     PhonebookResponse {
         timestamp: i64,
         responder_pubkey: DevicePubkey,
         provenance_hash: [u8; 32], // echoes the request's provenance (proves we saw it)
-        signature: [u8; 64],
         peers: Vec<PeerRecord>,
     },
     /// Avatar exchange REQUEST — "send me your avatar (directly)". Sent peer-to-peer to a MUTUAL contact (a completed CLUTCH ceremony = both added each other), so a friend's avatar comes from the friend, not a public lookup. The responder authenticates `sender_pubkey` against its own contacts and replies ONLY if that peer is a Complete contact — otherwise it stays silent and the requester falls back to FGTW (or nothing). Signed like a ping.
@@ -131,14 +113,12 @@ pub enum FgtwMessage {
         timestamp: i64,
         sender_pubkey: DevicePubkey,
         provenance_hash: [u8; 32], // BLAKE3(sender_pubkey || timestamp)
-        signature: [u8; 64],       // Ed25519 over provenance_hash
     },
     /// Avatar exchange RESPONSE — the responder's OWN avatar as raw VSF bytes (the same AVIF-in-VSF blob stored in their vault / published to FGTW). Tens of KB, so PT fragments it transparently. The receiver decodes it the same way as an FGTW download. Signed over the avatar bytes' hash.
     AvatarResponse {
         timestamp: i64,
         responder_pubkey: DevicePubkey,
         provenance_hash: [u8; 32], // BLAKE3(avatar_vsf) — also what the signature covers
-        signature: [u8; 64],
         avatar_vsf: Vec<u8>,
     },
     /// Address-reflection REQUEST (open-tier STUN) — "tell me the source address you see me at". Body-less + signed like a ping, but answerable by ANY node serving the directory (not just contacts) — this is the peer-echoed reflexive primitive that lets a node learn its own public address on the live UDP data socket without a central STUN server. Reveals only the requester's own address; the response is the same size (no amplification).
@@ -146,14 +126,12 @@ pub enum FgtwMessage {
         timestamp: i64,
         sender_pubkey: DevicePubkey,
         provenance_hash: [u8; 32], // BLAKE3(sender_pubkey || timestamp)
-        signature: [u8; 64],       // Ed25519 over provenance_hash
     },
     /// Address-reflection RESPONSE — echoes the source address the responder observed the [`FgtwMessage::Reflect`] arrive from, i.e. the requester's reflexive address.
     ReflectResponse {
         timestamp: i64,
         responder_pubkey: DevicePubkey,
         provenance_hash: [u8; 32], // echoes the request's provenance (proves we saw it)
-        signature: [u8; 64],
         observed_addr: SocketAddr,
     },
     /// Hole-punch PROBE (friend tier) — a signed datagram fired at a peer's candidate address to open our NAT toward them and elicit an ack. Contact/fleet-gated like ping (only a friend's punch is answered). Body-less; the header `provenance_hash` is the fresh per-probe correlator the ack echoes back.
@@ -161,14 +139,12 @@ pub enum FgtwMessage {
         timestamp: i64,
         sender_pubkey: DevicePubkey,
         provenance_hash: [u8; 32], // fresh per-probe; the ack echoes it for correlation
-        signature: [u8; 64],
     },
     /// Hole-punch ACK — the reply to a [`FgtwMessage::PunchProbe`]. Echoes the probe's provenance so the prober can match which candidate round-tripped (that `(local, remote)` pair is then validated), and carries `observed_addr` so the ack doubles as a reflexive echo.
     PunchProbeAck {
         timestamp: i64,
         responder_pubkey: DevicePubkey,
         provenance_hash: [u8; 32], // echoes the probe's provenance
-        signature: [u8; 64],
         observed_addr: SocketAddr,
     },
 }
@@ -353,240 +329,100 @@ impl FgtwMessage {
                 }
                 builder.add_section_direct(section).build()
             }
-            FgtwMessage::StatusPing {
-                timestamp,
-                sender_pubkey,
-                provenance_hash,
-                signature,
-            } => {
-                // Simplified header-only format: RÅ< ... ke[pubkey] ge[sig] n1 (ping) > All crypto is in header, section just identifies message type Avatar is NOT included - fetched by handle instead
-                builder
-                    .creation_time_oscillations(*timestamp)
-                    .provenance_hash(*provenance_hash)
-                    .signature_ed25519(*sender_pubkey.as_bytes(), *signature)
-                    .add_section("ping", vec![])
-                    .build()
-            }
-            FgtwMessage::StatusPong {
-                timestamp,
-                responder_pubkey,
-                provenance_hash,
-                signature,
-                sync_records: _,
-                observed_addr,
-                display_name: _,
-                avatar_pin: _,
-                sealed,
-            } => {
-                // Pong: the reflexive echo stays plaintext (it is the PINGER'S own address, bootstrapping information that predates any pairing); the sensitive tail — sync rows, name, avatar pin — rides ONLY inside `enc` (see seal_pong_sensitive). The plaintext sync/name/apin fields are parse-side legacy: this build never emits them, so a new build stops leaking immediately regardless of what the peer runs.
-                let mut section = vsf::VsfSection::new("pong");
-                // Peer-echoed reflexive address: the src we saw the ping come from, so the requester learns its own public address on the data socket. Absent → legacy/unknown, parses back to None.
-                if let Some(addr) = observed_addr {
-                    section.add_field_multi("obs", vec![VsfType::hb(socketaddr_to_bytes(addr))]);
-                }
-                // The pairwise-sealed tail, as an opaque tensor (the sealed-blob idiom hist_page uses). None = no key for the pinging device yet — presence still works, the tail arrives once keys are seeded.
-                if let Some(blob) = sealed {
-                    section.add_field_multi(
-                        "enc",
-                        vec![VsfType::t_u3(vsf::Tensor::new(
-                            vec![blob.len()],
-                            blob.clone(),
-                        ))],
-                    );
-                }
-                builder
-                    .creation_time_oscillations(*timestamp)
-                    .provenance_hash(*provenance_hash)
-                    .signature_ed25519(*responder_pubkey.as_bytes(), *signature)
-                    .add_section_direct(section)
-                    .build()
-            }
-            // NOTE: ClutchOffer, ClutchInit, ClutchResponse, ClutchComplete serialization REMOVED Full CLUTCH uses build_clutch_offer_vsf() and build_clutch_kem_response_vsf()
-            FgtwMessage::ChatMessage {
-                timestamp,
-                conversation_token,
-                lane,
-                prev_msg_hp,
-                ciphertext,
-                sender_pubkey,
-                signature,
-                era,
-            } => {
-                // Provenance: BLAKE3(conversation_token || prev_msg_hp)
-                let provenance = compute_chat_provenance(conversation_token, prev_msg_hp);
-                let mut fields = vec![
-                    ("tok".to_string(), VsfType::hg(conversation_token.to_vec())),
-                    ("lane".to_string(), VsfType::hb(lane.to_vec())),
-                    ("prev".to_string(), VsfType::hp(prev_msg_hp.to_vec())),
-                ];
-                // The era tag is a name-keyed field a legacy parser never looks for (2026-09-08).
-                if let Some(e) = era {
-                    fields.push(("era".to_string(), VsfType::u(*e as usize, false)));
-                }
-                fields.push((
-                    "data".to_string(),
-                    VsfType::t_u3(vsf::Tensor::new(vec![ciphertext.len()], ciphertext.clone())),
-                ));
-                builder
-                    .creation_time_oscillations(*timestamp)
-                    .provenance_hash(provenance)
-                    .signature_ed25519(*sender_pubkey.as_bytes(), *signature)
-                    .add_section("msg", fields)
-                    .build()
-            }
-            FgtwMessage::MessageAck {
-                timestamp,
-                conversation_token,
-                acked_eagle_time,
-                plaintext_hash,
-                sender_pubkey,
-                signature,
-            } => {
-                // Provenance: BLAKE3(conversation_token || acked_eagle_time || plaintext_hash)
-                let provenance = compute_ack_provenance_v2(
-                    conversation_token,
-                    *acked_eagle_time,
-                    plaintext_hash,
-                );
-                builder
-                    .creation_time_oscillations(*timestamp)
-                    .provenance_hash(provenance)
-                    .signature_ed25519(*sender_pubkey.as_bytes(), *signature)
-                    .add_section(
-                        "ack",
-                        vec![
-                            ("tok".to_string(), VsfType::hg(conversation_token.to_vec())),
-                            (
-                                "time".to_string(),
-                                VsfType::e(vsf::types::EtType::e6(*acked_eagle_time)),
-                            ),
-                            ("hash".to_string(), VsfType::hb(plaintext_hash.to_vec())),
-                        ],
-                    )
-                    .build()
-            }
-            FgtwMessage::PhonebookRequest {
-                timestamp,
-                sender_pubkey,
-                provenance_hash,
-                signature,
-            } => builder
-                .creation_time_oscillations(*timestamp)
-                .provenance_hash(*provenance_hash)
-                .signature_ed25519(*sender_pubkey.as_bytes(), *signature)
-                .add_section("pb_req", vec![])
-                .build(),
-            FgtwMessage::PhonebookResponse {
-                timestamp,
-                responder_pubkey,
-                provenance_hash,
-                signature,
-                peers,
-            } => {
-                // One multi-value `peer` field per record (positional, parse_peer_from_field shape). add_section only takes single-value fields, so build the section directly.
-                let mut section = vsf::VsfSection::new("pb_resp");
-                for peer in peers {
-                    let (name, values) = encode_peer_field(peer);
-                    section.add_field_multi(name, values);
-                }
-                builder
-                    .creation_time_oscillations(*timestamp)
-                    .provenance_hash(*provenance_hash)
-                    .signature_ed25519(*responder_pubkey.as_bytes(), *signature)
-                    .add_section_direct(section)
-                    .build()
-            }
-            FgtwMessage::Reflect {
-                timestamp,
-                sender_pubkey,
-                provenance_hash,
-                signature,
-            } => builder
-                .creation_time_oscillations(*timestamp)
-                .provenance_hash(*provenance_hash)
-                .signature_ed25519(*sender_pubkey.as_bytes(), *signature)
-                .add_section("reflect", vec![])
-                .build(),
-            FgtwMessage::ReflectResponse {
-                timestamp,
-                responder_pubkey,
-                provenance_hash,
-                signature,
-                observed_addr,
-            } => builder
-                .creation_time_oscillations(*timestamp)
-                .provenance_hash(*provenance_hash)
-                .signature_ed25519(*responder_pubkey.as_bytes(), *signature)
-                .add_section(
-                    "reflect_resp",
-                    vec![(
-                        "obs".to_string(),
-                        VsfType::hb(socketaddr_to_bytes(observed_addr)),
-                    )],
-                )
-                .build(),
-            // Punch messages encode in the shared fgtw::traverse module so photon and the rustdesk fork cannot drift; its golden-bytes tests pin this exact format.
-            FgtwMessage::PunchProbe {
-                timestamp,
-                sender_pubkey,
-                provenance_hash,
-                signature,
-            } => fgtw::traverse::PunchMessage::Probe {
-                timestamp: *timestamp,
-                sender_pubkey: *sender_pubkey.as_bytes(),
-                provenance_hash: *provenance_hash,
-                signature: *signature,
-            }
-            .to_vsf_bytes(),
-            FgtwMessage::PunchProbeAck {
-                timestamp,
-                responder_pubkey,
-                provenance_hash,
-                signature,
-                observed_addr,
-            } => fgtw::traverse::PunchMessage::ProbeAck {
-                timestamp: *timestamp,
-                responder_pubkey: *responder_pubkey.as_bytes(),
-                provenance_hash: *provenance_hash,
-                signature: *signature,
-                observed_addr: *observed_addr,
-            }
-            .to_vsf_bytes(),
-            FgtwMessage::AvatarRequest {
-                timestamp,
-                sender_pubkey,
-                provenance_hash,
-                signature,
-            } => builder
-                .creation_time_oscillations(*timestamp)
-                .provenance_hash(*provenance_hash)
-                .signature_ed25519(*sender_pubkey.as_bytes(), *signature)
-                .add_section("av_req", vec![])
-                .build(),
-            FgtwMessage::AvatarResponse {
-                timestamp,
-                responder_pubkey,
-                provenance_hash,
-                signature,
-                avatar_vsf,
-            } => builder
-                .creation_time_oscillations(*timestamp)
-                .provenance_hash(*provenance_hash)
-                .signature_ed25519(*responder_pubkey.as_bytes(), *signature)
-                .add_section(
-                    "av_resp",
-                    vec![(
-                        "data".to_string(),
-                        VsfType::t_u3(vsf::Tensor::new(vec![avatar_vsf.len()], avatar_vsf.clone())),
-                    )],
-                )
-                .build(),
+            _ => panic!("FgtwMessage::to_vsf_bytes on a signed frame: it goes out thru signed_bytes, with its device key"),
         };
 
         result.unwrap_or_else(|e| {
             crate::logf!("FGTW: Failed to build VSF message: {}", e);
             Vec::new()
         })
+    }
+
+    /// The bytes of a SIGNED frame (every kind from the status ping down), as a device-signed envelope: the signature covers the whole file, its stamp included (the security audit's NET-04 and NET-05, the one identity flag day of 2026-12-22).
+    /// Signed by this process's installed device signer when `keypair` is this device's, else by `keypair` alone; the device a reader sees is the signer, and the variant's own key field is not consulted.
+    /// Empty on a build failure, which is logged, as [`Self::to_vsf_bytes`] answers one.
+    pub fn signed_bytes(&self, keypair: &crate::network::fgtw::Keypair) -> Vec<u8> {
+        let built = match crate::network::fgtw::fleet::installed_signer_for(&keypair.public.to_bytes()) {
+            Some(signer) => self.signed_with(signer),
+            None => self.signed_with(keypair),
+        };
+        built.unwrap_or_else(|e| {
+            crate::logf!("FGTW: Failed to build signed VSF message: {}", e);
+            Vec::new()
+        })
+    }
+
+    fn signed_with(&self, signer: &(impl fgtw::pq::FleetSigner + ?Sized)) -> Result<Vec<u8>, String> {
+        // The correlator a request chooses and its answer echoes: a field of its own, since the header's provenance is now the content's, as in every other frame.
+        let asked = |name: &str, ask: &[u8; 32]| {
+            let mut section = vsf::VsfSection::new(name);
+            section.add_field("ask", VsfType::hb(ask.to_vec()));
+            section
+        };
+        let (section, timestamp) = match self {
+            FgtwMessage::StatusPing { timestamp, provenance_hash, .. } => (asked("ping", provenance_hash), *timestamp),
+            FgtwMessage::StatusPong { timestamp, provenance_hash, observed_addr, sealed, .. } => {
+                // The reflexive echo stays plaintext (it is the PINGER'S own address, bootstrapping information that predates any pairing); the sensitive tail — sync rows, name, avatar pin — rides ONLY inside `enc` (see seal_pong_sensitive).
+                let mut section = asked("pong", provenance_hash);
+                if let Some(addr) = observed_addr {
+                    section.add_field("obs", VsfType::hb(socketaddr_to_bytes(addr)));
+                }
+                // None = no key for the pinging device yet — presence still works, the tail arrives once keys are seeded.
+                if let Some(blob) = sealed {
+                    section.add_field("enc", VsfType::t_u3(vsf::Tensor::new(vec![blob.len()], blob.clone())));
+                }
+                (section, *timestamp)
+            }
+            FgtwMessage::ChatMessage { timestamp, conversation_token, lane, prev_msg_hp, ciphertext, era, .. } => {
+                let mut section = vsf::VsfSection::new("msg");
+                section.add_field("tok", VsfType::hg(conversation_token.to_vec()));
+                section.add_field("lane", VsfType::hb(lane.to_vec()));
+                section.add_field("prev", VsfType::hp(prev_msg_hp.to_vec()));
+                if let Some(e) = era {
+                    section.add_field("era", VsfType::u(*e as usize, false));
+                }
+                section.add_field("data", VsfType::t_u3(vsf::Tensor::new(vec![ciphertext.len()], ciphertext.clone())));
+                (section, *timestamp)
+            }
+            FgtwMessage::MessageAck { timestamp, conversation_token, acked_eagle_time, plaintext_hash, .. } => {
+                let mut section = vsf::VsfSection::new("ack");
+                section.add_field("tok", VsfType::hg(conversation_token.to_vec()));
+                section.add_field("time", VsfType::e(vsf::types::EtType::e6(*acked_eagle_time)));
+                section.add_field("hash", VsfType::hb(plaintext_hash.to_vec()));
+                (section, *timestamp)
+            }
+            FgtwMessage::PhonebookRequest { timestamp, provenance_hash, .. } => (asked("pb_req", provenance_hash), *timestamp),
+            FgtwMessage::PhonebookResponse { timestamp, provenance_hash, peers, .. } => {
+                // One multi-value `peer` field per record (parse_peer_from_field shape).
+                let mut section = asked("pb_resp", provenance_hash);
+                for peer in peers {
+                    let (name, values) = encode_peer_field(peer);
+                    section.add_field_multi(name, values);
+                }
+                (section, *timestamp)
+            }
+            FgtwMessage::Reflect { timestamp, provenance_hash, .. } => (asked("reflect", provenance_hash), *timestamp),
+            FgtwMessage::ReflectResponse { timestamp, provenance_hash, observed_addr, .. } => {
+                let mut section = asked("reflect_resp", provenance_hash);
+                section.add_field("obs", VsfType::hb(socketaddr_to_bytes(observed_addr)));
+                (section, *timestamp)
+            }
+            FgtwMessage::AvatarRequest { timestamp, provenance_hash, .. } => (asked("av_req", provenance_hash), *timestamp),
+            FgtwMessage::AvatarResponse { timestamp, provenance_hash, avatar_vsf, .. } => {
+                let mut section = asked("av_resp", provenance_hash);
+                section.add_field("data", VsfType::t_u3(vsf::Tensor::new(vec![avatar_vsf.len()], avatar_vsf.clone())));
+                (section, *timestamp)
+            }
+            // Punch messages encode in the shared fgtw::traverse module, so photon and every other consumer cannot drift.
+            FgtwMessage::PunchProbe { timestamp, sender_pubkey, provenance_hash } => {
+                return fgtw::traverse::PunchMessage::Probe { timestamp: *timestamp, sender_pubkey: *sender_pubkey.as_bytes(), ask: *provenance_hash }.to_vsf_bytes(signer);
+            }
+            FgtwMessage::PunchProbeAck { timestamp, responder_pubkey, provenance_hash, observed_addr } => {
+                return fgtw::traverse::PunchMessage::ProbeAck { timestamp: *timestamp, responder_pubkey: *responder_pubkey.as_bytes(), ask: *provenance_hash, observed_addr: *observed_addr }.to_vsf_bytes(signer);
+            }
+            _ => return Err("an unsigned frame kind handed to signed_bytes".to_string()),
+        };
+        fgtw::pq::signed_frame(section, signer, timestamp)
     }
 
     /// Deserialize from proper VSF file
@@ -612,28 +448,30 @@ impl FgtwMessage {
             .map_err(|e| format!("Failed to parse section: {}", e))?;
         let section_name = section.name.clone();
 
+        // Every kind from the status ping down is a device-signed envelope, taken only when its whole-file signature verifies (NET-04, NET-05): the signer the header names is then the sender, and the stamp is one the sender signed.
+        // The form of before the flag day, a signature over a header hash alone, fails here and is not read.
+        const SIGNED: [&str; 12] = ["ping", "pong", "msg", "ack", "pb_req", "pb_resp", "av_req", "av_resp", "reflect", "reflect_resp", "punch", "punch_ack"];
+        if SIGNED.contains(&section_name.as_str()) {
+            vsf::verification::read_verified(bytes, None).map_err(|e| format!("{} verification failed: {}", section_name, e))?;
+        }
+
         // Handle ping/pong format (a zero-field pong is the legacy header-only form: extract_sync_records defaults to none, observed_addr to None)
         if section_name == "ping" || section_name == "pong" {
             // Extract from header: timestamp, pubkey, provenance_hash, signature
             let timestamp = extract_header_timestamp(&header)?;
             let pubkey = extract_header_pubkey(&header)?;
-            let provenance_hash = extract_header_provenance(&header)?;
-            let signature = extract_header_signature(&header)?;
+            let provenance_hash = extract_ask(&section)?;
 
             if section_name == "ping" {
                 return Ok(FgtwMessage::StatusPing {
                     timestamp,
                     sender_pubkey: pubkey,
                     provenance_hash,
-                    signature,
                 });
             } else {
                 // Pong - parse the plaintext body: observed_addr + the sealed tail from an updated peer, plus the legacy plaintext sync/name/apin an old peer still emits (they keep working until updated; the caller opens `sealed` with the responder's pairwise key).
                 let fields = section_fields_to_tuples(&section);
-                let sync_records = extract_sync_records(&section)?;
                 let observed_addr = extract_observed_addr(&fields);
-                let display_name = extract_pong_name(&fields);
-                let avatar_pin = extract_pong_apin(&fields);
                 let sealed = fields.iter().find_map(|(n, v)| match (n.as_str(), v) {
                     ("enc", VsfType::t_u3(tensor)) => Some(tensor.data.clone()),
                     _ => None,
@@ -643,11 +481,7 @@ impl FgtwMessage {
                     timestamp,
                     responder_pubkey: pubkey,
                     provenance_hash,
-                    signature,
-                    sync_records,
                     observed_addr,
-                    display_name,
-                    avatar_pin,
                     sealed,
                 });
             }
@@ -658,8 +492,7 @@ impl FgtwMessage {
             return Ok(FgtwMessage::Reflect {
                 timestamp: extract_header_timestamp(&header)?,
                 sender_pubkey: extract_header_pubkey(&header)?,
-                provenance_hash: extract_header_provenance(&header)?,
-                signature: extract_header_signature(&header)?,
+                provenance_hash: extract_ask(&section)?,
             });
         }
 
@@ -669,25 +502,21 @@ impl FgtwMessage {
                 Some(fgtw::traverse::PunchMessage::Probe {
                     timestamp,
                     sender_pubkey,
-                    provenance_hash,
-                    signature,
+                    ask: provenance_hash,
                 }) => Ok(FgtwMessage::PunchProbe {
                     timestamp,
                     sender_pubkey: DevicePubkey::from_bytes(sender_pubkey),
                     provenance_hash,
-                    signature,
                 }),
                 Some(fgtw::traverse::PunchMessage::ProbeAck {
                     timestamp,
                     responder_pubkey,
-                    provenance_hash,
-                    signature,
+                    ask: provenance_hash,
                     observed_addr,
                 }) => Ok(FgtwMessage::PunchProbeAck {
                     timestamp,
                     responder_pubkey: DevicePubkey::from_bytes(responder_pubkey),
                     provenance_hash,
-                    signature,
                     observed_addr,
                 }),
                 None => Err(format!("{section_name} did not decode as a punch message")),
@@ -699,8 +528,7 @@ impl FgtwMessage {
             return Ok(FgtwMessage::AvatarRequest {
                 timestamp: extract_header_timestamp(&header)?,
                 sender_pubkey: extract_header_pubkey(&header)?,
-                provenance_hash: extract_header_provenance(&header)?,
-                signature: extract_header_signature(&header)?,
+                provenance_hash: extract_ask(&section)?,
             });
         }
 
@@ -708,8 +536,7 @@ impl FgtwMessage {
         if section_name == "reflect_resp" {
             let timestamp = extract_header_timestamp(&header)?;
             let pubkey = extract_header_pubkey(&header)?;
-            let provenance_hash = extract_header_provenance(&header)?;
-            let signature = extract_header_signature(&header)?;
+            let provenance_hash = extract_ask(&section)?;
             let fields = section_fields_to_tuples(&section);
             let observed_addr = extract_observed_addr(&fields)
                 .ok_or_else(|| "reflect_resp missing observed_addr".to_string())?;
@@ -717,7 +544,6 @@ impl FgtwMessage {
                 timestamp,
                 responder_pubkey: pubkey,
                 provenance_hash,
-                signature,
                 observed_addr,
             });
         }
@@ -728,7 +554,6 @@ impl FgtwMessage {
         if section_name == "msg" || section_name == "ack" {
             let timestamp = extract_header_timestamp(&header)?;
             let sender_pubkey = extract_header_pubkey(&header)?;
-            let signature = extract_header_signature(&header)?;
 
             let fields = section_fields_to_tuples(&section);
 
@@ -753,7 +578,6 @@ impl FgtwMessage {
                     prev_msg_hp,
                     ciphertext,
                     sender_pubkey,
-                    signature,
                     era,
                 });
             } else {
@@ -766,7 +590,6 @@ impl FgtwMessage {
                     acked_eagle_time,
                     plaintext_hash,
                     sender_pubkey,
-                    signature,
                 });
             }
         }
@@ -775,15 +598,13 @@ impl FgtwMessage {
         if section_name == "pb_req" || section_name == "pb_resp" {
             let timestamp = extract_header_timestamp(&header)?;
             let pubkey = extract_header_pubkey(&header)?;
-            let provenance_hash = extract_header_provenance(&header)?;
-            let signature = extract_header_signature(&header)?;
+            let provenance_hash = extract_ask(&section)?;
 
             if section_name == "pb_req" {
                 return Ok(FgtwMessage::PhonebookRequest {
                     timestamp,
                     sender_pubkey: pubkey,
                     provenance_hash,
-                    signature,
                 });
             } else {
                 // Each `peer` field is a positional multi-value record; decode with the production parser (the same one the FGTW peer list uses). A record that fails to decode is skipped rather than failing the whole response.
@@ -796,7 +617,6 @@ impl FgtwMessage {
                     timestamp,
                     responder_pubkey: pubkey,
                     provenance_hash,
-                    signature,
                     peers,
                 });
             }
@@ -806,15 +626,13 @@ impl FgtwMessage {
         if section_name == "av_resp" {
             let timestamp = extract_header_timestamp(&header)?;
             let pubkey = extract_header_pubkey(&header)?;
-            let provenance_hash = extract_header_provenance(&header)?;
-            let signature = extract_header_signature(&header)?;
+            let provenance_hash = extract_ask(&section)?;
             let fields = section_fields_to_tuples(&section);
             let avatar_vsf = extract_data(&fields, "data")?;
             return Ok(FgtwMessage::AvatarResponse {
                 timestamp,
                 responder_pubkey: pubkey,
                 provenance_hash,
-                signature,
                 avatar_vsf,
             });
         }
@@ -1424,6 +1242,15 @@ fn extract_header_provenance(header: &vsf::file_format::VsfHeader) -> Result<[u8
     }
 }
 
+/// The correlator of a signed frame: what a request chose and its answer echoes.
+fn extract_ask(section: &vsf::VsfSection) -> Result<[u8; 32], String> {
+    // WHY try_from: the field is a peer's bytes, and a correlator of another length is not one.
+    match section.fields.iter().find(|f| f.name == "ask").and_then(|f| f.values.first()) {
+        Some(VsfType::hb(bytes)) => <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| "ask is not 32 bytes".to_string()),
+        _ => Err("Missing ask".to_string()),
+    }
+}
+
 fn extract_header_pubkey(header: &vsf::file_format::VsfHeader) -> Result<DevicePubkey, String> {
     if let Some(ref pubkey) = header.signer_pubkey {
         match pubkey {
@@ -1438,46 +1265,10 @@ fn extract_header_pubkey(header: &vsf::file_format::VsfHeader) -> Result<DeviceP
     Err("Invalid or missing header signer pubkey".to_string())
 }
 
-fn extract_header_signature(header: &vsf::file_format::VsfHeader) -> Result<[u8; 64], String> {
-    // Signature is in header.signature field (replaces rolling_hash when present) For now, check if there's a ge signature in the header The VsfHeader struct stores signature in a specific field
-    if let Some(ref sig) = header.signature {
-        match sig {
-            VsfType::ge(bytes) if bytes.len() == 64 => {
-                let mut arr = [0u8; 64];
-                arr.copy_from_slice(bytes);
-                return Ok(arr);
-            }
-            _ => {}
-        }
-    }
-    Err("Invalid or missing header signature".to_string())
-}
 
 // Note: extract_header_avatar_id removed - avatar is now fetched by handle Storage key = BLAKE3(BLAKE3(handle) || "avatar")
 
 // NOTE: compute_clutch_provenance and compute_clutch_complete_provenance REMOVED They were only used by the legacy ClutchOffer/ClutchInit/ClutchResponse/ClutchComplete Full CLUTCH uses ceremony_id as provenance (deterministic from handle_hashes)
-
-/// Compute provenance hash for encrypted chat message (CHAIN format) provenance = BLAKE3(conversation_token || prev_msg_hp)
-fn compute_chat_provenance(conversation_token: &[u8; 32], prev_msg_hp: &[u8; 32]) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(conversation_token);
-    hasher.update(prev_msg_hp);
-    *hasher.finalize().as_bytes()
-}
-
-/// Compute provenance hash for message acknowledgment (CHAIN format) provenance = BLAKE3(conversation_token || acked_eagle_time_bytes || plaintext_hash || "ack")
-fn compute_ack_provenance_v2(
-    conversation_token: &[u8; 32],
-    acked_eagle_time: i64,
-    plaintext_hash: &[u8; 32],
-) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(conversation_token);
-    hasher.update(&acked_eagle_time.to_le_bytes());
-    hasher.update(plaintext_hash);
-    hasher.update(b"ack");
-    *hasher.finalize().as_bytes()
-}
 
 // ============================================================================= VSF-WRAPPED CLUTCH MESSAGES (Full 8-Algorithm CLUTCH) =============================================================================
 
@@ -4336,9 +4127,8 @@ mod phonebook_tests {
             timestamp: 12345,
             sender_pubkey: DevicePubkey::from_bytes(sk.verifying_key().to_bytes()),
             provenance_hash: [0xAB; 32],
-            signature: [0xCD; 64],
         };
-        let bytes = msg.to_vsf_bytes();
+        let bytes = msg.signed_bytes(&crate::network::fgtw::Keypair::from_seed(&[7u8; 32]));
         match FgtwMessage::from_vsf_bytes(&bytes).expect("parse pb_req") {
             FgtwMessage::PhonebookRequest {
                 timestamp,
@@ -4362,10 +4152,9 @@ mod phonebook_tests {
             timestamp: 999,
             responder_pubkey: DevicePubkey::from_bytes([7u8; 32]),
             provenance_hash: [0x11; 32],
-            signature: [0x22; 64],
             peers: peers.clone(),
         };
-        let bytes = resp.to_vsf_bytes();
+        let bytes = resp.signed_bytes(&crate::network::fgtw::Keypair::from_seed(&[7u8; 32]));
 
         match FgtwMessage::from_vsf_bytes(&bytes).expect("parse pb_resp") {
             FgtwMessage::PhonebookResponse { peers: got, .. } => {
@@ -4393,9 +4182,8 @@ mod phonebook_tests {
             timestamp: 54321,
             sender_pubkey: DevicePubkey::from_bytes(sk.verifying_key().to_bytes()),
             provenance_hash: [0x9A; 32],
-            signature: [0xBC; 64],
         };
-        let bytes = msg.to_vsf_bytes();
+        let bytes = msg.signed_bytes(&crate::network::fgtw::Keypair::from_seed(&[7u8; 32]));
         match FgtwMessage::from_vsf_bytes(&bytes).expect("parse av_req") {
             FgtwMessage::AvatarRequest {
                 timestamp,
@@ -4417,10 +4205,9 @@ mod phonebook_tests {
             timestamp: 777,
             responder_pubkey: DevicePubkey::from_bytes([4u8; 32]),
             provenance_hash: [0x33; 32],
-            signature: [0x44; 64],
             avatar_vsf: avatar_vsf.clone(),
         };
-        let bytes = resp.to_vsf_bytes();
+        let bytes = resp.signed_bytes(&crate::network::fgtw::Keypair::from_seed(&[7u8; 32]));
         match FgtwMessage::from_vsf_bytes(&bytes).expect("parse av_resp") {
             FgtwMessage::AvatarResponse {
                 timestamp,
@@ -4471,11 +4258,7 @@ mod pong_seal_tests {
             timestamp: 55_555,
             responder_pubkey: DevicePubkey::from_bytes([9u8; 32]),
             provenance_hash: [0xEEu8; 32],
-            signature: [0xDDu8; 64],
-            sync_records: Vec::new(),
             observed_addr: Some("203.0.113.9:4383".parse().unwrap()),
-            display_name: None,
-            avatar_pin: None,
             sealed,
         }
     }
@@ -4490,11 +4273,10 @@ mod pong_seal_tests {
             prev_msg_hp: [9u8; 32],
             ciphertext: vec![1, 2, 3, 4],
             sender_pubkey: DevicePubkey::from_bytes([5u8; 32]),
-            signature: [0u8; 64],
             era,
         };
-        let tagged = frame(Some(0xDEAD_BEEF)).to_vsf_bytes();
-        let bare = frame(None).to_vsf_bytes();
+        let tagged = frame(Some(0xDEAD_BEEF)).signed_bytes(&crate::network::fgtw::Keypair::from_seed(&[7u8; 32]));
+        let bare = frame(None).signed_bytes(&crate::network::fgtw::Keypair::from_seed(&[7u8; 32]));
         match FgtwMessage::from_vsf_bytes(&tagged).unwrap() {
             FgtwMessage::ChatMessage { era, lane, ciphertext, .. } => {
                 assert_eq!(era, Some(0xDEAD_BEEF));
@@ -4786,7 +4568,7 @@ mod pong_seal_tests {
         let name = "Ada Lovelace";
         let pin = [0x77u8; 64];
         let blob = seal_pong_sensitive(&PongTail { sync_records: records.clone(), display_name: Some(name.into()), avatar_pin: Some(pin), about: Some("v0.0.0 \u{b7} test \u{b7} os arch".into()), fleet_tip: Some(2_555_000_000_000_000_000), ..Default::default() }, &key).unwrap();
-        let bytes = sealed_pong(Some(blob)).to_vsf_bytes();
+        let bytes = sealed_pong(Some(blob)).signed_bytes(&crate::network::fgtw::Keypair::from_seed(&[7u8; 32]));
         assert!(!bytes.is_empty());
 
         // The leak this fix exists for: none of the sensitive material may appear in the wire bytes — not the pin, not the name, not a conversation token.
@@ -4807,17 +4589,11 @@ mod pong_seal_tests {
 
         match FgtwMessage::from_vsf_bytes(&bytes).expect("parse sealed pong") {
             FgtwMessage::StatusPong {
-                sync_records,
                 observed_addr,
-                display_name,
-                avatar_pin,
                 sealed,
                 ..
             } => {
-                // Plaintext tail fields stay empty on the new wire form; the obs echo survives openly.
-                assert!(sync_records.is_empty());
-                assert!(display_name.is_none());
-                assert!(avatar_pin.is_none());
+                // Nothing of the tail rides in the open; the obs echo does.
                 assert_eq!(observed_addr, Some("203.0.113.9:4383".parse().unwrap()));
                 // The right pairwise key recovers everything.
                 let tail = open_pong_sensitive(&sealed.expect("sealed tail present"), &key)
@@ -4843,7 +4619,7 @@ mod pong_seal_tests {
             &[0x42u8; 32],
         )
         .unwrap();
-        let bytes = sealed_pong(Some(blob)).to_vsf_bytes();
+        let bytes = sealed_pong(Some(blob)).signed_bytes(&crate::network::fgtw::Keypair::from_seed(&[7u8; 32]));
         // The pong itself still parses (presence must land) — only the tail refuses.
         match FgtwMessage::from_vsf_bytes(&bytes)
             .expect("pong parse must not fail on an unopenable tail")
@@ -4862,49 +4638,12 @@ mod pong_seal_tests {
     #[test]
     fn tail_less_pong_round_trips() {
         // No pairwise key for the pinger → the pong goes out with no sensitive tail at all; presence still works.
-        let bytes = sealed_pong(None).to_vsf_bytes();
+        let bytes = sealed_pong(None).signed_bytes(&crate::network::fgtw::Keypair::from_seed(&[7u8; 32]));
         match FgtwMessage::from_vsf_bytes(&bytes).expect("parse tail-less pong") {
             FgtwMessage::StatusPong {
-                sync_records,
-                display_name,
-                avatar_pin,
                 sealed,
                 ..
             } => {
-                assert!(sync_records.is_empty());
-                assert!(display_name.is_none());
-                assert!(avatar_pin.is_none());
-                assert!(sealed.is_none());
-            }
-            other => panic!("expected StatusPong, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn legacy_plaintext_pong_still_parses() {
-        // A not-yet-updated peer still emits the old open body — hand-built here with the SAME field helper the sealed inner section uses, which is exactly the wire shape the old emit arm produced.
-        let records = sample_records();
-        let pin = [0x66u8; 64];
-        let mut section = vsf::VsfSection::new("pong");
-        add_pong_sensitive_fields(&mut section, &PongTail { sync_records: records.clone(), display_name: Some("Grace".into()), avatar_pin: Some(pin), ..Default::default() });
-        let bytes = vsf::VsfBuilder::new()
-            .creation_time_oscillations(44_444)
-            .provenance_hash([0xCCu8; 32])
-            .signature_ed25519([7u8; 32], [8u8; 64])
-            .add_section_direct(section)
-            .build()
-            .expect("legacy pong build");
-        match FgtwMessage::from_vsf_bytes(&bytes).expect("parse legacy pong") {
-            FgtwMessage::StatusPong {
-                sync_records,
-                display_name,
-                avatar_pin,
-                sealed,
-                ..
-            } => {
-                assert_eq!(sync_records, records);
-                assert_eq!(display_name.as_deref(), Some("Grace"));
-                assert_eq!(avatar_pin, Some(pin));
                 assert!(sealed.is_none());
             }
             other => panic!("expected StatusPong, got {:?}", other),
@@ -4940,11 +4679,10 @@ mod local_ip_absent_tests {
             timestamp: 999,
             responder_pubkey: DevicePubkey::from_bytes([7u8; 32]),
             provenance_hash: [0x11; 32],
-            signature: [0x22; 64],
             peers: vec![absent.clone(), with_local.clone()],
         };
 
-        match FgtwMessage::from_vsf_bytes(&resp.to_vsf_bytes())
+        match FgtwMessage::from_vsf_bytes(&resp.signed_bytes(&crate::network::fgtw::Keypair::from_seed(&[7u8; 32])))
             .expect("a batch must survive an absent local_ip")
         {
             FgtwMessage::PhonebookResponse { peers, .. } => {
@@ -5027,4 +4765,114 @@ pub fn build_avatar_give_vsf(handle_proof: &[u8; 32], who: &[u8; 32], sealed: &[
 /// Parse + verify an `avatar_give`: (handle proof, the friend's party id, the sealed avatar, sender device pubkey).
 pub fn parse_avatar_give_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32], Vec<u8>, [u8; 32]), String> {
     fgtw::protocol::parse_avatar_give(vsf_bytes)
+}
+
+/// The flag day of 2026-12-22 (security audit NET-04, NET-05): every frame from the status ping down is a device-signed envelope, read only when its whole-file signature verifies.
+#[cfg(test)]
+mod signed_frame_tests {
+    use super::*;
+    use crate::network::fgtw::Keypair;
+    use crate::types::DevicePubkey;
+
+    fn key() -> Keypair {
+        Keypair::from_seed(&[7u8; 32])
+    }
+
+    fn me() -> DevicePubkey {
+        DevicePubkey::from_bytes(key().public.to_bytes())
+    }
+
+    /// One of each signed kind.
+    fn every_kind() -> Vec<FgtwMessage> {
+        let obs: SocketAddr = "203.0.113.9:4383".parse().unwrap();
+        vec![
+            FgtwMessage::StatusPing { timestamp: 11, sender_pubkey: me(), provenance_hash: [1; 32] },
+            FgtwMessage::StatusPong { timestamp: 12, responder_pubkey: me(), provenance_hash: [2; 32], observed_addr: Some(obs), sealed: Some(vec![9; 40]) },
+            FgtwMessage::ChatMessage { timestamp: 13, conversation_token: [3; 32], lane: [4; 32], prev_msg_hp: [5; 32], ciphertext: vec![6; 48], sender_pubkey: me(), era: Some(7) },
+            FgtwMessage::MessageAck { timestamp: 14, conversation_token: [3; 32], acked_eagle_time: 13, plaintext_hash: [8; 32], sender_pubkey: me() },
+            FgtwMessage::PhonebookRequest { timestamp: 15, sender_pubkey: me(), provenance_hash: [9; 32] },
+            FgtwMessage::PhonebookResponse { timestamp: 16, responder_pubkey: me(), provenance_hash: [9; 32], peers: Vec::new() },
+            FgtwMessage::AvatarRequest { timestamp: 17, sender_pubkey: me(), provenance_hash: [10; 32] },
+            FgtwMessage::AvatarResponse { timestamp: 18, responder_pubkey: me(), provenance_hash: [11; 32], avatar_vsf: vec![12; 64] },
+            FgtwMessage::Reflect { timestamp: 19, sender_pubkey: me(), provenance_hash: [13; 32] },
+            FgtwMessage::ReflectResponse { timestamp: 20, responder_pubkey: me(), provenance_hash: [13; 32], observed_addr: obs },
+            FgtwMessage::PunchProbe { timestamp: 21, sender_pubkey: me(), provenance_hash: [14; 32] },
+            FgtwMessage::PunchProbeAck { timestamp: 22, responder_pubkey: me(), provenance_hash: [14; 32], observed_addr: obs },
+        ]
+    }
+
+    /// What a reader takes from a frame: its kind, stamp, sender and correlator.
+    fn read(m: &FgtwMessage) -> (std::mem::Discriminant<FgtwMessage>, i64, DevicePubkey, Option<[u8; 32]>) {
+        let d = std::mem::discriminant(m);
+        match m {
+            FgtwMessage::StatusPing { timestamp, sender_pubkey, provenance_hash }
+            | FgtwMessage::PhonebookRequest { timestamp, sender_pubkey, provenance_hash }
+            | FgtwMessage::AvatarRequest { timestamp, sender_pubkey, provenance_hash }
+            | FgtwMessage::Reflect { timestamp, sender_pubkey, provenance_hash }
+            | FgtwMessage::PunchProbe { timestamp, sender_pubkey, provenance_hash } => (d, *timestamp, sender_pubkey.clone(), Some(*provenance_hash)),
+            FgtwMessage::StatusPong { timestamp, responder_pubkey, provenance_hash, .. }
+            | FgtwMessage::PhonebookResponse { timestamp, responder_pubkey, provenance_hash, .. }
+            | FgtwMessage::AvatarResponse { timestamp, responder_pubkey, provenance_hash, .. }
+            | FgtwMessage::ReflectResponse { timestamp, responder_pubkey, provenance_hash, .. }
+            | FgtwMessage::PunchProbeAck { timestamp, responder_pubkey, provenance_hash, .. } => (d, *timestamp, responder_pubkey.clone(), Some(*provenance_hash)),
+            FgtwMessage::ChatMessage { timestamp, sender_pubkey, .. } | FgtwMessage::MessageAck { timestamp, sender_pubkey, .. } => (d, *timestamp, sender_pubkey.clone(), None),
+            other => panic!("not a signed kind: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_signed_kind_round_trips_with_its_stamp_sender_and_correlator() {
+        for m in every_kind() {
+            let bytes = m.signed_bytes(&key());
+            assert!(!bytes.is_empty(), "{m:?} did not build");
+            let back = FgtwMessage::from_vsf_bytes(&bytes).unwrap_or_else(|e| panic!("{m:?} did not parse: {e}"));
+            assert_eq!(read(&back), read(&m));
+        }
+    }
+
+    /// No byte of a frame can be changed and the frame still be taken: not the ciphertext, the lane or the era of a photon (NET-05), nor the stamp of anything (NET-04).
+    #[test]
+    fn a_changed_byte_anywhere_is_refused() {
+        for m in every_kind() {
+            let good = m.signed_bytes(&key());
+            for at in 4..good.len() {
+                let mut bad = good.clone();
+                bad[at] ^= 1;
+                assert!(FgtwMessage::from_vsf_bytes(&bad).is_err(), "byte {at} of {m:?} changed and the frame was still taken");
+            }
+        }
+    }
+
+    /// The sender a reader sees is the device that signed, whatever key the variant named.
+    #[test]
+    fn the_signer_is_the_sender() {
+        let claimed = FgtwMessage::StatusPing { timestamp: 1, sender_pubkey: DevicePubkey::from_bytes([0xAA; 32]), provenance_hash: [1; 32] };
+        match FgtwMessage::from_vsf_bytes(&claimed.signed_bytes(&key())).unwrap() {
+            FgtwMessage::StatusPing { sender_pubkey, .. } => assert_eq!(sender_pubkey, me()),
+            other => panic!("wrong variant {other:?}"),
+        }
+    }
+
+    /// The form of before the flag day, a signature over the header's hash alone, is not read: a legacy frame is dropped, never parsed.
+    #[test]
+    fn the_header_signed_form_is_refused() {
+        let hash = [0xCC; 32];
+        for name in ["ping", "pong", "msg", "ack", "pb_req", "pb_resp", "av_req", "av_resp", "reflect", "reflect_resp", "punch", "punch_ack"] {
+            let old = vsf::VsfBuilder::new()
+                .creation_time_oscillations(44_444)
+                .provenance_hash(hash)
+                .signature_ed25519(key().public.to_bytes(), key().sign(&hash).to_bytes())
+                .add_section(name, vec![])
+                .build()
+                .unwrap();
+            assert!(FgtwMessage::from_vsf_bytes(&old).is_err(), "a header-signed {name} was read");
+        }
+    }
+
+    /// An unsigned kind handed to the signed door, and a signed kind to the unsigned one, are both mistakes of ours and say so.
+    #[test]
+    #[should_panic(expected = "signed frame")]
+    fn a_signed_kind_does_not_leave_unsigned() {
+        let _ = FgtwMessage::StatusPing { timestamp: 1, sender_pubkey: me(), provenance_hash: [1; 32] }.to_vsf_bytes();
+    }
 }

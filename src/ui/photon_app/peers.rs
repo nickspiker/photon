@@ -229,17 +229,14 @@ impl super::app_core::Core {
         }
         let device: [u8; 32] = *rec.device_pubkey.as_bytes();
         let provenance = *blake3::hash(&device).as_bytes();
-        let mut sig_bytes = [0u8; 64];
-        sig_bytes.copy_from_slice(&kp.sign(&provenance).to_bytes());
         let who = crate::fp(&rec.handle_proof);
         let msg = crate::network::fgtw::protocol::FgtwMessage::PhonebookResponse {
             timestamp: vsf::eagle_time_oscillations(),
             responder_pubkey: crate::types::DevicePubkey::from_bytes(*kp.public.as_bytes()),
             provenance_hash: provenance,
-            signature: sig_bytes,
             peers: vec![rec],
         };
-        let bytes = msg.to_vsf_bytes();
+        let bytes = msg.signed_bytes(kp);
         if bytes.is_empty() {
             return;
         }
@@ -300,17 +297,13 @@ impl super::app_core::Core {
         let rec = self.own_peer_record()?;
         let addr = rec.ip;
         let provenance = *blake3::hash(&rec.device_pubkey.as_bytes()[..]).as_bytes();
-        let sig = kp.sign(&provenance);
-        let mut sig_bytes = [0u8; 64];
-        sig_bytes.copy_from_slice(&sig.to_bytes());
         let msg = crate::network::fgtw::protocol::FgtwMessage::PhonebookResponse {
             timestamp: vsf::eagle_time_oscillations(),
             responder_pubkey: crate::types::DevicePubkey::from_bytes(*kp.public.as_bytes()),
             provenance_hash: provenance,
-            signature: sig_bytes,
             peers: vec![rec],
         };
-        let bytes = msg.to_vsf_bytes();
+        let bytes = msg.signed_bytes(kp);
         (!bytes.is_empty()).then_some((addr, bytes))
     }
 

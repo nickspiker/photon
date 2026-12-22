@@ -102,10 +102,26 @@ Valid
 | CLUTCH Full Offer | `clutch_offer` | ~548KB | Contains all KEM public keys |
 | CLUTCH KEM Response | `clutch_kem` | ~17KB | Encapsulated shared secrets |
 | CLUTCH Complete | `clutch_complete` | ~300B | Ceremony completion proof |
-| Ping | `ping` | ~100B | Keepalive with provenance |
-| Pong | `pong` | ~100B | Ping response |
+| Ping | `ping` | ~920B with the lattice egg | Keepalive, `ask` = its correlator |
+| Pong | `pong` | the same and its sealed tail | Ping response, echoes `ask` |
 | Chat Message | `msg` | Variable | Encrypted message content |
 | LAN Discovery | `pt_disc` | ~158B | Local network broadcast |
+
+### Signed frames (the flag day of 2026-12-22; security audit NET-04, NET-05)
+
+`ping`, `pong`, `msg`, `ack`, `pb_req`, `pb_resp`, `av_req`, `av_resp`, `reflect`, `reflect_resp`, `punch` and `punch_ack` are device-signed envelopes, the same as every newer frame: built by `fgtw::pq::signed_frame`, read only thru `vsf::verification::read_verified` (`fgtw::pq::open_frame`).
+The signature covers the whole file, so no byte of a frame can be changed in flight: not a photon's ciphertext, lane or era, nor the stamp of anything.
+The header's `hp` is the content's own provenance; the value a request chooses and its answer echoes rides as the `ask` field (`hb`, 32 bytes).
+The form before this, a signature over a 32-byte header hash, is not read: a frame in it is dropped, never parsed, so every device moves at once.
+
+Freshness is by the question, not the clock, wherever there is a question: a pong, a phonebook answer, a reflect answer and a punch ack count only against our own outstanding `ask`.
+A stamp is judged (within 512 s of photon's own clock, `FRAME_FRESH_OSC`) only where a frame claims something unasked:
+
+- a `ping` with a stale stamp is still answered, since the pong is what lets a device with a wrong clock see us, but it earns no presence; ours for that device then comes from its pong to our own ping;
+- a `pb_req` or `av_req` with a stale stamp is dropped, since its answer (the phonebook, an avatar) goes where the request came from and is worth replaying for.
+
+So two devices off the grid with clocks far apart still see each other and exchange photons; what they lose until a clock is set is the phonebook pull and the peer-to-peer avatar.
+Stamps come from photon's own clock (`time_base::now_osc`), not the wall clock.
 
 ## Sending Data
 

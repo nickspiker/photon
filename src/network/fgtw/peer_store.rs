@@ -57,18 +57,14 @@ impl PeerStore {
 
         // Sign our own snapshot, the same way a gossip responder signs the list it serves.
         let provenance_hash = *blake3::hash(b"PHOTON_PEERSTORE_SNAPSHOT_v1").as_bytes();
-        let sig = device_key.sign(&provenance_hash);
-        let mut signature = [0u8; 64];
-        signature.copy_from_slice(&sig.to_bytes());
 
         let msg = FgtwMessage::PhonebookResponse {
             timestamp: vsf::eagle_time_oscillations(),
             responder_pubkey: DevicePubkey::from_bytes(*device_key.public.as_bytes()),
             provenance_hash,
-            signature,
             peers: signed,
         };
-        let bytes = msg.to_vsf_bytes();
+        let bytes = msg.signed_bytes(device_key);
         if bytes.is_empty() {
             return Err("phonebook encode produced no bytes".into());
         }

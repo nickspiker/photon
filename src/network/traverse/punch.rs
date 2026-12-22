@@ -27,17 +27,12 @@ pub fn build_probe(
     h.update(&nonce);
     let provenance_hash: [u8; 32] = *h.finalize().as_bytes();
 
-    let sig = keypair.sign(&provenance_hash);
-    let mut signature = [0u8; 64];
-    signature.copy_from_slice(&sig.to_bytes());
-
     let msg = FgtwMessage::PunchProbe {
         timestamp,
         sender_pubkey,
         provenance_hash,
-        signature,
     };
-    (msg.to_vsf_bytes(), provenance_hash)
+    (msg.signed_bytes(keypair), provenance_hash)
 }
 
 /// Build a signed ack echoing `provenance_hash` and reporting the address we observed the probe arrive from (canonicalise it with [`crate::network::udp::canon_socketaddr`] before calling).
@@ -47,18 +42,13 @@ pub fn build_probe_ack(
     provenance_hash: [u8; 32],
     observed_addr: SocketAddr,
 ) -> Vec<u8> {
-    let sig = keypair.sign(&provenance_hash);
-    let mut signature = [0u8; 64];
-    signature.copy_from_slice(&sig.to_bytes());
-
     FgtwMessage::PunchProbeAck {
         timestamp: vsf::eagle_time_oscillations(),
         responder_pubkey,
         provenance_hash,
-        signature,
         observed_addr,
     }
-    .to_vsf_bytes()
+    .signed_bytes(keypair)
 }
 
 /// Outstanding probes: an ack matched by provenance tells us which candidate validated, for which peer.
@@ -163,9 +153,8 @@ mod tests {
             timestamp: 12345,
             sender_pubkey: pk.clone(),
             provenance_hash: prov,
-            signature: [0u8; 64],
         };
-        let bytes = probe.to_vsf_bytes();
+        let bytes = probe.signed_bytes(&Keypair::from_seed(&[7u8; 32]));
         assert!(
             bytes.starts_with(b"R\xC3\x85"),
             "must be full VSF file with magic"
@@ -182,10 +171,9 @@ mod tests {
             timestamp: 12345,
             responder_pubkey: pk,
             provenance_hash: prov,
-            signature: [0u8; 64],
             observed_addr: obs,
         };
-        let bytes = ack.to_vsf_bytes();
+        let bytes = ack.signed_bytes(&Keypair::from_seed(&[7u8; 32]));
         match FgtwMessage::from_vsf_bytes(&bytes).expect("parse ack") {
             FgtwMessage::PunchProbeAck {
                 provenance_hash,
@@ -197,36 +185,6 @@ mod tests {
             }
             _ => panic!("wrong variant for ack"),
         }
-    }
-
-    /// Photon's own encoder now delegates to fgtw::traverse. These are the SAME fixtures the crate pins, asserted thru photon's public API — so if delegation ever changed what photon puts on the wire, this fails here rather than in the field. Fix the code, not the fixture: every deployed build is punching with these exact bytes.
-    /// VSF 0.10 (2026-10-14) changed one byte: the header's version `z3` 09 -> 0a. The floor `y3` stays 09, and a v9 reader refuses a document only when its floor is above 9, so deployed v9 builds read these exactly as before; every other byte is unchanged (fgtw's fixtures say the same).
-    /// The October v11 and v12 bumps were folded back into v10 the same week (vsf 02076e6), so the byte stayed 0a thru release v143.
-    /// Format v11 proper (vsf 3fa12e4, 2026-11-05) moves it 0a -> 0b, floor still 09: v143 builds, on v10, read these frames unchanged.
-    #[test]
-    fn photons_encoder_still_emits_the_deployed_wire_format() {
-        const GOLDEN_PROBE: &str = "52c3853c7a330b7933096233b46c33b4653600000000000030396870331f09090909090909090909090909090909090909090909090909090909090909096b65331f07070707070707070707070707070707070707070707070707070707070707076765333f030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303036e33012864330570756e6368293e";
-        const GOLDEN_ACK_V4: &str = "52c3853c7a330b7933096233c46c33d9653600000000000030396870331f09090909090909090909090909090909090909090909090909090909090909096b65331f07070707070707070707070707070707070707070707070707070707070707076765333f030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303036e33012864330970756e63685f61636b3a6f33c42c6233152c6e3301293e5b286433036f62733a68623305cb007109111f295d";
-
-        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-        let pk = DevicePubkey::from_bytes([7u8; 32]);
-
-        let probe = FgtwMessage::PunchProbe {
-            timestamp: 12345,
-            sender_pubkey: pk.clone(),
-            provenance_hash: [9u8; 32],
-            signature: [3u8; 64],
-        };
-        assert_eq!(hex(&probe.to_vsf_bytes()), GOLDEN_PROBE);
-
-        let ack = FgtwMessage::PunchProbeAck {
-            timestamp: 12345,
-            responder_pubkey: pk,
-            provenance_hash: [9u8; 32],
-            signature: [3u8; 64],
-            observed_addr: addr("203.0.113.9:4383"),
-        };
-        assert_eq!(hex(&ack.to_vsf_bytes()), GOLDEN_ACK_V4);
     }
 
     #[test]

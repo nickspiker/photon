@@ -84,7 +84,18 @@ pub fn sibling_pong_seal_key(
 
 /// Get current Eagle Time as i64 oscillations
 fn eagle_time_now() -> i64 {
-    vsf::eagle_time_oscillations()
+    // Photon's own clock (time_base), not the wall clock, which is the human's to set as they like: every frame is stamped from it and every stamp is judged against it, so two devices agree to nunc's accuracy whatever their wall clocks say.
+    crate::network::time_base::now_osc()
+}
+
+/// How old or how far ahead a signed stamp may be and still stand for a live sender (security audit NET-04): a shift away from doubling or halving.
+const FRAME_FRESH_OSC: u64 = (1 << 9) * vsf::OSCILLATIONS_PER_SECOND as u64;
+
+/// Whether a frame's signed stamp is near our own time. Only what a frame CLAIMS on its own word hangs on this: a ping's presence credit, and the two requests whose answer is worth replaying for.
+/// Every answer is tied to our own question by its `ask` instead, so two devices with clocks far apart, off the grid with nothing to set them by, still see each other thru their own pings' pongs.
+fn frame_stamp_fresh(stamp: i64) -> bool {
+    // WHY/PROOF: `stamp` is the peer's — `(now - stamp).abs()` of a crafted stamp wraps to i64::MIN and passes the bound; abs_diff is exact.
+    eagle_time_now().abs_diff(stamp) <= FRAME_FRESH_OSC
 }
 
 /// Compute provenance hash = BLAKE3(sender_pubkey || timestamp_bytes)
@@ -2180,6 +2191,7 @@ async fn run_checker(
         let mut pong_open_failed: Vec<[u8; 32]> = Vec::new();
         // The unknown-device ping BREADCRUMB's dedup (the Jon-incident diagnosability fix): this drop used to be a bare `continue` — permanently invisible on both sides. Once per device, CAPPED drop-oldest because it fires pre-signature-verify on attacker-choosable pubkeys (unlike pong_open_failed, which only grows for keyed contacts).
         let mut unknown_ping_logged: Vec<[u8; 32]> = Vec::new();
+        let mut stale_ping_logged: Vec<[u8; 32]> = Vec::new();
         // Probe-REFLECTION rate cap: at most one reverse probe per device per minute. Reflection is how the side with NO working candidates ever validates its own direction (see the PunchProbe arm); the cap keeps two reflecting peers from probe ping-pong, and validation quiets both sides naturally (a validated side probes only its validated remote as keepalive).
         let mut reverse_probed: Vec<([u8; 32], std::time::Instant)> = Vec::new();
         // THE LOOP'S OWN CLOCK (2026-10-02, the Emma wave: 30% of her media lost on a LAN while this loop handled a burst of transfer packets): media is dispatched first, but a datagram this loop is still handling is one the socket queues the next behind — the time from one receive to the next receive IS the time media waited. Anything past 20 ms is named with what it was handling.
@@ -2773,15 +2785,12 @@ async fn run_checker(
                                         timestamp: _,
                                         responder_pubkey,
                                         provenance_hash,
-                                        signature,
                                         avatar_vsf,
                                     }) = crate::network::fgtw::protocol::FgtwMessage::from_vsf_bytes(&data)
                                     {
                                         // A P2P avatar answer big enough to ride PT (typical: ~24KB AV1) — same verify + emit as the UDP arm. This was the "PT: Received unknown 23.9KB" drop: the PT completion chain knew clutch/hist/blind but not av_resp, so large avatars silently fell thru to the FGTW fallback.
                                         let provenance: [u8; 32] = blake3::hash(&avatar_vsf).into();
-                                        if provenance == provenance_hash
-                                            && verify_provenance_signature(&provenance_hash, &responder_pubkey, &signature)
-                                        {
+                                        if provenance == provenance_hash {
                                             crate::logf!("PT: avatar response reassembled ({} bytes)", avatar_vsf.len());
                                             send_status_update(
                                                 &status_tx_recv,
@@ -2793,7 +2802,7 @@ async fn run_checker(
                                                 &event_proxy_recv,
                                             );
                                         } else {
-                                            crate::log("PT: avatar response REJECTED (bad signature)");
+                                            crate::log("PT: avatar response REJECTED (its hash is not its avatar's)");
                                         }
                                     } else {
                                         // BOUNDARY CAPTURE (the large-frame ticket): these bytes are PT-hash-verified, so the receiver provably holds EXACTLY what the sender framed — a frame no parser claims is version skew, a dispatcher gap, or sender-side garbage, never reassembly corruption. Name the evidence in one line: length, magic verdict, and both ends in hex — the head dump CONTAINS the wire header (magic ‖ z ‖ y ‖ b ‖ L lead it), so version and declared length read straight off the hex with no unverified VSF decode at this trust boundary (the gate is right: forensics don't get to parse either).
@@ -3605,10 +3614,9 @@ async fn run_checker(
                             }
                             match message {
                                 FgtwMessage::StatusPing {
-                                    timestamp: _,
+                                    timestamp,
                                     sender_pubkey,
                                     provenance_hash,
-                                    signature,
                                 } => {
                                     // Only respond to contacts (friends only)
                                     let is_contact = {
@@ -3627,17 +3635,19 @@ async fn run_checker(
                                         continue;
                                     }
 
-                                    // Verify signature
-                                    if !verify_provenance_signature(
-                                        &provenance_hash,
-                                        &sender_pubkey,
-                                        &signature,
-                                    ) {
-                                        continue;
+                                    // A ping is unasked, so its stamp is all that says it was made now and not captured last week (NET-04). A stale one is still answered, since the pong is what lets a device with a wrong clock see us; it earns no presence of its own, and ours for them comes from their pong to our own ping.
+                                    let fresh = frame_stamp_fresh(timestamp);
+                                    if !fresh && !stale_ping_logged.contains(sender_pubkey.as_bytes()) {
+                                        // WHY: one line per device, kept to a bound so a stranger's replays cannot grow it.
+                                        if stale_ping_logged.len() >= 1 << 6 {
+                                            stale_ping_logged.remove(0);
+                                        }
+                                        stale_ping_logged.push(*sender_pubkey.as_bytes());
+                                        crate::logf!("Status: ping from {} carries a stamp {}s from our time — answered, but it earns no presence (a replay, or a clock far from ours)", crate::fp(sender_pubkey.as_bytes()), eagle_time_now().abs_diff(timestamp) / vsf::OSCILLATIONS_PER_SECOND as u64);
                                     }
 
                                     // Reset failure counter - they're clearly online if they're pinging us
-                                    {
+                                    if fresh {
                                         let mut failures = failed_pings_recv.lock().unwrap();
                                         failures.retain(|(k, _)| k != sender_pubkey.as_bytes());
                                     }
@@ -3717,6 +3727,7 @@ async fn run_checker(
                                     }
 
                                     // Mark sender as online (they pinged us, so they're online!) No sync_records from ping - we'll send our sync info in pong
+                                    if fresh {
                                     send_status_update(
                                         &status_tx_recv,
                                         StatusUpdate::Online {
@@ -3734,11 +3745,9 @@ async fn run_checker(
                                         },
                                         &event_proxy_recv,
                                     );
+                                    }
 
                                     // Send pong (no avatar_id - avatars are fetched by handle)
-                                    let sig = keypair_recv.sign(&provenance_hash);
-                                    let mut sig_bytes = [0u8; 64];
-                                    sig_bytes.copy_from_slice(&sig.to_bytes());
 
                                     // Seal the sensitive tail — sync rows, name, avatar pin — to the PINGING device: the pong answers this specific ping, so it seals under exactly that device's pairwise key. No key yet (contact still loading, or a legacy/unknown device) → the pong carries NO sensitive tail at all: presence still works, and the tail arrives once the UI seeds the key. The inputs come from the same places as ever (provider for sync records, statics for own name/pin) — only the wire encoding changed.
                                     let seal_key = {
@@ -3782,15 +3791,11 @@ async fn run_checker(
                                         timestamp: eagle_time_now(),
                                         responder_pubkey: our_pubkey_recv.clone(),
                                         provenance_hash,
-                                        signature: sig_bytes,
-                                        sync_records: Vec::new(),
                                         observed_addr: Some(udp::canon_socketaddr(src_addr)),
-                                        display_name: None,
-                                        avatar_pin: None,
                                         sealed,
                                     };
 
-                                    let pong_bytes = pong.to_vsf_bytes();
+                                    let pong_bytes = pong.signed_bytes(&keypair_recv);
                                     if !pong_bytes.is_empty() {
                                         // Route back the way the ping came: UDP if direct, relay-pipe to the pinger's device key if this ping arrived over the relay (RELAY_ADDR).
                                         relay_reply(
@@ -3808,11 +3813,7 @@ async fn run_checker(
                                     timestamp: pong_timestamp,
                                     responder_pubkey,
                                     provenance_hash,
-                                    signature,
-                                    sync_records,
                                     observed_addr,
-                                    display_name,
-                                    avatar_pin,
                                     sealed,
                                 } => {
                                     // Find and remove matching pending ping
@@ -3848,11 +3849,7 @@ async fn run_checker(
                                                     eagle_time_now().abs_diff(pong_timestamp)
                                                         / vsf::OSCILLATIONS_PER_SECOND as u64
                                                 );
-                                            } else if verify_provenance_signature(
-                                                &provenance_hash,
-                                                &responder_pubkey,
-                                                &signature,
-                                            ) {
+                                            } else {
                                                 {
                                                     let mut failures =
                                                         failed_pings_recv.lock().unwrap();
@@ -3908,8 +3905,6 @@ async fn run_checker(
                                                     },
                                                     &event_proxy_recv,
                                                 );
-                                            } else {
-                                                crate::logf!("Status: pong from {} ({}) dropped — unmatched provenance AND unverifiable signature", crate::fp(responder_pubkey.as_bytes()), src_addr);
                                             }
                                             continue;
                                         }
@@ -3918,11 +3913,7 @@ async fn run_checker(
                                     // Verify responder matches who we pinged
                                     if responder_pubkey != pending_ping.recipient_pubkey {
                                         // Another device answered this provenance (a fleet sibling heard the fan-out, or a stale contact record routed the ping). The RESPONDER is provably alive if its signature holds — salvage that as presence-only, same terms as the unmatched arm. And the consumed pending entry still belongs to its intended recipient: put it back so their answer (or honest timeout) isn't silently voided.
-                                        if verify_provenance_signature(
-                                            &provenance_hash,
-                                            &responder_pubkey,
-                                            &signature,
-                                        ) {
+                                        {
                                             {
                                                 let mut failures =
                                                     failed_pings_recv.lock().unwrap();
@@ -3984,20 +3975,8 @@ async fn run_checker(
                                                 },
                                                 &event_proxy_recv,
                                             );
-                                        } else {
-                                            crate::logf!("Status: pong answered by {} but we pinged {} — signature unverifiable, dropped", crate::fp(responder_pubkey.as_bytes()), crate::fp(pending_ping.recipient_pubkey.as_bytes()));
                                         }
                                         pending_recv.lock().unwrap().push(pending_ping);
-                                        continue;
-                                    }
-
-                                    // Verify signature
-                                    if !verify_provenance_signature(
-                                        &provenance_hash,
-                                        &responder_pubkey,
-                                        &signature,
-                                    ) {
-                                        crate::logf!("Status: pong from {} dropped — provenance signature failed", crate::fp(responder_pubkey.as_bytes()));
                                         continue;
                                     }
 
@@ -4097,13 +4076,8 @@ async fn run_checker(
                                                     }
                                                 }
                                             }
-                                            // Legacy plaintext pong: no sealed tail, so no reported-stolen signal either — the report is trusted only under the pairwise seal.
-                                            None => (crate::network::fgtw::protocol::PongTail {
-                                                sync_records,
-                                                display_name,
-                                                avatar_pin,
-                                                ..Default::default()
-                                            }, false),
+                                            // No sealed tail: no key for our device on their side yet. Presence stands; the tail arrives once keys are seeded.
+                                            None => (crate::network::fgtw::protocol::PongTail::default(), false),
                                         };
 
                                     // The release claim follows the presence it rides with (network/peer_release.rs): a peer holding less than we do is handed our manifest.
@@ -4146,7 +4120,6 @@ async fn run_checker(
                                     prev_msg_hp,
                                     ciphertext,
                                     sender_pubkey,
-                                    signature,
                                     era,
                                 } => {
                                     // KNOWN DEVICE ONLY, and BEFORE the presence flip. The frame is self-authenticating (the signature proves possession of the signing key, nothing about WHO), so without this gate any key could flip a peer online, register an address, and inject an unknown-lane frame that drives the receiver's fork detectors — mirror the StatusPing allowlist gate. The full known∧not-refused decision runs on the UI thread (where refused_devices/locked_out live), keyed by sender_pubkey carried below.
@@ -4156,17 +4129,6 @@ async fn run_checker(
                                     };
                                     // A GROUP member we never friended is admitted for its group's frames only (docs/molecules.md §2): the token scopes the trust at the door.
                                     if !is_contact && !molecule_admits(&conversation_token, &sender_pubkey.key) {
-                                        continue;
-                                    }
-
-                                    // Verify signature (CHAIN format provenance)
-                                    let provenance =
-                                        compute_chat_provenance(&conversation_token, &prev_msg_hp);
-                                    if !verify_provenance_signature(
-                                        &provenance,
-                                        &sender_pubkey,
-                                        &signature,
-                                    ) {
                                         continue;
                                     }
 
@@ -4240,28 +4202,12 @@ async fn run_checker(
                                     acked_eagle_time,
                                     plaintext_hash,
                                     sender_pubkey,
-                                    signature,
                                 } => {
                                     crate::logf!(
                                         "Status: MESSAGE_ACK received from {} (eagle_time {})",
                                         src_addr,
                                         acked_eagle_time
                                     );
-
-                                    // Verify signature (CHAIN format provenance)
-                                    let provenance = compute_ack_provenance_v2(
-                                        &conversation_token,
-                                        acked_eagle_time,
-                                        &plaintext_hash,
-                                    );
-                                    if !verify_provenance_signature(
-                                        &provenance,
-                                        &sender_pubkey,
-                                        &signature,
-                                    ) {
-                                        crate::log("  -> REJECTED (bad signature)");
-                                        continue;
-                                    }
 
                                     // A signed ACK is liveness proof like a chat (field 2026-10-26, Azie: her phone ACKed every photon for a minute, direct and over the relay, while her ring stayed offline — the open-ping had gone unanswered and only a pong could flip it back). Same treatment as the chat arm: clear the ping-failure count, report the device online.
                                     {
@@ -4303,12 +4249,17 @@ async fn run_checker(
                                     timestamp,
                                     sender_pubkey,
                                     provenance_hash,
-                                    signature,
                                 } => {
                                     crate::logf!(
                                         "Status: AVATAR_REQUEST received from {}",
                                         src_addr
                                     );
+
+                                    // The answer is tens of kilobytes, sent where the request came from: a captured request replayed from another address would aim it there (NET-04).
+                                    if !frame_stamp_fresh(timestamp) {
+                                        crate::logf!("  -> dropped: its stamp is {}s from our time", eagle_time_now().abs_diff(timestamp) / vsf::OSCILLATIONS_PER_SECOND as u64);
+                                        continue;
+                                    }
 
                                     // Verify provenance binds sender_pubkey + timestamp, then the signature
                                     let provenance: [u8; 32] = blake3::hash(
@@ -4319,13 +4270,7 @@ async fn run_checker(
                                         .concat(),
                                     )
                                     .into();
-                                    if provenance != provenance_hash
-                                        || !verify_provenance_signature(
-                                            &provenance_hash,
-                                            &sender_pubkey,
-                                            &signature,
-                                        )
-                                    {
+                                    if provenance != provenance_hash {
                                         crate::log("  -> REJECTED (bad signature)");
                                         continue;
                                     }
@@ -4344,20 +4289,13 @@ async fn run_checker(
                                     timestamp: _,
                                     responder_pubkey,
                                     provenance_hash,
-                                    signature,
                                     avatar_vsf,
                                 } => {
                                     crate::logf!("Status: AVATAR_RESPONSE received from {} ({} bytes avatar)", src_addr, avatar_vsf.len());
 
                                     // Verify provenance is the avatar bytes' hash, then the signature
                                     let provenance: [u8; 32] = blake3::hash(&avatar_vsf).into();
-                                    if provenance != provenance_hash
-                                        || !verify_provenance_signature(
-                                            &provenance_hash,
-                                            &responder_pubkey,
-                                            &signature,
-                                        )
-                                    {
+                                    if provenance != provenance_hash {
                                         crate::log("  -> REJECTED (bad signature)");
                                         continue;
                                     }
@@ -4375,29 +4313,17 @@ async fn run_checker(
 
                                 FgtwMessage::Reflect {
                                     timestamp: _,
-                                    sender_pubkey,
+                                    sender_pubkey: _,
                                     provenance_hash,
-                                    signature,
                                 } => {
                                     // Open-tier STUN: answer ANY signed node (not just contacts) with the source address we observed the request arrive from — this is what lets peers reflect for one another so nobody needs a central STUN server. Reveals only the requester's own address, so it's safe to serve openly; the P4 "serve directory" toggle will gate it (default on).
-                                    if !verify_provenance_signature(
-                                        &provenance_hash,
-                                        &sender_pubkey,
-                                        &signature,
-                                    ) {
-                                        continue;
-                                    }
-                                    let sig = keypair_recv.sign(&provenance_hash);
-                                    let mut sig_bytes = [0u8; 64];
-                                    sig_bytes.copy_from_slice(&sig.to_bytes());
                                     let resp = FgtwMessage::ReflectResponse {
                                         timestamp: eagle_time_now(),
                                         responder_pubkey: our_pubkey_recv.clone(),
                                         provenance_hash,
-                                        signature: sig_bytes,
                                         observed_addr: udp::canon_socketaddr(src_addr),
                                     };
-                                    let resp_bytes = resp.to_vsf_bytes();
+                                    let resp_bytes = resp.signed_bytes(&keypair_recv);
                                     if !resp_bytes.is_empty() {
                                         udp::send(&socket_recv, &resp_bytes, src_addr).await;
                                     }
@@ -4405,19 +4331,11 @@ async fn run_checker(
 
                                 FgtwMessage::ReflectResponse {
                                     timestamp: _,
-                                    responder_pubkey,
+                                    responder_pubkey: _,
                                     provenance_hash,
-                                    signature,
                                     observed_addr,
                                 } => {
                                     // Open-tier reflexive answer. Verify it's a signed reply, then feed the quorum buffer as UNtrusted — a stranger's claim about our address needs corroboration from a second source before we adopt and re-publish it (anti-poison). A contact's echo arrives via the trusted pong path instead.
-                                    if !verify_provenance_signature(
-                                        &provenance_hash,
-                                        &responder_pubkey,
-                                        &signature,
-                                    ) {
-                                        continue;
-                                    }
                                     // ONLY AN ANSWER TO OUR OWN REFLECT COUNTS (security audit NET-07): an unsolicited one from a throwaway key used to cast a vote, and two of them adopted an address of the sender's choosing.
                                     if !take_ask(&outstanding_asks_recv, &provenance_hash) {
                                         continue;
@@ -4446,7 +4364,6 @@ async fn run_checker(
                                     timestamp: _,
                                     sender_pubkey,
                                     provenance_hash,
-                                    signature,
                                 } => {
                                     // NEVER answer our OWN probe reflected back (LAN hairpin / multicast loopback). Our own device is in the contacts list (the self-contact + siblings), so it passes the friend gate below — and ACKing it validates a path TO OURSELVES, which poisons addressing exactly like the 0.0.0.0 sentinel did: sends go to our loopback and relay_to empties out. Observed as a device validating a direct path to its own LAN address.
                                     if sender_pubkey == our_pubkey_recv {
@@ -4458,13 +4375,6 @@ async fn run_checker(
                                         list.iter().any(|p| *p == sender_pubkey)
                                     };
                                     if !is_contact {
-                                        continue;
-                                    }
-                                    if !verify_provenance_signature(
-                                        &provenance_hash,
-                                        &sender_pubkey,
-                                        &signature,
-                                    ) {
                                         continue;
                                     }
                                     let ack = crate::network::traverse::punch::build_probe_ack(
@@ -4519,7 +4429,6 @@ async fn run_checker(
                                     timestamp: _,
                                     responder_pubkey,
                                     provenance_hash,
-                                    signature,
                                     observed_addr,
                                 } => {
                                     // A hole-punch we sent round-tripped. Gate on contact/fleet + signature, fold the reflexive echo the ack carries (trusted — from a contact), then match it to the probe we sent (by provenance) to report the validated direct path.
@@ -4528,13 +4437,6 @@ async fn run_checker(
                                         list.iter().any(|p| *p == responder_pubkey)
                                     };
                                     if !is_contact {
-                                        continue;
-                                    }
-                                    if !verify_provenance_signature(
-                                        &provenance_hash,
-                                        &responder_pubkey,
-                                        &signature,
-                                    ) {
                                         continue;
                                     }
                                     // ONLY AN ACK TO A PROBE STILL OUTSTANDING (security audit NET-07): the observed address used to be adopted as trusted before the ack was matched to anything, so a contact's captured ack replayed later re-pointed our own address.
@@ -4608,11 +4510,15 @@ async fn run_checker(
                                 }
 
                                 FgtwMessage::PhonebookRequest {
-                                    timestamp: _,
+                                    timestamp,
                                     sender_pubkey,
                                     provenance_hash,
-                                    signature,
                                 } => {
+                                    // The answer is the whole book, sent where the request came from: a captured request replayed from another address would hand the book to whoever replayed it (NET-04).
+                                    if !frame_stamp_fresh(timestamp) {
+                                        crate::logf!("PHONEBOOK: request from {} dropped — its stamp is {}s from our time", crate::fp(sender_pubkey.as_bytes()), eagle_time_now().abs_diff(timestamp) / vsf::OSCILLATIONS_PER_SECOND as u64);
+                                        continue;
+                                    }
                                     // Peers-are-FGTW gossip: a contact whose own fgtw is unreachable asks us for the peer records we hold. Friend-gated (same set as ping/probe) + signature-verified. We reply with our self-signed records; each verifies on its own, so this relay is untrusted — we can carry a device's entry but can't forge or redirect it.
                                     let is_contact = {
                                         let list = contacts_recv.lock().unwrap();
@@ -4621,28 +4527,17 @@ async fn run_checker(
                                     if !is_contact {
                                         continue;
                                     }
-                                    if !verify_provenance_signature(
-                                        &provenance_hash,
-                                        &sender_pubkey,
-                                        &signature,
-                                    ) {
-                                        continue;
-                                    }
                                     let peers = peer_store_recv.lock().unwrap().get_all_peers();
                                     // Sign the ECHOED request provenance — proves we saw this exact request and are a valid device; the records carry their own trust.
-                                    let sig = keypair_recv.sign(&provenance_hash);
-                                    let mut sig_bytes = [0u8; 64];
-                                    sig_bytes.copy_from_slice(&sig.to_bytes());
                                     // The whole book in chunks a datagram carries whole, each echoing the request, and over the relay when the request came that way (2026-11-26): one datagram stops fitting at a few dozen records, and a reply to a relayed request sent by UDP went to 0.0.0.0.
                                     for chunk in peers.chunks(PHONEBOOK_CHUNK) {
                                         let resp = FgtwMessage::PhonebookResponse {
                                             timestamp: eagle_time_now(),
                                             responder_pubkey: our_pubkey_recv.clone(),
                                             provenance_hash,
-                                            signature: sig_bytes,
                                             peers: chunk.to_vec(),
                                         };
-                                        let resp_bytes = resp.to_vsf_bytes();
+                                        let resp_bytes = resp.signed_bytes(&keypair_recv);
                                         if !resp_bytes.is_empty() {
                                             relay_reply(&socket_recv, &keypair_recv, src_addr, sender_pubkey.as_bytes(), &resp_bytes).await;
                                         }
@@ -4653,16 +4548,12 @@ async fn run_checker(
                                     timestamp: _,
                                     responder_pubkey,
                                     provenance_hash,
-                                    signature,
                                     peers,
                                 } => {
                                     // THE ANSWER IS THE RESPONDER'S, AND TO OUR QUESTION (security audit NET-06): its signature over the echoed provenance was never checked, and a response that answered nothing we asked was merged all the same. A push (one record, the sender's own) is not an answer and stands on its record's own signature.
                                     // A whole book arrives in several chunks (PHONEBOOK_CHUNK), each echoing the one request: the request stays open for all of them, ageing out of the bounded ask ring as newer asks arrive.
                                     let solicited = has_ask(&outstanding_asks_recv, &provenance_hash);
                                     let own_push = peers.len() == 1 && peers[0].device_pubkey.as_bytes() == responder_pubkey.as_bytes();
-                                    if !verify_provenance_signature(&provenance_hash, &responder_pubkey, &signature) {
-                                        continue;
-                                    }
                                     // A record passed on by one of our own devices (docs/phonebook-web.md "Changes travel to the people who care"): a friend told our sibling where it moved, and our sibling tells us. Each record still verifies by its owner's own signature in merge_peer.
                                     let sibling_pass = !solicited && !own_push && is_sibling_device(responder_pubkey.as_bytes());
                                     if !solicited && !own_push && !sibling_pass {
@@ -4735,17 +4626,13 @@ async fn run_checker(
                                             .find(|p| p.device_pubkey.as_bytes() == our_pubkey_recv.as_bytes());
                                         if let Some(rec) = ours {
                                             let provenance = *blake3::hash(rec.device_pubkey.as_bytes()).as_bytes();
-                                            let sig = keypair_recv.sign(&provenance);
-                                            let mut sig_bytes = [0u8; 64];
-                                            sig_bytes.copy_from_slice(&sig.to_bytes());
                                             let reply = FgtwMessage::PhonebookResponse {
                                                 timestamp: eagle_time_now(),
                                                 responder_pubkey: our_pubkey_recv.clone(),
                                                 provenance_hash: provenance,
-                                                signature: sig_bytes,
                                                 peers: vec![rec],
                                             };
-                                            let bytes = reply.to_vsf_bytes();
+                                            let bytes = reply.signed_bytes(&keypair_recv);
                                             if !bytes.is_empty() {
                                                 crate::logf!("PHONEBOOK: answering {}'s address push with our own record", crate::fp(responder_pubkey.as_bytes()));
                                                 // Its own task, never awaited on the receive loop (see relay_reply).
@@ -4788,19 +4675,15 @@ async fn run_checker(
                 let timestamp = eagle_time_now();
                 let provenance_hash = compute_provenance_hash(&our_pubkey, timestamp);
 
-                let signature = keypair.sign(&provenance_hash);
-                let mut sig_bytes = [0u8; 64];
-                sig_bytes.copy_from_slice(&signature.to_bytes());
 
                 // Send ping (no avatar_id - avatars are fetched by handle)
                 let ping = FgtwMessage::StatusPing {
                     timestamp,
                     sender_pubkey: our_pubkey.clone(),
                     provenance_hash,
-                    signature: sig_bytes,
                 };
 
-                let msg_bytes = ping.to_vsf_bytes();
+                let msg_bytes = ping.signed_bytes(&keypair);
                 if msg_bytes.is_empty() {
                     crate::logf!("Status: PING build failed for {}", request.peer_addr);
                     continue;
@@ -4829,9 +4712,8 @@ async fn run_checker(
                         timestamp,
                         sender_pubkey: our_pubkey.clone(),
                         provenance_hash,
-                        signature: sig_bytes,
                     };
-                    let reflect_bytes = reflect.to_vsf_bytes();
+                    let reflect_bytes = reflect.signed_bytes(&keypair);
                     if !reflect_bytes.is_empty() {
                         udp::send(&socket, &reflect_bytes, request.peer_addr).await;
                     }
@@ -4840,9 +4722,6 @@ async fn run_checker(
                 // BOOT ANNOUNCE (see PingRequest::announce): one unsolicited pong beside the first ping to each sibling — the pong's sealed tail is the ONLY carrier of per-device About, so without this a freshly updated device teaches its peers nothing until THEIR backoff (up to ~an hour) next pings us (field 2026-08-31: fleet page showed 71.0 for a host running 71.1 until the guest restarted). Zero provenance is the established unmatched-pong shape — the peer's "pinged 00000000" arm ingests the tail, counts us alive, and re-arms its own ping.
                 if request.announce {
                     let a_prov = [0u8; 32];
-                    let a_sig = keypair.sign(&a_prov);
-                    let mut a_sig_bytes = [0u8; 64];
-                    a_sig_bytes.copy_from_slice(&a_sig.to_bytes());
                     let seal_key = {
                         let keys = pong_seal_keys.lock().unwrap();
                         keys.get(request.peer_pubkey.as_bytes()).copied()
@@ -4872,14 +4751,10 @@ async fn run_checker(
                         timestamp: eagle_time_now(),
                         responder_pubkey: our_pubkey.clone(),
                         provenance_hash: a_prov,
-                        signature: a_sig_bytes,
-                        sync_records: Vec::new(),
                         observed_addr: None,
-                        display_name: None,
-                        avatar_pin: None,
                         sealed,
                     };
-                    let a_bytes = announce.to_vsf_bytes();
+                    let a_bytes = announce.signed_bytes(&keypair);
                     if !a_bytes.is_empty() {
                         if !crate::network::traverse::gather::is_bogus_addr(&request.peer_addr) {
                             udp::send(&socket, &a_bytes, request.peer_addr).await;
@@ -4944,16 +4819,12 @@ async fn run_checker(
             let ts = eagle_time_now();
             let prov = compute_provenance_hash(&our_pubkey, ts);
             note_ask(&outstanding_asks, prov);
-            let sig = keypair.sign(&prov);
-            let mut sig_bytes = [0u8; 64];
-            sig_bytes.copy_from_slice(&sig.to_bytes());
             let req = FgtwMessage::PhonebookRequest {
                 timestamp: ts,
                 sender_pubkey: our_pubkey.clone(),
                 provenance_hash: prov,
-                signature: sig_bytes,
             };
-            let bytes = req.to_vsf_bytes();
+            let bytes = req.signed_bytes(&keypair);
             if !bytes.is_empty() {
                 udp::send(&socket, &bytes, addr).await;
             }
@@ -4964,10 +4835,7 @@ async fn run_checker(
             let ts = eagle_time_now();
             let prov = compute_provenance_hash(&our_pubkey, ts);
             note_ask(&outstanding_asks, prov);
-            let sig = keypair.sign(&prov);
-            let mut sig_bytes = [0u8; 64];
-            sig_bytes.copy_from_slice(&sig.to_bytes());
-            let bytes = FgtwMessage::PhonebookRequest { timestamp: ts, sender_pubkey: our_pubkey.clone(), provenance_hash: prov, signature: sig_bytes }.to_vsf_bytes();
+            let bytes = FgtwMessage::PhonebookRequest { timestamp: ts, sender_pubkey: our_pubkey.clone(), provenance_hash: prov }.to_vsf_bytes();
             if !bytes.is_empty() {
                 relay_reply(&socket, &keypair, addr, &device, &bytes).await;
             }
@@ -5058,13 +4926,6 @@ async fn run_checker(
             // Use the eagle_time from encryption - nonce is derived from this so we MUST use the same timestamp the sender encrypted with
             let timestamp = request.eagle_time;
 
-            // Compute provenance and sign (CHAIN format)
-            let provenance =
-                compute_chat_provenance(&request.conversation_token, &request.prev_msg_hp);
-            let sig = keypair.sign(&provenance);
-            let mut sig_bytes = [0u8; 64];
-            sig_bytes.copy_from_slice(&sig.to_bytes());
-
             crate::logf!(
                 "Status: Sending CHAT_MESSAGE to {} (tok {}...) via PT",
                 request.peer_addr,
@@ -5078,11 +4939,10 @@ async fn run_checker(
                 prev_msg_hp: request.prev_msg_hp,
                 ciphertext: request.ciphertext,
                 sender_pubkey: our_pubkey.clone(),
-                signature: sig_bytes,
                 era: request.era,
             };
 
-            let msg_bytes = msg.to_vsf_bytes();
+            let msg_bytes = msg.signed_bytes(&keypair);
             if !msg_bytes.is_empty() {
                 // Direct leg — ONLY for a peer that actually has a direct address. A relay-only peer arrives here carrying `RELAY_ADDR` (the caller says so explicitly: "peer_addr is unused for delivery here … the relay_to carries it"), and handing that to PT's RELIABLE queue enqueues a packet that can never be ACKed, burns the whole retry ladder, and head-of-line-blocks the real messages behind it — 86% of one device's PT retransmits were exactly this.
                 // Same guard the history drain below already applies for the same reason; the relay fan-out that follows is the delivery path for these peers and is deliberately left outside the `if`.
@@ -5180,16 +5040,6 @@ async fn run_checker(
         while let Ok(request) = ack_rx.try_recv() {
             let timestamp = eagle_time_now();
 
-            // Compute provenance and sign (CHAIN format - no weave yet)
-            let provenance = compute_ack_provenance_v2(
-                &request.conversation_token,
-                request.acked_eagle_time,
-                &request.plaintext_hash,
-            );
-            let sig = keypair.sign(&provenance);
-            let mut sig_bytes = [0u8; 64];
-            sig_bytes.copy_from_slice(&sig.to_bytes());
-
             crate::logf!(
                 "Status: Sending MESSAGE_ACK to {} (eagle_time {}) via PT",
                 request.peer_addr,
@@ -5202,10 +5052,9 @@ async fn run_checker(
                 acked_eagle_time: request.acked_eagle_time,
                 plaintext_hash: request.plaintext_hash,
                 sender_pubkey: our_pubkey.clone(),
-                signature: sig_bytes,
             };
 
-            let msg_bytes = msg.to_vsf_bytes();
+            let msg_bytes = msg.signed_bytes(&keypair);
             if !msg_bytes.is_empty() {
                 // Direct leg only when there IS a direct address — same reasoning as the chat drain above: a relay-only peer's ACK arrives with `RELAY_ADDR`, and enqueueing that reliably would block the per-peer FIFO with a packet nothing can ever ACK.
                 // `relay_to` below is this ACK's real path (that is exactly what the field is for), so the guard costs nothing here.
@@ -5256,9 +5105,6 @@ async fn run_checker(
                 &[our_pubkey.as_bytes().as_slice(), &timestamp.to_le_bytes()].concat(),
             )
             .into();
-            let sig = keypair.sign(&provenance_hash);
-            let mut sig_bytes = [0u8; 64];
-            sig_bytes.copy_from_slice(&sig.to_bytes());
 
             // A relay-only peer has no direct address, and AvatarRequestSend carries no `relay_to` — so there is no path for this frame at all. Say so and drop it here rather than handing `RELAY_ADDR` to PT: the guard in send_with_pubkey_and_alt would refuse it anyway, and a silent refusal deep in the transport reads as "sent" from up here.
             // The avatar is not lost — it falls back to the FGTW blob fetch (the same path used when a peer is offline), and the next pong with a fresh avatar_ts re-triggers a request once a direct path exists.
@@ -5276,10 +5122,9 @@ async fn run_checker(
                 timestamp,
                 sender_pubkey: our_pubkey.clone(),
                 provenance_hash,
-                signature: sig_bytes,
             };
 
-            let msg_bytes = msg.to_vsf_bytes();
+            let msg_bytes = msg.signed_bytes(&keypair);
             if !msg_bytes.is_empty() {
                 // Route thru PT - handles UDP, TCP after 1s, relay fallback
                 let pt_bytes = {
@@ -5319,9 +5164,6 @@ async fn run_checker(
 
             // provenance = BLAKE3(avatar_vsf) - the signature covers the avatar bytes' hash
             let provenance_hash: [u8; 32] = blake3::hash(&request.avatar_vsf).into();
-            let sig = keypair.sign(&provenance_hash);
-            let mut sig_bytes = [0u8; 64];
-            sig_bytes.copy_from_slice(&sig.to_bytes());
 
             crate::logf!(
                 "Status: Sending AVATAR_RESPONSE to {} ({} bytes avatar) via PT",
@@ -5333,11 +5175,10 @@ async fn run_checker(
                 timestamp,
                 responder_pubkey: our_pubkey.clone(),
                 provenance_hash,
-                signature: sig_bytes,
                 avatar_vsf: request.avatar_vsf,
             };
 
-            let msg_bytes = msg.to_vsf_bytes();
+            let msg_bytes = msg.signed_bytes(&keypair);
             if !msg_bytes.is_empty() {
                 // Route thru PT - handles UDP, TCP after 1s, relay fallback
                 let pt_bytes = {
@@ -5727,7 +5568,7 @@ fn relayed_group_frame(data: &[u8], src_addr: SocketAddr, known: &[DevicePubkey]
         crate::log("RELAY: group relay from an unknown device — dropped");
         return None;
     }
-    let FgtwMessage::ChatMessage { timestamp, conversation_token, lane, prev_msg_hp, ciphertext, sender_pubkey, signature, era } = FgtwMessage::from_vsf_bytes(&inner).ok()? else {
+    let FgtwMessage::ChatMessage { timestamp, conversation_token, lane, prev_msg_hp, ciphertext, sender_pubkey, era } = FgtwMessage::from_vsf_bytes(&inner).ok()? else {
         crate::log("RELAY: group relay carried no chat frame — dropped");
         return None;
     };
@@ -5736,7 +5577,7 @@ fn relayed_group_frame(data: &[u8], src_addr: SocketAddr, known: &[DevicePubkey]
         return None;
     }
     let author_known = known.iter().any(|p| *p == sender_pubkey) || molecule_admits(&conversation_token, &sender_pubkey.key);
-    if !author_known || !verify_provenance_signature(&compute_chat_provenance(&conversation_token, &prev_msg_hp), &sender_pubkey, &signature) {
+    if !author_known {
         crate::log("RELAY: group relay's frame fails its author's checks — dropped");
         return None;
     }
@@ -5807,47 +5648,8 @@ fn take_ask(asks: &Mutex<Vec<[u8; 32]>>, provenance: &[u8; 32]) -> bool {
     }
 }
 
-fn verify_provenance_signature(
-    provenance_hash: &[u8; 32],
-    signer_pubkey: &DevicePubkey,
-    signature: &[u8; 64],
-) -> bool {
-    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-
-    let verifying_key = match VerifyingKey::from_bytes(signer_pubkey.as_bytes()) {
-        Ok(k) => k,
-        Err(_) => return false,
-    };
-    let sig = Signature::from_bytes(signature);
-
-    verifying_key.verify(provenance_hash, &sig).is_ok()
-}
-
 // NOTE: compute_clutch_provenance and compute_clutch_complete_provenance REMOVED They were only used by the legacy v1 ClutchOffer/ClutchInit/ClutchResponse/ClutchComplete Full 8-primitive CLUTCH uses different provenance via build_clutch_offer_vsf()
 
-/// Compute provenance hash for encrypted chat message (CHAIN format) provenance = BLAKE3(conversation_token || prev_msg_hp)
-fn compute_chat_provenance(conversation_token: &[u8; 32], prev_msg_hp: &[u8; 32]) -> [u8; 32] {
-    use blake3::Hasher;
-    let mut hasher = Hasher::new();
-    hasher.update(conversation_token);
-    hasher.update(prev_msg_hp);
-    *hasher.finalize().as_bytes()
-}
-
-/// Compute provenance hash for message acknowledgment (CHAIN format) provenance = BLAKE3(conversation_token || acked_eagle_time_bytes || plaintext_hash || "ack")
-fn compute_ack_provenance_v2(
-    conversation_token: &[u8; 32],
-    acked_eagle_time: i64,
-    plaintext_hash: &[u8; 32],
-) -> [u8; 32] {
-    use blake3::Hasher;
-    let mut hasher = Hasher::new();
-    hasher.update(conversation_token);
-    hasher.update(&acked_eagle_time.to_le_bytes());
-    hasher.update(plaintext_hash);
-    hasher.update(b"ack");
-    *hasher.finalize().as_bytes()
-}
 /// Handle PT VSF packets (SPEC, ACK, NAK, CONTROL, COMPLETE) Returns Some(true) if packet was handled, Some(false) if not a PT packet, None on error
 ///
 /// Security: SPEC packets are only accepted from known contacts (sender pubkey validated)
