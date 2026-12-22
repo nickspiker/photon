@@ -62,8 +62,13 @@ static CHIP_SALT_SEEN: std::sync::Mutex<Option<Option<[u8; 32]>>> = std::sync::M
 /// After the conversion re-seals the vault under the chip's salt, the device-scope salt it replaced is deleted; set by [`vault_salt`], read by [`spawn_domain_key_conversion`].
 static DEVICE_SALT_RETIRES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The chip-held salt where a chip answers this process (tohu `device::chip_salt`: an NV index on Linux, a Platform Crypto Provider key on Windows, verified on both 2026-12-02), None elsewhere, once per process.
-fn chip_salt() -> Option<[u8; 32]> {
+/// Where the chip salt's record is kept in the vault's device scope: the salt's mark and one wrap per copy (tohu `device::SaltKept`), each its own 32-byte entry like the device-scope salt before them.
+const SALT_MARK: &str = "vault/salt_mark";
+const SALT_WRAPS: [&str; 2] = ["vault/salt_wrap_first", "vault/salt_wrap_second"];
+
+/// The chip-held salt where a chip answers this process (tohu `device::chip_salt_kept`: two NV indexes on Linux, two Platform Crypto Provider keys on Windows), None elsewhere, once per process.
+/// The chip keeps it twice (owner, 2026-12-22): a copy found lost or damaged is made again from the other in the same ask, told apart by the mark kept here, and the line below says so.
+fn chip_salt(vault: &FlatStorage) -> Option<[u8; 32]> {
     if !CHIP_SALT.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
@@ -71,15 +76,41 @@ fn chip_salt() -> Option<[u8; 32]> {
         return seen;
     }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
-    let answer = match tohu::device::chip_salt() {
-        Ok(s) => Some(s),
-        Err(e) => {
-            crate::logf!("STORAGE: no chip-held salt for this process ({}); the vault's salt stays in the device scope", e);
-            None
+    let answer = {
+        // WHY try_from: the entry is read from disk, and one of another length is no mark and no wrap.
+        let entry = |name: &str| vault.read_device(name).ok().flatten().and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
+        // An absent wrap is zeros: Linux's copies hold the salt itself, and a device of before the second copy has no wrap for the first.
+        let kept = entry(SALT_MARK).map(|mark| tohu::device::SaltKept { mark, wraps: SALT_WRAPS.map(|name| entry(name).unwrap_or([0u8; 32])) });
+        match tohu::device::chip_salt_kept(kept.as_ref()) {
+            Ok(got) => {
+                if got.good != [true, true] {
+                    crate::logf!("STORAGE: the chip's salt read from {} of its 2 copies (first {}, second {}); made again: first {}, second {}", got.good.iter().filter(|g| **g).count(), got.good[0], got.good[1], got.mended[0], got.mended[1]);
+                }
+                if let Some(e) = &got.fault {
+                    crate::logf!("STORAGE: a copy of the chip's salt was not made again ({}); the next launch tries again", e);
+                }
+                if kept != Some(got.kept) {
+                    // The mark first: wraps without a mark would be read as a device of before the second copy, whose first copy is the salt itself.
+                    crate::log_err!(vault.write_device(SALT_MARK, &got.kept.mark), "STORAGE: the chip salt's mark");
+                    for copy in 0..SALT_WRAPS.len() {
+                        if kept.map(|k| k.wraps[copy]).unwrap_or([0u8; 32]) != got.kept.wraps[copy] {
+                            crate::log_err!(vault.write_device(SALT_WRAPS[copy], &got.kept.wraps[copy]), "STORAGE: a chip salt wrap");
+                        }
+                    }
+                }
+                Some(got.salt)
+            }
+            Err(e) => {
+                crate::logf!("STORAGE: no chip-held salt for this process ({}); {}", e, if kept.is_some() { "this vault's salt was the chip's, so nothing opens until it answers" } else { "the vault's salt stays in the device scope" });
+                None
+            }
         }
     };
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    let answer: Option<[u8; 32]> = None;
+    let answer: Option<[u8; 32]> = {
+        let _ = vault;
+        None
+    };
     if let Ok(mut g) = CHIP_SALT_SEEN.lock() {
         *g = Some(answer);
     }
@@ -90,7 +121,7 @@ fn chip_salt() -> Option<[u8; 32]> {
 /// A device-scope salt beside a chip that now answers is the first conversion's (2026-12-01); its values re-seal under the chip's and the entry is then deleted, so from there the shred is one chip call ([`retire_and_discard_device_vault`]).
 fn vault_salt(vault: &FlatStorage) -> Result<([u8; 32], Option<[u8; 32]>), StorageError> {
     let device = vault.read_device("vault/salt")?.and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
-    if let Some(chip) = chip_salt() {
+    if let Some(chip) = chip_salt(vault) {
         let prior = device.filter(|d| *d != chip);
         if prior.is_some() {
             DEVICE_SALT_RETIRES.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -102,7 +133,8 @@ fn vault_salt(vault: &FlatStorage) -> Result<([u8; 32], Option<[u8; 32]>), Stora
         return Ok((salt, None));
     }
     // A vault already sealed under a salt (the conversion's mark is there) that now has neither: the chip stopped answering after the device-scope salt moved into it (a TPM cleared, a Windows reset, the device node's permissions). A salt minted here would open nothing, and the loaders would write empty lists over the sealed ones (the review of 2026-12-02), so the open refuses and the red banner says so; the chip answering again opens the vault as before.
-    if vault.read_device("vault/domain_keys")?.is_some() {
+    // The chip salt's mark says the same of a vault that took the chip's salt from its first open and so never converted.
+    if vault.read_device("vault/domain_keys")?.is_some() || vault.read_device(SALT_MARK)?.is_some() {
         crate::log("STORAGE: the vault's salt is unreadable — the security chip does not answer and the device scope holds none; nothing opens until it does");
         flag_vault_data_lost();
         return Err(StorageError::Vault("the vault's salt is unreadable: the security chip does not answer and the device scope holds none".to_string()));
