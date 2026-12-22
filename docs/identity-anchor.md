@@ -248,12 +248,17 @@ The owner: "I think not in the plain. I'd want to type in each handle exactly an
 - The knocks are a stub: carried under the signature, filled and read by nothing.
 - Not built: the worker keeping a claim beside the chain, the friend's prompt and private accept, the lock on accept, the challenge that leads to an objection, taking a found device back.
 
-### fgtw.org keeping claims (owner, 2026-12-22; not built)
+### fgtw.org keeping claims (owner, 2026-12-22; worker source fgtw-bootstrap df0e8fc, NOT deployed; fgtw 6836ae2)
 
 - **Approved:** two new prefixes in the bucket, `claim/<handle proof>/<new genesis hash>` for a claim and `claim_obj/<handle proof>/<claim id>/<device>` for each objection to it.
 - **Approved:** keeping a claim records the founder's plate as owned by this handle, so one piece of hardware backs one claim across all handles.
 - A write comes from the claim's founder alone and is weighed by `fgtw::mint::weigh` against the stored older chain. The older chain at `fleet/v1/…` is never replaced, and no claim leaves for its age.
-- **OPEN:** where the newer chain's working state lives. Every other slot (fan-out, fleet state, the space, inbox, bells, phonebook rows, bind requests) is keyed by the handle proof and gated on the one stored chain, so a second chain for the same handle can write none of them.
+- **Decided, owner 2026-12-22 ("A"): the newer chain lives at its own address**, `fgtw::mint::address(handle proof, its genesis)`. Every slot keyed by an identity (fan-out, fleet state, the space, bells, phonebook rows, bind requests) is gated on the chain stored at the key it is asked for, so at that address they all work for the newer chain unchanged. The person on a claim is a full citizen from the first minute.
+- The device and plate owner indices stay keyed to the handle: both chains are one identity's, so one piece of hardware backs one identity whichever chain lists it. A claim that says "same hardware" therefore cannot take a plate away from the older chain.
+- The claim carries the newer chain as its founder held it, so a friend weighs it with the older chain they pinned and nothing else. Later ops go to the address by the ordinary chain write, which finds the kept claim and stores there.
+- Requests: `mint_claim`, `mint_claims_get`, `mint_claim_get`, `mint_objection`, `mint_objections_get`, `mint_objection_get`, `mint_withdrawal`. A founder may take its claim back; that removes the claim, its objections and the chain at the address, and frees what only the newer chain listed.
+- Not done in the worker: no inbox event on a kept claim (no client reads the inbox yet, so an older device learns by asking for its own handle's claims); `device_release`, `device_lock` and `device_unlock` compare the stored owner with the request's key and so do not yet work for a chain at an address; a handle purge removes its claims but not the slots at their addresses; a claimed chain adds one to the public identity count.
+- Not done in the clients: nothing sends or reads any of this yet. Photon and fgtw's client still use the handle proof as the place to keep things, which is right for every chain nobody claimed against and wrong for the newer chain of a claim.
 
 ## Built, 2026-12-15
 
