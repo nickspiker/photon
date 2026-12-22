@@ -5,6 +5,8 @@
 //! Usage:
 //!   photon-manifest --release-notice --out notice.vsf   (the signed "a release is out" document deploy.sh posts to fgtw.org)
 //!   photon-manifest --print-release-bundle   (the release key's public bundle, every scheme, as hex: what fgtw::release pins)
+//!   photon-manifest --print-release-bundle-spirix   (the same key's public bundle on the Spirix lattice scheme, as hex: fgtw::release's second pin)
+//!   photon-manifest --release-lattice   (prints `falcon` or `spirix`: the lattice scheme this build's release documents are signed with, for deploy.sh)
 //!   photon-manifest --check-capsule <capsule.vsf> <option-hex64>   (deploy.sh: the ferros kist capsule carries every release egg and Photon's option in its kist section)
 //!   photon-manifest --channel development --out manifest-dev.vsf \
 //!       [--merge existing-manifest.vsf] \
@@ -26,6 +28,7 @@ fn main() {
     let mut merge: Option<String> = None;
     let mut notice = false;
     let mut print_bundle = false;
+    let mut print_bundle_spirix = false;
     let mut rows: Vec<ManifestRow> = Vec::new();
 
     let mut args = std::env::args().skip(1);
@@ -36,6 +39,11 @@ fn main() {
             "--merge" => merge = args.next(),
             "--release-notice" => notice = true,
             "--print-release-bundle" => print_bundle = true,
+            "--print-release-bundle-spirix" => print_bundle_spirix = true,
+            "--release-lattice" => {
+                println!("{}", if fgtw::release::RELEASE_SIGNS_SPIRIX { "spirix" } else { "falcon" });
+                return;
+            }
             "--check-capsule" => {
                 let (Some(path), Some(option)) = (args.next(), args.next()) else {
                     fail("--check-capsule needs the capsule and the option (64 hex chars)");
@@ -103,6 +111,13 @@ fn main() {
         println!("{}", hex::encode(bundle.to_bytes()));
         return;
     }
+    // The release key's PUBLIC bundle on the Spirix lattice scheme (2026-12-22, the owner's word for the pin): the lattice key derives under its own domain from the release seed; nothing secret is printed.
+    if print_bundle_spirix {
+        let key = photon_messenger::crypto::self_verify::release_signing_key().unwrap_or_else(|e| fail(&e));
+        let bundle = fgtw::pq::SigningBundle::release(&key).on_spirix().unwrap_or_else(|| fail("the release bundle did not move to the Spirix scheme")).public();
+        println!("{}", hex::encode(bundle.to_bytes()));
+        return;
+    }
     // The release notice (2026-11-10): one signed VSF document saying "a release is out", posted by deploy.sh to fgtw.org, which checks the signer is the release key and wakes every device to look at the signed manifest.
     // It replaces the admin token.
     if notice {
@@ -115,7 +130,7 @@ fn main() {
             .add_section("release_notice", vec![("channel".to_string(), VsfType::a(vsf::Ascii::lit("release")))])
             .build()
             .unwrap_or_else(|e| fail(&format!("build: {e}")));
-        let signed = fgtw::release::sign_release(unsigned, &fgtw::pq::SigningBundle::release(&key)).unwrap_or_else(|e| fail(&format!("sign: {e}")));
+        let signed = fgtw::release::sign_release(unsigned, &fgtw::release::release_signer(&key)).unwrap_or_else(|e| fail(&format!("sign: {e}")));
         std::fs::write(&out, &signed).unwrap_or_else(|e| fail(&format!("write: {e}")));
         println!("photon-manifest: wrote the signed release notice to {out}");
         return;
@@ -186,7 +201,7 @@ fn main() {
     let unsigned = builder
         .build()
         .unwrap_or_else(|e| fail(&format!("build: {e}")));
-    let signed = fgtw::release::sign_release(unsigned, &fgtw::pq::SigningBundle::release(&key))
+    let signed = fgtw::release::sign_release(unsigned, &fgtw::release::release_signer(&key))
         .unwrap_or_else(|e| fail(&format!("sign: {e}")));
 
     // Round-trip gate before publish: what we just wrote must pass the exact client-side check.

@@ -42,12 +42,12 @@ pub struct HeldRelease {
 /// Check a release manifest from anyone: every release egg verifies against the pinned key, it carries release rows, and its stamp is not ahead of `now`.
 /// A forward-dated manifest is refused rather than held: held, its stamp would outrank every honest release and stop them travelling, so only a stamp at or before now is ever passed on.
 pub fn verify(bytes: &[u8], now: i64) -> Result<HeldRelease, String> {
-    verify_by(bytes, now, &fgtw::release::RELEASE_ED25519, &fgtw::release::release_bundle())
+    verify_by(bytes, now, &fgtw::release::RELEASE_ED25519, &fgtw::release::release_bundles())
 }
 
 /// [`verify`] against any pinned key: the release key in every client, a test key in the tests.
-pub fn verify_by(bytes: &[u8], now: i64, ed: &[u8; 32], bundle: &fgtw::pq::KeyBundle) -> Result<HeldRelease, String> {
-    let (stamp, rows) = parse_manifest_signed_by(bytes, Channel::Release, ed, bundle)?;
+pub fn verify_by(bytes: &[u8], now: i64, ed: &[u8; 32], bundles: &[fgtw::pq::KeyBundle]) -> Result<HeldRelease, String> {
+    let (stamp, rows) = parse_manifest_signed_by(bytes, Channel::Release, ed, bundles)?;
     if stamp > now {
         return Err("the manifest is stamped ahead of our clock — not held, not passed on".to_string());
     }
@@ -193,7 +193,7 @@ pub(crate) mod tests {
     /// The test key's pins: its Ed25519 public half and its public bundle, every scheme.
     pub(crate) fn test_pins() -> ([u8; 32], fgtw::pq::KeyBundle) {
         let ed = ed25519_dalek::SigningKey::from_bytes(&TEST_SEED).verifying_key().to_bytes();
-        (ed, fgtw::pq::SigningBundle::release(&TEST_SEED).public())
+        (ed, fgtw::release::release_signer(&TEST_SEED).public())
     }
 
     /// A release manifest signed by the key of `seed` (every release egg) at `stamp`, carrying one release row for this build's platform at `version`.
@@ -215,13 +215,13 @@ pub(crate) mod tests {
             .add_section_direct(section)
             .build()
             .unwrap();
-        fgtw::release::sign_release(unsigned, &fgtw::pq::SigningBundle::release(seed)).unwrap()
+        fgtw::release::sign_release(unsigned, &fgtw::release::release_signer(seed)).unwrap()
     }
 
     /// Verify as a client does, with the test key standing in for the release key.
     pub(crate) fn verify_test(bytes: &[u8], now: i64) -> Result<HeldRelease, String> {
         let (ed, bundle) = test_pins();
-        verify_by(bytes, now, &ed, &bundle)
+        verify_by(bytes, now, &ed, std::slice::from_ref(&bundle))
     }
 
     fn held(stamp: i64) -> HeldRelease {

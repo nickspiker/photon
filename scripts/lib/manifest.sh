@@ -122,13 +122,20 @@ manifest_publish_dev_row() {
     hash=$(manifest_b3 "$file")
     [ -x "$tool" ] || cargo build --bin photon-manifest
     # Pull the current dev manifest to merge (ignore failure — first publish starts fresh). Clear the previous run's copy FIRST: a failed fetch must not silently merge a stale leftover.
+    # manifest.development.vsf is the path from the one identity flag-day release on; manifest-dev.vsf is what Photons before it read, merged from only while the new path does not exist yet.
     rm -f /tmp/manifest-dev-current.vsf
-    curl -sSfL "$R2_DEV_URL/manifest-dev.vsf" -o /tmp/manifest-dev-current.vsf 2>/dev/null || true
+    curl -sSfL "$R2_DEV_URL/manifest.development.vsf" -o /tmp/manifest-dev-current.vsf 2>/dev/null \
+        || curl -sSfL "$R2_DEV_URL/manifest-dev.vsf" -o /tmp/manifest-dev-current.vsf 2>/dev/null || true
     local merge_arg=""
     [ -s /tmp/manifest-dev-current.vsf ] && merge_arg="--merge /tmp/manifest-dev-current.vsf"
     "$tool" --channel development --out /tmp/manifest-dev.vsf $merge_arg \
         --artefact "$platform" "$arch" "$full" "$commit" "$R2_DEV_URL/$object" "$hash" "$(manifest_size "$file")"
-    wrangler r2 object put "$R2_BUCKET/$R2_PATH/manifest-dev.vsf" \
+    wrangler r2 object put "$R2_BUCKET/$R2_PATH/manifest.development.vsf" \
         --file /tmp/manifest-dev.vsf --content-type application/octet-stream --remote
+    # The old path only while the release key still signs with the Falcon egg: a Photon from before the flag day refuses a Spirix-signed manifest, so after the move that path stays as it was left.
+    if [ "$("$tool" --release-lattice)" = falcon ]; then
+        wrangler r2 object put "$R2_BUCKET/$R2_PATH/manifest-dev.vsf" \
+            --file /tmp/manifest-dev.vsf --content-type application/octet-stream --remote
+    fi
     echo "dev manifest: $platform/$arch -> $full ($commit) published"
 }

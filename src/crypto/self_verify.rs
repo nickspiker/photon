@@ -65,7 +65,8 @@ const LEGACY_TAIL: usize = 64;
 /// The egg document is a complete VSF file signed by the release key with every scheme (fgtw::release), naming the binary's BLAKE3 in its `binary` section; the length field locates it from the end; the legacy tail keeps older Photons updating until the pin date.
 pub fn sign_binary(binary: &[u8], release_seed: &[u8; 32]) -> Result<Vec<u8>, String> {
     use ed25519_dalek::Signer;
-    let key = fgtw::pq::SigningBundle::release(release_seed);
+    // The release key as it signs now: the Falcon-512 egg thru the flag-day release, which Photons before it must verify to take the update, the Spirix egg after (fgtw::release::RELEASE_SIGNS_SPIRIX).
+    let key = fgtw::release::release_signer(release_seed);
     let unsigned = vsf::VsfBuilder::new()
         .creation_time_oscillations(vsf::eagle_time_oscillations())
         .signed_only_eggs(VsfType::ke(ed25519_dalek::SigningKey::from_bytes(release_seed).verifying_key().to_bytes().to_vec()), &fgtw::release::release_slots())

@@ -700,7 +700,7 @@ fn gripe_post(section: vsf::file_format::VsfSection, what: &str, signer: Option<
     }
     let unsigned = builder.add_section_direct(section).build().map_err(|e| BlobError::Network(format!("Build VSF: {}", e)))?;
     let vsf_bytes = match signer {
-        Some(key) => fgtw::release::sign_release(unsigned, &fgtw::pq::SigningBundle::release(key)).map_err(|e| BlobError::Network(format!("Sign {what}: {e}")))?,
+        Some(key) => fgtw::release::sign_release(unsigned, &fgtw::release::release_signer(key)).map_err(|e| BlobError::Network(format!("Sign {what}: {e}")))?,
         None => unsigned,
     };
     let (_, answer) = post(vsf_bytes, 30, what)?;

@@ -2376,6 +2376,29 @@ impl super::app_core::Core {
                 Ok(None) => {}
                 Err(e) => crate::logf!("FLEET: fleet key sync failed: {}", e),
             }
+            // THE EPOCH HEADER'S MOVE (owner 2026-12-22): a fan-out under the key held here that still names the Falcon epoch bundle is written again under the same key, so its header names the Spirix one.
+            // A grow, never a mint: the fingerprint does not move, the wraps are the fold minus the locked as every grow's, and a device whose key is not the fan-out's rewrites nothing (fgtw::fanout::epoch_header_behind).
+            // Read after the sync above, so the fan-out judged is the newest this device holds; a sibling that rewrote first leaves nothing to do here.
+            let held_now = storage.read_addr(&addr).ok().flatten().and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
+            let behind = held_now.filter(|k| fleet::held_fanout(&hp).and_then(|(_, b)| fgtw::fanout::fanout_from_bytes_full(&b).ok()).is_some_and(|f| fgtw::fanout::epoch_header_behind(&f, k)));
+            if let Some(held) = behind {
+                let Some(_latch) = HealLatch::acquire(&busy) else {
+                    return;
+                };
+                let desired: Vec<[u8; 32]> = fleet::current_members_verified_held(&hp).map(|m| m.into_iter().filter(|m| !locked.contains(m)).collect()).unwrap_or_default();
+                if !desired.is_empty() {
+                    match fleet::grow_fleet_wraps_held(&hp, &device_key, &held, &desired, &identity_seed) {
+                        Ok((revision, _)) => {
+                            crate::logf!("FANOUT: the header named the Falcon epoch bundle; written again at revision {} under the same key, naming the Spirix one ({} ira(s) wrapped)", revision, desired.len());
+                            crate::log_err!(rotated_tx.send(()), "the fan-out grow edge to the UI thread");
+                            if let Some(w) = wake.as_ref() {
+                                super::wake_ui(w);
+                            }
+                        }
+                        Err(e) => crate::logf!("FANOUT: the header names the Falcon epoch bundle and the rewrite failed ({}); tried again at the next key sync", e),
+                    }
+                }
+            }
         });
     }
 

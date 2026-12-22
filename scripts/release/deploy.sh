@@ -451,8 +451,14 @@ r2_put "$R2_BUCKET/$R2_PATH/install-release.ps1" \
     --file /tmp/install-release.ps1 --content-type text/plain --remote
 
 # Manifest LAST: publish it only after every binary it references is live, so a client that polls the fresh manifest never fetches a URL that isn't up yet.
-r2_put "$R2_BUCKET/$R2_PATH/manifest-release.vsf" \
+r2_put "$R2_BUCKET/$R2_PATH/manifest.release.vsf" \
     --file /tmp/manifest-release.vsf --content-type application/octet-stream --remote
+# manifest-release.vsf is the path Photons before the one identity flag day read, and they refuse a manifest carrying the Spirix egg.
+# It is written only while the release key still signs with the Falcon egg; after the move it stays at the flag-day release, the step an old Photon updates thru.
+if [ "$("$MANIFEST_TOOL" --release-lattice)" = falcon ]; then
+    r2_put "$R2_BUCKET/$R2_PATH/manifest-release.vsf" \
+        --file /tmp/manifest-release.vsf --content-type application/octet-stream --remote
+fi
 # The ROLLED release notes ride beside the manifest (Nick 2026-09-09): the Updates page shows what's new in the release the green button offers, which a running build can't know from its own compiled-in copy.
 r2_put "$R2_BUCKET/$R2_PATH/release-notes.md" \
     --file "${SNAP_DIR:-.}/RELEASE_NOTES.md" --content-type "text/markdown; charset=utf-8" --remote

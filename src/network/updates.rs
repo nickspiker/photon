@@ -1,6 +1,6 @@
 //! Self-update client (docs/updates.md): fetch the signed version manifest, decide currency, download + verify + apply.
 //!
-//! Two channels, two manifests on the same R2 the installers serve from: `manifest-release.vsf` (ONE version, every platform section, written by deploy.sh) and `manifest-dev.vsf` (per-platform sections — dev pushes are ad hoc per platform — each rewritten by its scripts/release/publish/dev-*.sh). Both are COMPLETE VSF files signed by the release key ([`crate::crypto::self_verify::AUTHOR_PUBKEY`]); `read_verified(_, Some(AUTHOR_PUBKEY))` is the trust gate — an unsigned or wrong-signer manifest is noise, exactly like a bad binary.
+//! Two channels, two manifests on the same R2 the installers serve from: `manifest.release.vsf` (ONE version, every platform section, written by deploy.sh) and `manifest.development.vsf` (per-platform sections — dev pushes are ad hoc per platform — each rewritten by its scripts/release/publish/dev-*.sh). Both are COMPLETE VSF files signed by the release key ([`crate::crypto::self_verify::AUTHOR_PUBKEY`]); `read_verified(_, Some(AUTHOR_PUBKEY))` is the trust gate — an unsigned or wrong-signer manifest is noise, exactly like a bad binary.
 //!
 //! Manifest shape: ONE SECTION PER ARTEFACT, each named `manifest.photon.<channel>` (the app + channel scoped in the label itself), fields all NAMED and semantically TYPED — `platform: x`, `arch: x`, `major/minor/patch: z` (native version numbers, no arabic digit strings; `major` omitted while 0, `patch` omitted on releases so its PRESENCE means "dev build"), `commit: hs` (the full 20-byte git SHA-1, raw), `url: nu` (VSF's network-URL type), `hash: hb` (BLAKE3 of the artefact). No positional parsing, no numbered field names.
 //!
@@ -114,10 +114,9 @@ pub enum Channel {
 impl Channel {
     pub fn manifest_url(self) -> &'static str {
         match self {
-            Channel::Release => {
-                "https://brobdingnagian.holdmyoscilloscope.com/photon/manifest-release.vsf"
-            }
-            Channel::Dev => "https://brobdingnagian.holdmyoscilloscope.com/photon/manifest-dev.vsf",
+            // The paths from the one identity flag-day release on (2026-12-22). `manifest-release.vsf` and `manifest-dev.vsf` are what Photons before it read: they stay Falcon-signed as that release left them, the step an old Photon updates thru, and are written no more once the release key signs with the Spirix egg (fgtw::release::RELEASE_SIGNS_SPIRIX), which an old Photon refuses.
+            Channel::Release => "https://brobdingnagian.holdmyoscilloscope.com/photon/manifest.release.vsf",
+            Channel::Dev => "https://brobdingnagian.holdmyoscilloscope.com/photon/manifest.development.vsf",
         }
     }
     pub fn label(self) -> &'static str {
@@ -251,13 +250,14 @@ pub fn parse_manifest_stamped(
     channel: Channel,
 ) -> Result<(i64, Vec<ManifestRow>), String> {
     // Every release egg (2026-11-10, "no single eggs"): the manifest is signed by the release key with Ed25519, Falcon-512 and SPHINCS+, and each must verify against the pinned bundle (fgtw::release); an older Photon reading the same file checks its Ed25519 egg alone.
-    parse_manifest_signed_by(bytes, channel, &fgtw::release::RELEASE_ED25519, &fgtw::release::release_bundle())
+    // Either pinned bundle answers (fgtw::release::verify_release): the Falcon-512 one for a manifest signed before the release key moved, the Spirix one after.
+    parse_manifest_signed_by(bytes, channel, &fgtw::release::RELEASE_ED25519, &fgtw::release::release_bundles())
 }
 
-/// [`parse_manifest_stamped`]'s rule for any pinned key: the header's key is `ed` and every egg verifies against `bundle`, then the rows are read.
+/// [`parse_manifest_stamped`]'s rule for any pinned key: the header's key is `ed` and every egg verifies against one of `bundles` (the key's pinned bundles, one per lattice scheme it has signed with), then the rows are read.
 /// The release key is the only pin a client uses; the parameter is how a test signs a manifest without the release secret.
-pub fn parse_manifest_signed_by(bytes: &[u8], channel: Channel, ed: &[u8; 32], bundle: &fgtw::pq::KeyBundle) -> Result<(i64, Vec<ManifestRow>), String> {
-    fgtw::release::verify_signed_by(bytes, ed, bundle).map_err(|e| format!("manifest verification: {e}"))?;
+pub fn parse_manifest_signed_by(bytes: &[u8], channel: Channel, ed: &[u8; 32], bundles: &[fgtw::pq::KeyBundle]) -> Result<(i64, Vec<ManifestRow>), String> {
+    fgtw::release::verify_signed_by_any(bytes, ed, bundles).map_err(|e| format!("manifest verification: {e}"))?;
     parse_manifest_rows_by(bytes, channel, *ed)
 }
 
