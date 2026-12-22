@@ -113,7 +113,12 @@ impl fgtw::held::ChainHold for Held {
     }
     fn hold(&self, blob: &MembershipBlob) -> bool {
         lattice_word(blob);
-        HELD_STORE.hold(blob)
+        let took = HELD_STORE.hold(blob);
+        // Only a chain the store took: an older copy arriving late must not put a device's old bundle back.
+        if took {
+            note_bundles(blob);
+        }
+        took
     }
     fn held_claimed(&self, handle_proof: &[u8; 32], genesis: &[u8; 32]) -> Option<MembershipBlob> {
         HELD_STORE.held_claimed(handle_proof, genesis)
@@ -122,8 +127,81 @@ impl fgtw::held::ChainHold for Held {
         HELD_STORE.held_at_handle(handle_proof)
     }
     fn hold_claimed(&self, blob: &MembershipBlob) -> bool {
-        HELD_STORE.hold_claimed(blob)
+        let took = HELD_STORE.hold_claimed(blob);
+        if took {
+            note_bundles(blob);
+        }
+        took
     }
+}
+
+/// The bundle each device declared, off every chain held this session: what a frame from that device is checked against ([`frame_eggs`]).
+/// A plain list searched in order: a few devices per person, read once per frame.
+static DEVICE_BUNDLES: std::sync::Mutex<Vec<([u8; 32], KeyBundle)>> = std::sync::Mutex::new(Vec::new());
+
+fn note_bundles(blob: &MembershipBlob) {
+    let Ok(declared) = blob.bundles() else { return };
+    let Ok(mut known) = DEVICE_BUNDLES.lock() else { return };
+    for (device, bundle) in declared {
+        match known.iter_mut().find(|(d, _)| *d == device) {
+            Some(entry) => entry.1 = bundle,
+            None => known.push((device, bundle)),
+        }
+    }
+}
+
+/// What the eggs on a device-signed frame say, judged against the bundle its signer declared in a chain held here.
+pub enum FrameEggs {
+    /// Every egg the signer's bundle calls for is there and verifies; or no chain held here declares a bundle for the signer, and the frame stands on its Ed25519 anchor, which its reader checks.
+    Good,
+    /// The frame carries a lattice egg of the scheme the held bundle does NOT name: the signer moved its lattice key and our copy of its chain is the old one. Refused, and the signer is owed a fresh read of its chain ([`take_moved`]).
+    Moved,
+    /// The lattice egg is missing or does not verify under the declared key.
+    Bad(String),
+}
+
+/// Check a frame's lattice egg (the half vsf leaves to policy: it verifies the Ed25519 anchor alone).
+/// A device that declared a lattice key is held to it on every frame: a frame from it with the anchor alone is a stripped frame, the downgrade the second egg exists to close.
+pub fn frame_eggs(bytes: &[u8]) -> FrameEggs {
+    let Ok(signer) = vsf::verification::extract_signer_pubkey(bytes) else { return FrameEggs::Good };
+    let Some(bundle) = DEVICE_BUNDLES.lock().ok().and_then(|known| known.iter().find(|(d, _)| *d == signer).map(|(_, b)| b.clone())) else {
+        return FrameEggs::Good;
+    };
+    let lattice = bundle.mask() & scheme::MASK_LATTICE;
+    if lattice == 0 {
+        return FrameEggs::Good;
+    }
+    let held = if lattice & (1 << scheme::FALCON512) != 0 { scheme::FALCON512 } else { scheme::FN_DSA_512_SPIRIX };
+    let other = if held == scheme::FALCON512 { scheme::FN_DSA_512_SPIRIX } else { scheme::FALCON512 };
+    if vsf::verification::header_eggs(bytes).is_ok_and(|(_, eggs, _)| eggs.iter().any(|e| e.scheme == other) && !eggs.iter().any(|e| e.scheme == held)) {
+        moved_heard(signer);
+        return FrameEggs::Moved;
+    }
+    match fgtw::pq::verify_envelope(bytes, &bundle, scheme::MASK_BASE | lattice) {
+        Ok(_) => FrameEggs::Good,
+        Err(e) => FrameEggs::Bad(e),
+    }
+}
+
+/// Signers heard under a lattice key our copy of their chain does not hold: (every one noted this session, those not yet handed to the receive loop).
+static MOVED_HEARD: std::sync::Mutex<(Vec<[u8; 32]>, Vec<[u8; 32]>)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
+
+fn moved_heard(signer: [u8; 32]) {
+    let Ok(mut heard) = MOVED_HEARD.lock() else { return };
+    if heard.0.contains(&signer) {
+        return;
+    }
+    // WHY the cap: the list is fed by frames off the network, one entry per device a held chain names; 64 bounds it, oldest out, and a signer dropped from it is only noted once more.
+    if heard.0.len() >= 1 << 6 {
+        heard.0.remove(0);
+    }
+    heard.0.push(signer);
+    heard.1.push(signer);
+}
+
+/// The signers newly heard under a moved lattice key, each handed out once: the receive loop raises the stale-fold notice for them, and the UI reads their fleet again.
+pub fn take_moved() -> Vec<[u8; 32]> {
+    MOVED_HEARD.lock().map(|mut heard| std::mem::take(&mut heard.1)).unwrap_or_default()
 }
 
 /// Should `new` replace `old` as the held copy of one fleet's chain? Both must have folded already.

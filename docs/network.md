@@ -123,6 +123,13 @@ A stamp is judged (within 512 s of photon's own clock, `FRAME_FRESH_OSC`) only w
 So two devices off the grid with clocks far apart still see each other and exchange photons; what they lose until a clock is set is the phonebook pull and the peer-to-peer avatar.
 Stamps come from photon's own clock (`time_base::now_osc`), not the wall clock.
 
+**Both eggs are checked** (owner, 2026-12-22). A frame carries Ed25519 and the signer's lattice egg; vsf verifies the first against the header's own key, and `fleet::frame_eggs` verifies the second against the bundle the signer declared in a chain held this session.
+Every parser in `fgtw/protocol.rs` reads thru `read_frame`, the CLUTCH parsers thru `frame_eggs_ok`, so the check holds on every path a frame can come by.
+A device that declared a lattice key and sends the anchor alone is refused: that is the stripped frame the second egg exists to close.
+A device no held chain declares a bundle for stands on its anchor, as a stranger's opening frames must.
+A frame under the lattice scheme the held bundle does not name is refused and raises the stale-fold notice, so that device's fleet is read again; the chain itself travels in `fleet_resp`, whose parser is fgtw's and checks the anchor only, since the chain proves itself.
+The bundles are held in memory: a contact's are known once its chain has been read in the session, this identity's own from the attest.
+
 ## Sending Data
 
 **One interface for everything:**

@@ -452,7 +452,7 @@ impl FgtwMessage {
         // The form of before the flag day, a signature over a header hash alone, fails here and is not read.
         const SIGNED: [&str; 12] = ["ping", "pong", "msg", "ack", "pb_req", "pb_resp", "av_req", "av_resp", "reflect", "reflect_resp", "punch", "punch_ack"];
         if SIGNED.contains(&section_name.as_str()) {
-            vsf::verification::read_verified(bytes, None).map_err(|e| format!("{} verification failed: {}", section_name, e))?;
+            read_frame(bytes).map_err(|e| format!("{} verification failed: {}", section_name, e))?;
         }
 
         // Handle ping/pong format (a zero-field pong is the legacy header-only form: extract_sync_records defaults to none, observed_addr to None)
@@ -1243,6 +1243,24 @@ fn extract_header_provenance(header: &vsf::file_format::VsfHeader) -> Result<[u8
 }
 
 /// The correlator of a signed frame: what a request chose and its answer echoes.
+/// Read a device-signed frame: vsf's check (the provenance hash, the Ed25519 anchor over the whole file), then the lattice egg against the bundle its signer declared (`fleet::frame_eggs`).
+/// Every parser in this file takes a frame thru here, so the second egg is checked on whichever path the frame came by: straight, over PT, over the relay, or inside another member's relay frame.
+fn read_frame(bytes: &[u8]) -> Result<(vsf::file_format::VsfHeader, usize), String> {
+    let read = vsf::verification::read_verified(bytes, None)?;
+    frame_eggs_ok(bytes)?;
+    Ok(read)
+}
+
+/// The lattice half of a frame's check alone, for the CLUTCH parsers, whose header carries the ceremony id where vsf's verified read expects the content's provenance.
+fn frame_eggs_ok(bytes: &[u8]) -> Result<(), String> {
+    use crate::network::fgtw::fleet::FrameEggs;
+    match crate::network::fgtw::fleet::frame_eggs(bytes) {
+        FrameEggs::Good => Ok(()),
+        FrameEggs::Moved => Err("the signer moved its lattice key and the chain held for it is the old one".to_string()),
+        FrameEggs::Bad(e) => Err(format!("lattice egg: {e}")),
+    }
+}
+
 fn extract_ask(section: &vsf::VsfSection) -> Result<[u8; 32], String> {
     // WHY try_from: the field is a peer's bytes, and a correlator of another length is not one.
     match section.fields.iter().find(|f| f.name == "ask").and_then(|f| f.values.first()) {
@@ -1503,7 +1521,7 @@ pub fn parse_clutch_offer_vsf(
     expected_conversation_token: &[u8; 32],
 ) -> Result<(ClutchOfferPayload, [u8; 32], [u8; 32], [u8; 32]), String> {
     // Verified read: is_original (content hp — the offer is built canonically by sign_file) + Ed25519 signature, un-skippable and in the right order. Replaces the separate verify_file_signature + bare decode pair.
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("ClutchOffer verification failed: {}", e))?;
 
     // Extract signer pubkey
@@ -1666,6 +1684,7 @@ pub fn parse_clutch_kem_response_vsf(
     if !vsf::verification::verify_file_signature(vsf_bytes)? {
         return Err("Invalid signature on ClutchKemResponse".to_string());
     }
+    frame_eggs_ok(vsf_bytes)?;
 
     // Extract signer pubkey
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
@@ -1770,7 +1789,7 @@ pub fn parse_clutch_offer_vsf_without_recipient_check(
     vsf_bytes: &[u8],
 ) -> Result<(ClutchOfferPayload, [u8; 32], [u8; 32], [u8; 32]), String> {
     // Verified read: is_original (content hp — the offer is built canonically by sign_file) + Ed25519 signature, un-skippable and in the right order. Replaces the separate verify_file_signature + bare decode pair.
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("ClutchOffer verification failed: {}", e))?;
 
     // Extract signer pubkey
@@ -1837,6 +1856,7 @@ pub fn parse_clutch_kem_response_vsf_without_recipient_check(
     if !vsf::verification::verify_file_signature(vsf_bytes)? {
         return Err("Invalid signature on ClutchKemResponse".to_string());
     }
+    frame_eggs_ok(vsf_bytes)?;
 
     // Extract signer pubkey
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
@@ -1955,6 +1975,7 @@ pub fn parse_clutch_complete_vsf(
     if !vsf::verification::verify_file_signature(vsf_bytes)? {
         return Err("Invalid signature on ClutchComplete".to_string());
     }
+    frame_eggs_ok(vsf_bytes)?;
 
     // Extract signer pubkey
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
@@ -2018,6 +2039,7 @@ pub fn parse_clutch_complete_vsf_without_recipient_check(
     if !vsf::verification::verify_file_signature(vsf_bytes)? {
         return Err("Invalid signature on ClutchComplete".to_string());
     }
+    frame_eggs_ok(vsf_bytes)?;
 
     // Extract signer pubkey
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
@@ -2099,7 +2121,7 @@ pub fn build_friend_knock_vsf(
 
 /// Parse + verify a `friend_knock`. Returns (conversation token, sender device pubkey). The caller authorizes by token-matching its OWN roster — signature validity alone is NOT authorization, and an unmatched token is a stranger to drop silently.
 pub fn parse_friend_knock_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("friend_knock verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
@@ -2171,7 +2193,7 @@ pub fn build_chain_pull_ask_vsf(
 
 /// Parse + verify a `chain_pull`. Returns (conversation token, sender device pubkey). The receiver authorizes by sibling membership (knows_device), exactly like ckpt_req.
 pub fn parse_chain_pull_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32], Option<u64>, Option<u32>, OwnerAsk), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("chain_pull verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
@@ -2351,7 +2373,7 @@ pub fn build_chain_pull_miss_vsf(
 
 /// Parse + verify a `chain_pull_miss`. Returns (conversation token, sender device pubkey).
 pub fn parse_chain_pull_miss_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("chain_pull_miss verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
@@ -2402,7 +2424,7 @@ pub fn parse_history_request_vsf(
     vsf_bytes: &[u8],
 ) -> Result<(HistoryRequestPayload, [u8; 32]), String> {
     // Verified read: is_original (content hp) + Ed25519 signature, un-skippable and in order.
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("hist_req verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
 
@@ -2501,7 +2523,7 @@ pub fn build_history_page_vsf(
 pub fn parse_history_page_vsf(
     vsf_bytes: &[u8],
 ) -> Result<(([u8; 32], [u8; 32], Option<u64>, Option<u64>, Vec<u8>), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("hist_page verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
 
@@ -2571,7 +2593,7 @@ pub fn build_chain_sync_vsf(
 pub fn parse_chain_sync_vsf(
     vsf_bytes: &[u8],
 ) -> Result<(([u8; 32], u64, Vec<u8>), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("chain_sync verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
 
@@ -2641,7 +2663,7 @@ pub fn build_ckpt_root_vsf(
 
 /// Parse + verify a `ckpt_root` frame. Returns ((k, fanout_epoch, sealed_root), sender_pubkey).
 pub fn parse_ckpt_root_vsf(vsf_bytes: &[u8]) -> Result<((u64, u64, Vec<u8>), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("ckpt_root verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
@@ -2694,7 +2716,7 @@ pub fn build_focus_vsf(
 
 /// Parse + verify a `focus` frame. Returns ((conversation_token, osc, active), sender_pubkey).
 pub fn parse_focus_vsf(vsf_bytes: &[u8]) -> Result<(([u8; 32], i64, bool), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("focus verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
@@ -2741,7 +2763,7 @@ pub fn build_attention_vsf(
 
 /// Parse + verify an `attn` frame. Returns (osc, sender_pubkey) — the holder is the signer.
 pub fn parse_attention_vsf(vsf_bytes: &[u8]) -> Result<(i64, [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("attn verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
@@ -2785,7 +2807,7 @@ pub fn build_ckpt_req_vsf(
 
 /// Parse + verify a `ckpt_req` frame. Returns (have_k, sender_pubkey).
 pub fn parse_ckpt_req_vsf(vsf_bytes: &[u8]) -> Result<(u64, [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("ckpt_req verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
@@ -2829,7 +2851,7 @@ pub fn build_ckpt_state_vsf(
 
 /// Parse + verify a `ckpt_state` frame. Returns ((k, sealed_state), sender_pubkey).
 pub fn parse_ckpt_state_vsf(vsf_bytes: &[u8]) -> Result<((u64, Vec<u8>), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("ckpt_state verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
@@ -2888,7 +2910,7 @@ pub fn build_attach_blob_vsf(
 pub fn parse_attach_blob_vsf(
     vsf_bytes: &[u8],
 ) -> Result<(([u8; 32], [u8; 32], Vec<u8>), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("attach_blob verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
 
@@ -2973,7 +2995,7 @@ fn parse_attach_data_frame(
     name: &str,
     vsf_bytes: &[u8],
 ) -> Result<(([u8; 32], [u8; 32], Option<u32>, Vec<u8>), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("{name} verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
@@ -3056,7 +3078,7 @@ pub fn parse_pigeon_chunk_vsf(vsf_bytes: &[u8]) -> Result<(PigeonChunkFrame, [u8
     let ((tok, hash, idx, sealed), sender) = parse_attach_data_frame("pigeon_chunk", vsf_bytes)?;
     let index = idx.ok_or("pigeon_chunk missing idx")?;
     // The self-description rides beside the shared fields; re-read the section for it (the frame verified above).
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None).map_err(|e| format!("pigeon_chunk verification failed: {}", e))?;
+    let (header, header_end) = read_frame(vsf_bytes).map_err(|e| format!("pigeon_chunk verification failed: {}", e))?;
     let (section, _) = parse_section_after_header(vsf_bytes, &header, header_end)?;
     let size = field_u64(&section.fields, "sz");
     let sealed_name = section.fields.iter().find(|f| f.name == "snm").and_then(|f| f.values.first()).and_then(|v| match v {
@@ -3091,7 +3113,7 @@ pub fn build_pigeon_want_vsf(
 
 /// Parse + verify a `pigeon_want` frame → ((tok, hash, missing slot indices), sender).
 pub fn parse_pigeon_want_vsf(vsf_bytes: &[u8]) -> Result<(([u8; 32], [u8; 32], Vec<u32>), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None).map_err(|e| format!("pigeon_want verification failed: {}", e))?;
+    let (header, header_end) = read_frame(vsf_bytes).map_err(|e| format!("pigeon_want verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
     if section_name != "pigeon_want" {
@@ -3150,7 +3172,7 @@ pub fn build_attach_req_want_vsf(
 
 /// Parse + verify an `attach_req` frame. Returns ((conversation_token, content_hash, want bitmap), sender_pubkey). Same caller-side authorization rule as attach_blob.
 pub fn parse_attach_req_vsf(vsf_bytes: &[u8]) -> Result<(([u8; 32], [u8; 32], Option<Vec<u8>>), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("attach_req verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
 
@@ -3197,7 +3219,7 @@ pub fn build_grp_relay_vsf(conversation_token: &[u8; 32], inner: &[u8], device_p
 
 /// Parse + verify a `grp_relay` frame. Returns ((conversation_token, inner frame bytes), relaying device pubkey). The inner frame is verified separately, as the chat frame it is.
 pub fn parse_grp_relay_vsf(vsf_bytes: &[u8]) -> Result<(([u8; 32], Vec<u8>), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None).map_err(|e| format!("grp_relay verification failed: {}", e))?;
+    let (header, header_end) = read_frame(vsf_bytes).map_err(|e| format!("grp_relay verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
     if section_name != "grp_relay" {
@@ -3267,7 +3289,7 @@ pub fn build_attach_none_vsf(
 
 /// Parse + verify an `attach_none` frame. Returns ((conversation_token, content_hash), sender_pubkey).
 pub fn parse_attach_none_vsf(vsf_bytes: &[u8]) -> Result<(([u8; 32], [u8; 32]), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("attach_none verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
 
@@ -3285,7 +3307,7 @@ pub fn parse_attach_none_vsf(vsf_bytes: &[u8]) -> Result<(([u8; 32], [u8; 32]), 
 
 /// Parse + verify an `attach_have` frame. Returns ((conversation_token, content_hash), sender_pubkey).
 pub fn parse_attach_have_vsf(vsf_bytes: &[u8]) -> Result<(([u8; 32], [u8; 32]), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("attach_have verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
 
@@ -3352,7 +3374,7 @@ pub fn build_holdings_vsf(
 
 /// Parse + verify a holdings frame. Returns ((kind, nonce, sealed_hashes), sender_pubkey).
 pub fn parse_holdings_vsf(vsf_bytes: &[u8]) -> Result<((HoldingsKind, [u8; 32], Vec<u8>), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("holdings verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
@@ -3414,7 +3436,7 @@ pub fn build_pigeon_ack_vsf(
 
 /// Parse + verify a `pigeon_ack` frame → ((tok, hash, got, of), sender).
 pub fn parse_pigeon_ack_vsf(vsf_bytes: &[u8]) -> Result<(([u8; 32], [u8; 32], u32, u32), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("pigeon_ack verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
 
@@ -3462,7 +3484,7 @@ pub fn build_wfd_cred_vsf(
 
 /// Parse + verify a `wfd_cred` frame. Returns ((conversation_token, sealed_cred), sender_pubkey); the blob only opens with the pair's wfd seal key (AEAD failure = drop).
 pub fn parse_wfd_cred_vsf(vsf_bytes: &[u8]) -> Result<(([u8; 32], Vec<u8>), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("wfd_cred verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
 
@@ -3506,7 +3528,7 @@ pub fn build_addr_book_vsf(sealed_book: Vec<u8>, device_pubkey: &[u8; 32], devic
 
 /// Parse + verify an `addr_book` frame. Returns (sealed book, sender pubkey); the book opens only under the key the sender shares with us.
 pub fn parse_addr_book_vsf(vsf_bytes: &[u8]) -> Result<(Vec<u8>, [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None).map_err(|e| format!("addr_book verification failed: {}", e))?;
+    let (header, header_end) = read_frame(vsf_bytes).map_err(|e| format!("addr_book verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
     if section_name != "addr_book" {
@@ -3546,7 +3568,7 @@ pub fn build_release_tell_vsf(manifest: &[u8], device_pubkey: &[u8; 32], device_
 
 /// Parse + verify a `release_tell` frame's envelope. Returns (the manifest's bytes, sender pubkey); the manifest is verified by the receiver against the release key (peer_release::verify), never here.
 pub fn parse_release_tell_vsf(vsf_bytes: &[u8]) -> Result<(Vec<u8>, [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None).map_err(|e| format!("release_tell verification failed: {}", e))?;
+    let (header, header_end) = read_frame(vsf_bytes).map_err(|e| format!("release_tell verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
     let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
     if section_name != "release_tell" {
@@ -3594,7 +3616,7 @@ pub fn build_chain_reset_vsf(
 
 /// Parse + verify a `chain_reset` frame. Returns ((conversation_token, sealed_nonce), sender_pubkey); the blob only opens with the fleet key (AEAD failure = drop, non-member noise).
 pub fn parse_chain_reset_vsf(vsf_bytes: &[u8]) -> Result<(([u8; 32], Vec<u8>), [u8; 32]), String> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None)
+    let (header, header_end) = read_frame(vsf_bytes)
         .map_err(|e| format!("chain_reset verification failed: {}", e))?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
 
@@ -3660,7 +3682,7 @@ pub struct BlindFramePayload {
 pub fn parse_any_blind_frame(
     vsf_bytes: &[u8],
 ) -> Option<(BlindFrameKind, BlindFramePayload, [u8; 32])> {
-    let (header, header_end) = vsf::verification::read_verified(vsf_bytes, None).ok()?;
+    let (header, header_end) = read_frame(vsf_bytes).ok()?;
     let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes).ok()?;
     let sent_osc = header_creation_oscillations(&header);
 
@@ -4780,6 +4802,60 @@ mod signed_frame_tests {
 
     fn me() -> DevicePubkey {
         DevicePubkey::from_bytes(key().public.to_bytes())
+    }
+
+    /// The second egg is checked: once a chain held here declares a lattice key for a device, a frame from it must carry that key's egg and the egg must verify; the anchor alone is a stripped frame, and an egg of the other lattice scheme means our copy of its chain is the old one.
+    #[test]
+    fn a_frame_is_held_to_the_lattice_key_its_signer_declared() {
+        use crate::network::fgtw::fleet::{self, FleetSigner, SigningBundle};
+        let falcon = SigningBundle::derive(b"frame-egg-test-machine");
+        let spirix = falcon.on_spirix().unwrap();
+        let device = falcon.keypair().public.to_bytes();
+        let ping = FgtwMessage::StatusPing { timestamp: 11, sender_pubkey: DevicePubkey::from_bytes(device), provenance_hash: [1; 32] };
+        let by_falcon = ping.signed_with(&falcon).unwrap();
+        let by_spirix = ping.signed_with(&spirix).unwrap();
+        let by_anchor = ping.signed_with(falcon.keypair()).unwrap();
+        // The device's own Ed25519 egg beside a Falcon egg made with some other key: what a holder of the Ed25519 key alone could build.
+        struct Mixed(SigningBundle, SigningBundle);
+        impl FleetSigner for Mixed {
+            fn keypair(&self) -> &Keypair {
+                self.0.keypair()
+            }
+            fn eggs(&self, msg: &[u8], schemes: fgtw::fleet::scheme::Mask) -> Vec<fgtw::fleet::Egg> {
+                let mut eggs = self.0.keypair().eggs(msg, schemes);
+                eggs.extend(self.1.eggs(msg, schemes).into_iter().filter(|e| e.scheme != fgtw::fleet::scheme::ED25519));
+                eggs
+            }
+            fn bundle(&self) -> Option<fgtw::pq::KeyBundle> {
+                self.0.bundle()
+            }
+        }
+        let by_other_falcon = ping.signed_with(&Mixed(falcon.clone(), SigningBundle::derive(b"frame-egg-test-other"))).unwrap();
+
+        // No chain held for the device: each stands on its Ed25519 anchor.
+        for frame in [&by_falcon, &by_spirix, &by_anchor, &by_other_falcon] {
+            assert!(FgtwMessage::from_vsf_bytes(frame).is_ok());
+        }
+
+        // Its chain is held, with the Falcon bundle declared.
+        let mut chain = fgtw::fleet::MembershipBlob::genesis(&falcon, [0x51; 32], &[0x52; 32], 100);
+        chain.declare(&falcon, 150);
+        assert!(fleet::hold_chain(&chain));
+        assert!(FgtwMessage::from_vsf_bytes(&by_falcon).is_ok());
+        assert!(FgtwMessage::from_vsf_bytes(&by_anchor).is_err(), "the anchor alone is a stripped frame");
+        assert!(FgtwMessage::from_vsf_bytes(&by_other_falcon).is_err(), "a Falcon egg under another key is refused, good anchor or not");
+        assert!(!fleet::take_moved().contains(&device));
+        assert!(FgtwMessage::from_vsf_bytes(&by_spirix).is_err(), "an egg under a key the held chain does not name proves nothing");
+        assert!(fleet::take_moved().contains(&device), "and the signer is owed a fresh read of its chain");
+        assert!(FgtwMessage::from_vsf_bytes(&by_spirix).is_err());
+        assert!(!fleet::take_moved().contains(&device), "raised once");
+
+        // The chain with its Spirix Declare arrives: the device is held to the new key and its Falcon eggs count no more.
+        chain.declare(&spirix, 300);
+        assert!(fleet::hold_chain(&chain));
+        assert!(FgtwMessage::from_vsf_bytes(&by_spirix).is_ok());
+        assert!(FgtwMessage::from_vsf_bytes(&by_falcon).is_err());
+        assert!(FgtwMessage::from_vsf_bytes(&by_anchor).is_err());
     }
 
     /// One of each signed kind.

@@ -2872,6 +2872,11 @@ async fn run_checker(
                         // THE STRANGER GATE (security audit NET-09): a signer we do not know — no contact, no sibling, no group member — may only speak the few frames a stranger has business sending: the CLUTCH proof (a freshly reconciled sibling's key is not yet in the allowlist, see below), a friend knock, and the fleet join and chain asks, whose admission the UI thread decides.
                         // Everything else from an unknown key is dropped here on a header read (the signer key and the TOC section name are cheap to pull) before any rung of the ladder hashes and verifies the frame, so a stranger cannot spend our receive loop on signatures that verify under a key they made, nor fill the UI queue with the updates those rungs would emit.
                         // The PT path has carried the same gate since the ~500 KB offer; this is the UDP and relay half of it.
+                        // A known device heard under a lattice key our copy of its chain does not hold (fleet::frame_eggs, raised by the parse of an earlier frame): the same stale-fold edge, so the UI reads its fleet again.
+                        for moved in crate::network::fgtw::fleet::take_moved() {
+                            crate::logf!("Status: {} signs with a lattice key the chain held for it does not name; its frames are refused until its chain is read again", crate::fp(&moved));
+                            send_status_update(&status_tx_recv, StatusUpdate::StrangerFrame { sender_pubkey: DevicePubkey::from_bytes(moved) }, &event_proxy_recv);
+                        }
                         if let Some((section, signer)) = stranger_refusal(msg_bytes, &contacts_recv, &our_device_pk) {
                             stranger_drop_log(&section, msg_bytes.len(), src_addr, &signer);
                             // The stale-fold edge (field 2026-11-05, Daniel): a contact whose phone moved keys speaks from a key our fold has never seen, and every frame of theirs dies here, the ceremony offer included; the UI re-reads that contact's fleet, once per key per session.
