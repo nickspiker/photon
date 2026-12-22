@@ -248,6 +248,13 @@ The owner: "I think not in the plain. I'd want to type in each handle exactly an
 - The knocks are a stub: carried under the signature, filled and read by nothing.
 - Not built: the worker keeping a claim beside the chain, the friend's prompt and private accept, the lock on accept, the challenge that leads to an objection, taking a found device back.
 
+### fgtw.org keeping claims (owner, 2026-12-22; not built)
+
+- **Approved:** two new prefixes in the bucket, `claim/<handle proof>/<new genesis hash>` for a claim and `claim_obj/<handle proof>/<claim id>/<device>` for each objection to it.
+- **Approved:** keeping a claim records the founder's plate as owned by this handle, so one piece of hardware backs one claim across all handles.
+- A write comes from the claim's founder alone and is weighed by `fgtw::mint::weigh` against the stored older chain. The older chain at `fleet/v1/…` is never replaced, and no claim leaves for its age.
+- **OPEN:** where the newer chain's working state lives. Every other slot (fan-out, fleet state, the space, inbox, bells, phonebook rows, bind requests) is keyed by the handle proof and gated on the one stored chain, so a second chain for the same handle can write none of them.
+
 ## Built, 2026-12-15
 
 - **The anchor type and the two new kinds** (fgtw d046cf8): `fleet::Anchor` (`None`, `Plate { plate, source }`, `Ferros { key }`) read from a chain's plate and kind by `Anchor::of`; `plate::MAC` = 6 and `plate::FERROS` = 7; `plate::anchors(kind)`; `MembershipBlob::anchor_of`, `holds_anchor`, `holds_anchor_without`. A ferros anchor rides ops and binding requests as `ke`, a plate as `hb`; a marker that disagrees with its kind is malformed.
