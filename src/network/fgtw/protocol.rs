@@ -422,7 +422,11 @@ impl FgtwMessage {
             }
             _ => return Err("an unsigned frame kind handed to signed_bytes".to_string()),
         };
-        fgtw::pq::signed_frame(section, signer, timestamp)
+        if ANCHOR_ONLY.contains(&section.name.as_str()) {
+            fgtw::pq::signed_frame(section, signer.keypair(), timestamp)
+        } else {
+            fgtw::pq::signed_frame(section, signer, timestamp)
+        }
     }
 
     /// Deserialize from proper VSF file
@@ -1247,14 +1251,24 @@ fn extract_header_provenance(header: &vsf::file_format::VsfHeader) -> Result<[u8
 /// Every parser in this file takes a frame thru here, so the second egg is checked on whichever path the frame came by: straight, over PT, over the relay, or inside another member's relay frame.
 fn read_frame(bytes: &[u8]) -> Result<(vsf::file_format::VsfHeader, usize), String> {
     let read = vsf::verification::read_verified(bytes, None)?;
-    frame_eggs_ok(bytes)?;
+    let anchor_enough = read.0.fields.first().is_some_and(|f| ANCHOR_ONLY.contains(&f.name.as_str()));
+    eggs_verdict(crate::network::fgtw::fleet::frame_eggs(bytes, anchor_enough))?;
     Ok(read)
 }
 
+/// The kinds sent with ONE egg, the Ed25519 anchor (owner, 2026-12-22): presence and path chatter, sent to every device of every contact on a cadence, where the lattice egg is about 700 bytes a frame.
+/// What a forged one buys is a false presence or a wrong address for a device, and everything steered there is still sealed under keys the forger does not hold; forging one takes a break of Ed25519 at that moment, and nothing recorded today helps later.
+/// Everything that carries content or changes state keeps both eggs.
+const ANCHOR_ONLY: [&str; 6] = ["ping", "pong", "reflect", "reflect_resp", "punch", "punch_ack"];
+
 /// The lattice half of a frame's check alone, for the CLUTCH parsers, whose header carries the ceremony id where vsf's verified read expects the content's provenance.
 fn frame_eggs_ok(bytes: &[u8]) -> Result<(), String> {
+    eggs_verdict(crate::network::fgtw::fleet::frame_eggs(bytes, false))
+}
+
+fn eggs_verdict(verdict: crate::network::fgtw::fleet::FrameEggs) -> Result<(), String> {
     use crate::network::fgtw::fleet::FrameEggs;
-    match crate::network::fgtw::fleet::frame_eggs(bytes) {
+    match verdict {
         FrameEggs::Good => Ok(()),
         FrameEggs::Moved => Err("the signer moved its lattice key and the chain held for it is the old one".to_string()),
         FrameEggs::Bad(e) => Err(format!("lattice egg: {e}")),
@@ -4812,9 +4826,13 @@ mod signed_frame_tests {
         let spirix = falcon.on_spirix().unwrap();
         let device = falcon.keypair().public.to_bytes();
         let ping = FgtwMessage::StatusPing { timestamp: 11, sender_pubkey: DevicePubkey::from_bytes(device), provenance_hash: [1; 32] };
-        let by_falcon = ping.signed_with(&falcon).unwrap();
-        let by_spirix = ping.signed_with(&spirix).unwrap();
-        let by_anchor = ping.signed_with(falcon.keypair()).unwrap();
+        let photon = FgtwMessage::ChatMessage { timestamp: 13, conversation_token: [3; 32], lane: [4; 32], prev_msg_hp: [5; 32], ciphertext: vec![6; 48], sender_pubkey: DevicePubkey::from_bytes(device), era: Some(7) };
+        let by_falcon = photon.signed_with(&falcon).unwrap();
+        let by_spirix = photon.signed_with(&spirix).unwrap();
+        let by_anchor = photon.signed_with(falcon.keypair()).unwrap();
+        // A ping goes out with the anchor alone whatever the signer holds, and fits well inside half a kilobyte.
+        let ping_sent = ping.signed_with(&falcon).unwrap();
+        assert!(ping_sent.len() < 1 << 9, "a ping carries one egg ({} bytes)", ping_sent.len());
         // The device's own Ed25519 egg beside a Falcon egg made with some other key: what a holder of the Ed25519 key alone could build.
         struct Mixed(SigningBundle, SigningBundle);
         impl FleetSigner for Mixed {
@@ -4830,7 +4848,15 @@ mod signed_frame_tests {
                 self.0.bundle()
             }
         }
-        let by_other_falcon = ping.signed_with(&Mixed(falcon.clone(), SigningBundle::derive(b"frame-egg-test-other"))).unwrap();
+        let other = Mixed(falcon.clone(), SigningBundle::derive(b"frame-egg-test-other"));
+        let by_other_falcon = photon.signed_with(&other).unwrap();
+        // A ping built with a lattice egg all the same, a good one and a forged one: an egg that is there is checked.
+        let ping_with = |signer: &dyn FleetSigner| {
+            let mut section = vsf::VsfSection::new("ping");
+            section.add_field("ask", VsfType::hb(vec![1; 32]));
+            fgtw::pq::signed_frame(section, signer, 11).unwrap()
+        };
+        let (ping_good_egg, ping_forged_egg) = (ping_with(&falcon), ping_with(&other));
 
         // No chain held for the device: each stands on its Ed25519 anchor.
         for frame in [&by_falcon, &by_spirix, &by_anchor, &by_other_falcon] {
@@ -4843,6 +4869,9 @@ mod signed_frame_tests {
         assert!(fleet::hold_chain(&chain));
         assert!(FgtwMessage::from_vsf_bytes(&by_falcon).is_ok());
         assert!(FgtwMessage::from_vsf_bytes(&by_anchor).is_err(), "the anchor alone is a stripped frame");
+        assert!(FgtwMessage::from_vsf_bytes(&ping_sent).is_ok(), "a ping stands on its anchor");
+        assert!(FgtwMessage::from_vsf_bytes(&ping_good_egg).is_ok());
+        assert!(FgtwMessage::from_vsf_bytes(&ping_forged_egg).is_err(), "a lattice egg on a ping is checked when it is there");
         assert!(FgtwMessage::from_vsf_bytes(&by_other_falcon).is_err(), "a Falcon egg under another key is refused, good anchor or not");
         assert!(!fleet::take_moved().contains(&device));
         assert!(FgtwMessage::from_vsf_bytes(&by_spirix).is_err(), "an egg under a key the held chain does not name proves nothing");

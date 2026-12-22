@@ -126,6 +126,8 @@ Stamps come from photon's own clock (`time_base::now_osc`), not the wall clock.
 **Both eggs are checked** (owner, 2026-12-22). A frame carries Ed25519 and the signer's lattice egg; vsf verifies the first against the header's own key, and `fleet::frame_eggs` verifies the second against the bundle the signer declared in a chain held this session.
 Every parser in `fgtw/protocol.rs` reads thru `read_frame`, the CLUTCH parsers thru `frame_eggs_ok`, so the check holds on every path a frame can come by.
 A device that declared a lattice key and sends the anchor alone is refused: that is the stripped frame the second egg exists to close.
+Six kinds go out with ONE egg, the anchor (`ANCHOR_ONLY`: `ping`, `pong`, `reflect`, `reflect_resp`, `punch`, `punch_ack`; owner, 2026-12-22): presence and path chatter on a cadence, where a forged frame buys a false presence or a wrong address for traffic that stays sealed, and the lattice egg was about 700 bytes on each.
+A lattice egg found on one of them is still checked, so they can take the second egg back, senders first, with no flag day.
 A device no held chain declares a bundle for stands on its anchor, as a stranger's opening frames must.
 A frame under the lattice scheme the held bundle does not name is refused and raises the stale-fold notice, so that device's fleet is read again; the chain itself travels in `fleet_resp`, whose parser is fgtw's and checks the anchor only, since the chain proves itself.
 Each contact record in the vault keeps its member devices' declared bundles (`fleet_bundle`, written when a fold is adopted), so a contact's devices are held to both eggs from the launch; a bundle a chain gives during the session replaces the stored one.

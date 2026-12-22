@@ -176,11 +176,15 @@ pub enum FrameEggs {
 
 /// Check a frame's lattice egg (the half vsf leaves to policy: it verifies the Ed25519 anchor alone).
 /// A device that declared a lattice key is held to it on every frame: a frame from it with the anchor alone is a stripped frame, the downgrade the second egg exists to close.
-pub fn frame_eggs(bytes: &[u8]) -> FrameEggs {
+/// `anchor_enough`: the frame is of a kind sent with the Ed25519 egg alone (protocol.rs `ANCHOR_ONLY`, the presence and path chatter), so a missing lattice egg is no fault; one that IS there is still checked like any other, which is what lets these kinds take the second egg back later with no flag day.
+pub fn frame_eggs(bytes: &[u8], anchor_enough: bool) -> FrameEggs {
     let Ok(signer) = vsf::verification::extract_signer_pubkey(bytes) else { return FrameEggs::Good };
     let Some(bundle) = device_bundle(&signer) else { return FrameEggs::Good };
     let lattice = bundle.mask() & scheme::MASK_LATTICE;
     if lattice == 0 {
+        return FrameEggs::Good;
+    }
+    if anchor_enough && !vsf::verification::header_eggs(bytes).is_ok_and(|(_, eggs, _)| eggs.iter().any(|e| e.scheme == scheme::FALCON512 || e.scheme == scheme::FN_DSA_512_SPIRIX)) {
         return FrameEggs::Good;
     }
     let held = if lattice & (1 << scheme::FALCON512) != 0 { scheme::FALCON512 } else { scheme::FN_DSA_512_SPIRIX };
