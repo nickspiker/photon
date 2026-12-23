@@ -1825,7 +1825,8 @@ mod profile_record_tests {
         let mut chain = fgtw::fleet::MembershipBlob::genesis_v2(&dev, HP, &friend_seed, 1_000);
         chain.declare(&dev, 1_001);
         let mask = chain.declared_mask(&dev.keypair().public.to_bytes());
-        let alias = fgtw::alias::bundle(&fgtw::alias::seed(&[9; 32], &PHOTON_DEVELOPER, &PHOTON_OPTION));
+        // The alias as a build from before the lattice move binds it, said outright so the test reads the same whichever way the move's switch stands.
+        let alias = fgtw::alias::bundle_on(&fgtw::alias::seed(&[9; 32], &PHOTON_DEVELOPER, &PHOTON_OPTION), false);
         let rotation = Rotation::make(Binding::sign(&dev, mask, &HP, &PHOTON_DEVELOPER, &PHOTON_OPTION, alias.public(), 2_000), &alias, Some(&friend_seed));
         let mut c = Contact::new(HandleText::new("zinnia"), HP, DevicePubkey::from_bytes([0x11; 32]));
         c.handle_hash = crate::crypto::clutch::identity_party_id(&friend_seed);
@@ -1853,7 +1854,7 @@ mod profile_record_tests {
         // Another kist's alias is never Photon's, and an older rotation cannot roll the alias back.
         let lumis = Rotation::make(Binding::sign(&dev, mask, &HP, &[7; 32], &PHOTON_OPTION, alias.public(), 3_000), &alias, None);
         assert!(c.take_rotation(&lumis, &chain).is_err());
-        let earlier = fgtw::alias::bundle(&fgtw::alias::seed(&[8; 32], &PHOTON_DEVELOPER, &PHOTON_OPTION));
+        let earlier = fgtw::alias::bundle_on(&fgtw::alias::seed(&[8; 32], &PHOTON_DEVELOPER, &PHOTON_OPTION), false);
         let stale = Rotation::make(Binding::sign(&dev, mask, &HP, &PHOTON_DEVELOPER, &PHOTON_OPTION, earlier.public(), 1_500), &earlier, None);
         assert!(c.take_rotation(&stale, &chain).is_err());
         assert_eq!(c.alias.as_ref().map(|(a, _)| a.ed25519()), Some(alias.public().ed25519()));
