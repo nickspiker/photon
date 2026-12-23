@@ -100,7 +100,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [Carried small blob](project_carried_small_blob.md) — BUILT 2026-12-22 (card in the space, contacts carry the signed document); never run between two devices; four calls of mine unconfirmed
 - [Profile Pending](project_profile_pending.md) — P1 LANDED 9d7916f6 (signed revisioned name/pin records); P2 open (roster codec, want/hand-on, avatars on every device)
 - [Attest→contacts 18 s](project_attest_to_contacts_latency.md) — SHELVED until flows + Pending land, then MUST fix
-- [Security audit](project_security_audit.md) — batch 1 + LIB-01 + VSF-05..12 + NET-04/06/07 receiver half FIXED by 2026-11-03 (v139); PROVENANCE PIN until 2027-02-01; NET-04/05 wire half = next flag day; Mediums next
+- [Security audit](project_security_audit.md) — batch 1 + LIB-01 + VSF-05..12 + NET-04/06/07 receiver half FIXED by 2026-11-03 (v139); PROVENANCE PIN until 2027-02-01; NET-04/05 wire half BUILT 2026-12-22 in the flag-day tree; NET-11 second cold key NOT built (needs the owner's cold key)
 - [Pipe auth](project_pipe_auth.md) — 2026-11-18 relay pipes prove the device key; unsigned window OPEN; 4-step checklist before closing
 - [vault seed stretch](project_vault_seed_stretch.md) — BUILT 2026-12-01 as the domain key's root in the capsule slot
 - [ferros media latency](project_ferros_media_latency.md) — OWNER DIRECTION 2026-11-24: waves+beams on ferros, near-zero latency, no fallbacks, design up front with ferros, benchmark + iterate
