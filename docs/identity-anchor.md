@@ -160,6 +160,7 @@ pub enum Anchor {
 
 - On the wire the two carrying variants are told apart by their VSF type marker, never by position: a plate stays `hb` with its source beside it, the ferros key is a key type.
 - A new op version carries it on Genesis, Add and Declare, and the binding request carries it under both signatures as the plate is today; older builds read such an op as malformed, which is the flag day.
+- **Recorded at every modify (owner, 2026-12-23), built as chain op v5.** A remove, a lock, an unlock and a checkpoint carry the plate and its kind too, both optional. There they are the SIGNING device's own, never the device the op names: a device speaks for its own hardware and no other, so a lock cannot pin a plate on the device it locks. The fold keeps the newest statement per device as it does a declare's. The signer gives it thru fgtw `FleetSigner::hardware` (Photon: `our_plate`), and nothing is stated until the move's switch is thrown, since no build from before the flag day parses a v5 op.
 - The person key: `blake3::derive_key(<one dated context string>, identity_seed)`, taking nothing else, so the ferros kernel derives it at unlock.
 
 ## From the ferros session, 2026-12-14

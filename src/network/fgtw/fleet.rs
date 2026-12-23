@@ -540,6 +540,15 @@ impl FleetSigner for DeviceSigner {
             DeviceSigner::Live(falcon, _) => falcon.bundle(),
         }
     }
+    /// What a remove, a lock, an unlock and a checkpoint signed here record of this hardware (fgtw `FleetSigner::hardware`, v5 chain ops from the one identity flag day on).
+    /// Reads the chip on Linux like [`our_plate`], and every such op is signed on a worker.
+    fn hardware(&self) -> (Option<[u8; 32]>, u8) {
+        match self {
+            // A bare key is not known to be this device's own (the other root of a conversion, a key a test made), so it states nothing.
+            DeviceSigner::Ed(_) => (None, fgtw::fleet::plate::UNSTATED),
+            DeviceSigner::Pq(_) | DeviceSigner::Live(..) => our_plate(),
+        }
+    }
 }
 
 // ── The join over the mesh (docs/pairing-v2.md; Nick 2026-10-26). The binding request is BUILT here, once, and goes two ways with the same stamp: to the seed's registry when it answers (`bindreq_post`), and straight to every sponsor device heard on the LAN as a `bind_req` frame (protocol.rs). The fan-out likewise: a grow is sealed here, handed to the newcomer and the siblings as a `fanout_resp` frame, and mirrored to the seed when it answers. ──
