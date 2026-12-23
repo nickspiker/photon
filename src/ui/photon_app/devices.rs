@@ -1980,6 +1980,11 @@ impl super::app_core::Core {
         std::thread::spawn(move || {
             let outcome = match crate::network::fgtw::fleet::fetch_successor(&handle_proof) {
                 Ok(Some(record)) => match record.verify_for_pin(&pinned_genesis) {
+                    // A rename moves the person to another handle's slot: this build re-pins a re-found only, and says so when it meets the other.
+                    Ok(()) if record.is_rename() => {
+                        crate::logf!("SUCCESSION: {} has moved to another handle (a rename); following one is not built here, the pin stays", crate::fp(&handle_proof));
+                        None
+                    }
                     Ok(()) => Some(record.new_genesis_hash),
                     Err(e) => {
                         crate::logf!(
