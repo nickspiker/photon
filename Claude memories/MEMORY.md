@@ -100,13 +100,13 @@ Hooks are reminders; read the topic file before acting on one.
 - [Carried small blob](project_carried_small_blob.md) — BUILT 2026-12-22 (card in the space, contacts carry the signed document); never run between two devices; four calls of mine unconfirmed
 - [Profile Pending](project_profile_pending.md) — P1 LANDED 9d7916f6 (signed revisioned name/pin records); P2 open (roster codec, want/hand-on, avatars on every device)
 - [Attest→contacts 18 s](project_attest_to_contacts_latency.md) — SHELVED until flows + Pending land, then MUST fix
-- [Security audit](project_security_audit.md) — batch 1 + LIB-01 + VSF-05..12 + NET-04/06/07 receiver half FIXED by 2026-11-03 (v139); PROVENANCE PIN until 2027-02-01; NET-04/05 wire half BUILT 2026-12-22 in the flag-day tree; NET-11 second cold key NOT built (needs the owner's cold key)
+- [Security audit](project_security_audit.md) — batch 1 + LIB-01 + VSF-05..12 + NET-04/06/07 receiver half FIXED by 2026-11-03 (v139); PROVENANCE PIN until 2027-02-01; NET-04/05 wire half BUILT 2026-12-22 in the flag-day tree; NET-11 second cold key BUILT 2026-12-23 (ferros capsule check + installers still first key only)
 - [Pipe auth](project_pipe_auth.md) — 2026-11-18 relay pipes prove the device key; unsigned window OPEN; 4-step checklist before closing
 - [vault seed stretch](project_vault_seed_stretch.md) — BUILT 2026-12-01 as the domain key's root in the capsule slot
 - [ferros media latency](project_ferros_media_latency.md) — OWNER DIRECTION 2026-11-24: waves+beams on ferros, near-zero latency, no fallbacks, design up front with ferros, benchmark + iterate
 - [Fleet key split 2026-12-13](project_fleet_key_split_2026_12_13.md) — HEALED on the desktop 12-14 (person key derived); owner's fleet only; MacBook RustDesk updated 12-22; Pro under ferros still to settle
 - [Fleet where verb](project_fleet_where_verb.md) — 2026-12-14: sibling address lookup for RustDesk on the control socket, then pt riding; not built
-- [Identity anchor rule](project_identity_anchor_rule.md) — DECIDED 2026-12-14: plate to mint, one anchored member always, unplated may join; ferros its own kind; not built
+- [Identity anchor rule](project_identity_anchor_rule.md) — DECIDED 2026-12-14: plate to mint, one anchored member always, unplated may join; ferros its own kind; plate at every modify BUILT 2026-12-23 (op v5)
 - [ferros kist warrant](project_ferros_kist_warrant.md) — each published ferros capsule needs a warrant; send its hash to the ferros session
 - [ferros capsule deploy HOLD](project_ferros_capsule_deploy_hold.md) — Pro clear, 8a not (pre-374cb1ba); owner shipped v159 with the capsule anyway 2026-11-28; delete once the 8a is reflashed
 - [vault domain separation](project_vault_domain_separation.md) — STAGE 1 BUILT 2026-12-01 (kete domain key + atomic in-place conversion, CSTV-02 root in the capsule slot, device-scope salt); grants, shared user domain, chip salts, ferros minting OPEN; field test pending

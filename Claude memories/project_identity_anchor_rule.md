@@ -14,7 +14,8 @@ My reading, not his words: a device's anchor becomes a typed choice in fgtw (a p
 
 CONFIRMED 2026-12-14: "Yes, the Rust variants, not user settings"; and "Existing unachored identities get grandfathered in."
 
-OPEN, his to answer: the assurance level a ferros kind states before PIPE (he said a flashed ferros could export the ira); whether "recorded at every modify" means a new op version for remove, lock and checkpoint.
+OPEN, his to answer: the assurance level a ferros kind states before PIPE (he said a flashed ferros could export the ira).
+ANSWERED 2026-12-23 ("Yes on 3"): the plate is recorded at every modify. BUILT as chain op v5 (fgtw b6dc3ad, photon 5dcb4b62): remove, lock, unlock and checkpoint carry plate + kind, optional, and there they are the SIGNER's own (my call, not his words: a device speaks only for its own hardware, so a lock cannot pin a plate on its target); given thru `FleetSigner::hardware`, stated only once `LATTICE_MOVE` is thrown.
 
 **Why:** Sybil resistance: with the one-plate-one-identity gate already at the seed, a mint costs one piece of hardware.
 
