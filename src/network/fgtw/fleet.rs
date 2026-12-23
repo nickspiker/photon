@@ -539,6 +539,11 @@ impl FleetSigner for DeviceSigner {
 pub fn our_plate() -> (Option<[u8; 32]>, u8) {
     use fgtw::fleet::plate;
     use tohu::device::PlateSource;
+    // The development override is a whole device of its own (fingerprint.rs), and the plate is this hardware's, which the real instance beside it states: two identities stating one plate is what the seed's one-plate gate refuses, so the stand-in states none and joins as a device without an anchor.
+    #[cfg(all(feature = "development", not(target_os = "android")))]
+    if std::env::var_os("PHOTON_FINGERPRINT").is_some_and(|v| !v.is_empty()) {
+        return (None, plate::FILE);
+    }
     let (plate, source) = tohu::device::plate_with_source();
     let kind = match source {
         PlateSource::File => plate::FILE,

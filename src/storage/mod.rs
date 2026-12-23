@@ -56,6 +56,16 @@ pub fn open_session_vault(
 /// Whether this process asks the security chip for the salt: tests turn it off ([`isolate_test_storage`]), so a test vault never defines an index or makes a key in the developer's chip.
 static CHIP_SALT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+/// Whether this process may ask the chip for the salt, or destroy it.
+/// Never a development stand-in device (`PHOTON_FINGERPRINT`, network/fgtw/fingerprint.rs): the chip's salt is the machine's, shared with the real instance beside it, and a stand-in that was removed from its test identity would destroy the salt the real vault is sealed under.
+fn chip_salt_asked() -> bool {
+    #[cfg(feature = "development")]
+    if std::env::var_os("PHOTON_FINGERPRINT").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    CHIP_SALT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Set once the chip has answered (or refused) for this process: asking the chip costs a TPM round trip (about 100 ms on Windows), and every vault open would ask again.
 static CHIP_SALT_SEEN: std::sync::Mutex<Option<Option<[u8; 32]>>> = std::sync::Mutex::new(None);
 
@@ -78,7 +88,7 @@ const CHIP_PROVES_FIRST: bool = cfg!(any(target_os = "android", target_os = "mac
 /// The chip-held salt where a chip answers this process (tohu `device::chip_salt_kept`: two NV indexes on Linux, two Platform Crypto Provider keys on Windows, two Android Keystore keys, two APFS volumes on an Apple silicon Mac), None elsewhere, once per process.
 /// The chip keeps it twice (owner, 2026-12-22): a copy found lost or damaged is made again from the other in the same ask, told apart by the mark kept here, and the line below says so.
 fn chip_salt(vault: &FlatStorage) -> Option<[u8; 32]> {
-    if !CHIP_SALT.load(std::sync::atomic::Ordering::Relaxed) {
+    if !chip_salt_asked() {
         return None;
     }
     if let Some(seen) = CHIP_SALT_SEEN.lock().ok().and_then(|g| *g) {
@@ -559,7 +569,7 @@ pub fn retire_and_discard_device_vault() -> Result<bool, String> {
     {
         // THE SHRED IS THE SALT (owner 2026-11-24): the chip's salt destroyed first, so every value sealed under it is dead whatever the flash keeps of the files discarded next.
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "macos"))]
-        if CHIP_SALT.load(std::sync::atomic::Ordering::Relaxed) {
+        if chip_salt_asked() {
             match tohu::device::chip_salt_destroy() {
                 Ok(()) => crate::log("STORAGE: the chip's salt destroyed"),
                 Err(e) => crate::logf!("STORAGE: the chip's salt was not destroyed ({}); a chip that held none answers so too", e),
