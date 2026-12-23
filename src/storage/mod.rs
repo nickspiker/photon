@@ -1496,6 +1496,18 @@ mod blob_manifest_tests {
     }
 }
 
+/// The name a development stand-in device keeps its process-lifetime state under: its data dir's hash, so each stand-in has its own.
+/// A stand-in (`PHOTON_FINGERPRINT` beside its own `PHOTON_DATA_DIR`) is another device of another identity on the same machine: sharing the runtime dir and tohu's session file with the real instance had it read that session and write its own over it (found 2026-12-23).
+/// None in a build without the development feature, and for the real instance.
+pub fn standin_tag() -> Option<String> {
+    #[cfg(all(feature = "development", not(target_os = "android"), not(target_os = "ferros")))]
+    if std::env::var_os("PHOTON_FINGERPRINT").is_some_and(|v| !v.is_empty()) {
+        let dir = std::env::var("PHOTON_DATA_DIR").ok().filter(|d| !d.is_empty())?;
+        return Some(hex::encode(&blake3::hash(dir.as_bytes()).as_bytes()[..8]));
+    }
+    None
+}
+
 /// Process-lifetime artifacts (single-instance lock, control socket) live in the RUNTIME dir, not config — they are not state, and the config-dir census is exactly two files (log + vault). tmpfs where available, so a crash leaves nothing behind past reboot.
 pub fn runtime_dir() -> std::path::PathBuf {
     // ferros has no directories: a name the file operations refuse, so every process-lifetime artifact fails loudly until it lives in the vault.
@@ -1510,7 +1522,10 @@ pub fn runtime_dir() -> std::path::PathBuf {
     #[cfg(unix)]
     if let Ok(d) = std::env::var("XDG_RUNTIME_DIR") {
         if !d.is_empty() {
-            return std::path::PathBuf::from(d).join("photon");
+            return std::path::PathBuf::from(d).join(match standin_tag() {
+                Some(t) => format!("photon-{t}"),
+                None => String::from("photon"),
+            });
         }
     }
     #[cfg(unix)]

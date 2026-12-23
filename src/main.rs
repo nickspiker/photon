@@ -8,6 +8,10 @@ fn main() {
     // The copy root owns (root for remote commands) and its install verb are never Photon: they answer and exit before anything of Photon's starts.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     photon_messenger::platform::root::dispatch();
+    // A development stand-in device keeps a session of its own, named before anything reads one.
+    if let Some(tag) = photon_messenger::storage::standin_tag() {
+        tohu::set_session_tag(&tag);
+    }
     // Initialize logging (redirects stdout/stderr to file on Windows GUI apps)
     photon_messenger::init_logging();
     // FIRST log line: which build is this? Every submitted log now self-identifies its version + commit.
