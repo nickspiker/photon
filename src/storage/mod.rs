@@ -1501,11 +1501,33 @@ mod blob_manifest_tests {
 /// None in a build without the development feature, and for the real instance.
 pub fn standin_tag() -> Option<String> {
     #[cfg(all(feature = "development", not(target_os = "android"), not(target_os = "ferros")))]
-    if std::env::var_os("PHOTON_FINGERPRINT").is_some_and(|v| !v.is_empty()) {
-        let dir = std::env::var("PHOTON_DATA_DIR").ok().filter(|d| !d.is_empty())?;
-        return Some(hex::encode(&blake3::hash(dir.as_bytes()).as_bytes()[..8]));
+    {
+        // Read once: the log sink asks at every line.
+        static TAG: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        return TAG
+            .get_or_init(|| {
+                if !std::env::var_os("PHOTON_FINGERPRINT").is_some_and(|v| !v.is_empty()) {
+                    return None;
+                }
+                let dir = std::env::var("PHOTON_DATA_DIR").ok().filter(|d| !d.is_empty())?;
+                Some(hex::encode(&blake3::hash(dir.as_bytes()).as_bytes()[..8]))
+            })
+            .clone();
     }
+    #[allow(unreachable_code)]
     None
+}
+
+/// Put everything a development stand-in device keeps under its own names, before anything opens: tohu's session file, and the vault ring in its data dir.
+/// The ring was the gap (found 2026-12-23): kete names the ring dir itself, so a stand-in's vault sat in the real instance's config dir, where that instance's census deletes it at its next start, and a stand-in that is a member of a chain can leave it only with that vault.
+/// kete joins the app's directory name under the dir it is handed, and the stand-in's census sweeps its data dir of everything but the ring and the log, so the data dir must itself bear that name; one that does not stops the start.
+pub fn standin_setup() {
+    let Some(tag) = standin_tag() else { return };
+    tohu::set_session_tag(&tag);
+    let data = photon_config_dir().expect("a stand-in has its PHOTON_DATA_DIR");
+    let named = data.file_name().is_some_and(|n| n == APP.dir);
+    let parent = data.parent().filter(|_| named).unwrap_or_else(|| panic!("a stand-in's PHOTON_DATA_DIR must be a directory named `{}`: its vault ring lives there, and {} is not", APP.dir, data.display()));
+    kete::set_vault_dirs_override(parent.to_string_lossy().into_owned(), String::new());
 }
 
 /// Process-lifetime artifacts (single-instance lock, control socket) live in the RUNTIME dir, not config — they are not state, and the config-dir census is exactly two files (log + vault). tmpfs where available, so a crash leaves nothing behind past reboot.

@@ -1108,6 +1108,10 @@ pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
     // Desktop logs are VOLATILE by choice (user ruling 2026-08-01): diagnostics rarely need to survive a reboot or a temp clean, so they live in the OS temp dir — tmpfs (RAM, zero disk wear) on most Linux, per-user OS-cleaned temp on macOS/Windows. Per-user suffix because Linux /tmp is shared. Falls back to the config dir if temp isn't writable.
     #[cfg(not(any(target_os = "android", target_os = "ferros")))]
     {
+        // A development stand-in device logs into its own data dir: two processes on the one temp log interleaved their records and raced its trim (2026-12-23).
+        if storage::standin_tag().is_some() {
+            return storage::photon_config_dir().ok();
+        }
         let user = std::env::var("USER")
             .or_else(|_| std::env::var("USERNAME"))
             .unwrap_or_else(|_| "shared".into());

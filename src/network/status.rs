@@ -4883,7 +4883,8 @@ async fn run_checker(
             let ts = eagle_time_now();
             let prov = compute_provenance_hash(&our_pubkey, ts);
             note_ask(&outstanding_asks, prov);
-            let bytes = FgtwMessage::PhonebookRequest { timestamp: ts, sender_pubkey: our_pubkey.clone(), provenance_hash: prov }.to_vsf_bytes();
+            // Signed like the direct ask above: a phonebook request is a signed frame, and the unsigned encoder panics on one (the stand-in aborted here 2026-12-23, its first book ask over the relay).
+            let bytes = FgtwMessage::PhonebookRequest { timestamp: ts, sender_pubkey: our_pubkey.clone(), provenance_hash: prov }.signed_bytes(&keypair);
             if !bytes.is_empty() {
                 relay_reply(&socket, &keypair, addr, &device, &bytes).await;
             }
