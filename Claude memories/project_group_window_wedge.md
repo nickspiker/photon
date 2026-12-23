@@ -20,3 +20,5 @@ Jon's cause is NOT established (no era mismatch logged for him); Brittany was of
 
 **Why:** the owner asked why the group has stuck photons and pigeons.
 **How to apply:** fixes proposed to the owner, none built: window counted per owed member, era delivery on a behind member's advert, and the bond split with Josh. Related [[project_emma_brittany_group_fork]], [[project_brittany_late_delivery]], [[project_jeff_undelivered_relay_only]].
+
+**2026-12-23 (Josh's filed log, device f07d449d on v0.163.50, and the desktop log):** Josh left the group at 19:59:35 UTC (leave ACKed, root zeroized; we minted era 19). The owner re-invited him at 20:00:52; the offer rides the bond and is re-sent every few seconds by the desktop (469e79b8) and a sibling (fe46a74b), and his device drops every one: "frame tagged era 286282345 ... ours e60d3fac, retired none, pending none — dropped (stale/unknown era, not fork evidence)". The pair chat between the two still ACKs both ways. So the bond era split is the whole cause of "waiting, never got the invite"; nothing to do with the lattice move. Still not fixed.
