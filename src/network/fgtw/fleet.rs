@@ -449,10 +449,20 @@ fn lattice_word(blob: &MembershipBlob) {
     }
     let Some(me) = DEVICE_SIGNER.get().map(|s| s.keypair().public.to_bytes()) else { return };
     let Some(word) = lattice_word_of(blob, &me) else { return };
-    if LATTICE.swap(word, Ordering::AcqRel) != word && word == scheme::FN_DSA_512_SPIRIX {
+    let before = LATTICE.swap(word, Ordering::AcqRel);
+    if before != word && word == scheme::FN_DSA_512_SPIRIX {
         crate::log("FLEET: the chain knows this device by its Spirix lattice key; it signs with that key from here on");
+        // Only a turn seen in this process: a launch that first reads the chain already moved has signed nothing under the Falcon key.
+        if before == scheme::FALCON512 {
+            LATTICE_TURNED.store(true, Ordering::Release);
+        }
     }
 }
+
+/// This device's lattice key turned from Falcon to the Spirix scheme while the process ran: what it signed for readers that check against the chain's bundle for it (the alias binding and the device list's vouch, fgtw binding.rs and alias_devices.rs) no longer verifies, so the alias settles again.
+/// Field 2026-12-23, the 3a: the settle signed the binding eleven seconds before the Declare landed, and the next launch found fgtw.org's device list refused.
+/// Taken by the UI tick (root_conversion.rs) once no settle is running.
+pub static LATTICE_TURNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether this device signs its envelopes and states its bundle under the Spirix lattice key: the chain's word when it has given one, else the move's switch (a device in no chain yet joins under the key the build declares).
 fn lattice_now() -> bool {

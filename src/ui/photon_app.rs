@@ -1798,16 +1798,23 @@ pub struct FleetSchemes {
 impl FleetSchemes {
     /// Members whose declared set is the full basket.
     pub fn full_count(&self) -> usize {
-        self.declared.values().filter(|m| **m == fgtw::fleet::scheme::MASK_ALL).count()
+        self.declared.values().filter(|m| Self::is_basket(**m)).count()
+    }
+
+    /// Whether `mask` is the full basket: all three families, the lattice one by either of its schemes.
+    /// A device that moved its lattice key to the Spirix scheme still holds the basket; read by scheme it counted as short of it (the 3a trial, 2026-12-23).
+    pub fn is_basket(mask: fgtw::fleet::scheme::Mask) -> bool {
+        fgtw::fleet::scheme::families(mask) == fgtw::fleet::scheme::MASK_ALL
     }
 }
 
-/// Spell a scheme mask for people: `Ed25519 · Falcon · SPHINCS+`.
+/// Spell a scheme mask for people: `Ed25519 · Falcon · SPHINCS+`, the lattice family by the scheme the mask holds.
 pub fn scheme_words(mask: fgtw::fleet::scheme::Mask) -> String {
     use fgtw::fleet::scheme;
     let mut v = Vec::new();
     if mask & (1 << scheme::ED25519) != 0 { v.push("Ed25519"); }
     if mask & (1 << scheme::FALCON512) != 0 { v.push("Falcon"); }
+    if mask & (1 << scheme::FN_DSA_512_SPIRIX) != 0 { v.push("Spirix Falcon"); }
     if mask & (1 << scheme::SPHINCS_PLUS) != 0 { v.push("SPHINCS+"); }
     if v.is_empty() { "none".into() } else { v.join(" \u{00b7} ") }
 }

@@ -63,6 +63,10 @@ impl super::app_core::Core {
             self.fleet_chain_push_to_contacts();
             self.fleet_chain_store();
         }
+        // The lattice key turned under a binding already signed (fleet::LATTICE_TURNED): the alias settles again, once the settle that may be running has landed, so the flag is never spent on a call that returns at once.
+        if self.session.is_some() && self.alias_rx.is_none() && fleet::LATTICE_TURNED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            self.spawn_alias_settle("this device's lattice key moved");
+        }
         if self.root_conversion_started {
             return;
         }

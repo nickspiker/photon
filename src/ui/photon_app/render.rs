@@ -6077,7 +6077,7 @@ impl PhotonApp {
                     // SIGNATURE FLOOR — the migration from one egg to the basket, fleet-wide: the floor every member has proved (what every op is held to), and how many have declared the full three-family basket. The floor reaches the basket the moment the last live member declares; a chain-locked member is left out of that count.
                     if let Some(fs) = fleet_schemes.as_ref() {
                         let floor_words = super::scheme_words(fs.floor);
-                        let at_basket = fs.floor == fgtw::fleet::scheme::MASK_ALL;
+                        let at_basket = super::FleetSchemes::is_basket(fs.floor);
                         let (colour, weight) = if at_basket { (*theme::CONTACT_NAME_COLOUR, 600) } else { (*theme::LABEL_COLOUR, 400) };
                         flow.line(&mut canvas, ctx.text, &tr(Msg::FleetSigFloor(&floor_words, fs.full_count(), fs.members)), hspan2 * 0.82, colour, weight);
                     }
@@ -6179,7 +6179,7 @@ impl PhotonApp {
                         if let Some(fs) = fleet_schemes.as_ref() {
                             if let Some(mask) = fs.declared.get(pk) {
                                 let words = super::scheme_words(*mask);
-                                let colour = if *mask == fgtw::fleet::scheme::MASK_ALL { *theme::CONTACT_NAME_COLOUR } else { *theme::LABEL_COLOUR };
+                                let colour = if super::FleetSchemes::is_basket(*mask) { *theme::CONTACT_NAME_COLOUR } else { *theme::LABEL_COLOUR };
                                 flow.line(&mut canvas, ctx.text, &tr(Msg::DeviceSigns(&words)), hspan2 * 0.7, colour, 400);
                             }
                             // HARDWARE line — what the device says its root and plate are, and the level that states (fgtw::fleet::plate::level). A statement, said so in the words; a proven level waits for PIPE.
