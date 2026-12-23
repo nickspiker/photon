@@ -318,6 +318,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::IdentityEndedByOwner => "danh tính do chính chủ chấm dứt".into(),
         Msg::IdentityNotFolded => "danh tính chưa gấp xong (lần gặp đầu vẫn đang lắng xuống)".into(),
         Msg::WhatTheyShare => "Những gì họ chia sẻ với bạn".into(),
+        Msg::WhatYouShare => "Những gì bạn chia sẻ với họ".into(),
         Msg::HistoryComplete => "lịch sử: đầy đủ trên thiết bị này".into(),
         Msg::HistorySyncing => "lịch sử: vẫn đang đồng bộ".into(),
         Msg::HistoryIdle => "lịch sử: nằm yên (phiên này chưa quét)".into(),

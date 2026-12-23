@@ -660,6 +660,10 @@ pub struct Contact {
     /// The friend's profile fields as their owner signed them (fgtw FLOWS.md "Profile"), newest revision per field: while one is held for a field, `published_name` / `avatar_pin` show its value and nothing unsigned overwrites them (a bare pong field, the roster, the avatar blob's name slot).
     /// Persisted in the contact document; empty for a friend whose build sends none yet.
     pub profile_records: Vec<fgtw::profile::ProfileRecord>,
+    /// The fields of the friend's card they share with us, label and text, as their carried document's grant for us opened them (network/fgtw/card.rs). Persisted in the contact document; empty while they share none or run a build without the card.
+    pub card_fields: Vec<(String, String)>,
+    /// The carried document we hold for the friend: its content digest and signed stamp, compared with what their pongs claim. Persisted in the contact document; None while we carry none.
+    pub card_claim: Option<([u8; 32], i64)>,
     /// The friend's Photon alias, kept beside the pin from a rotation that held (ferros PHOTON.md "How contacts keep trusting the person"): its public bundle, and the binding's time it came with. Records the alias signs are the friend's, checked with both families against this bundle; the handle-derived identity key anyone who knows the handle can make is not. Persisted in the contact document; None until the friend's fleet speaks the alias.
     pub alias: Option<(fgtw::pq::KeyBundle, i64)>,
     pub handle_proof: [u8; 32], // Cached handle_proof (expensive to compute - ~1 second) - PUBLIC
@@ -915,6 +919,8 @@ impl Contact {
             avatar_pin_dirty: false,
             avatar_pin,
             profile_records: Vec::new(),
+            card_fields: Vec::new(),
+            card_claim: None,
             alias: None,
             handle_proof,
             handle_hash: party_id,

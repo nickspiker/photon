@@ -321,6 +321,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::IdentityEndedByOwner => "kimlik sahibi tarafından sonlandırıldı".into(),
         Msg::IdentityNotFolded => "kimlik henüz katlanmadı (ilk temas hâlâ oturuyor)".into(),
         Msg::WhatTheyShare => "Seninle paylaştıkları".into(),
+        Msg::WhatYouShare => "Onunla paylaştıkların".into(),
         Msg::HistoryComplete => "geçmiş: bu cihazda eksiksiz".into(),
         Msg::HistorySyncing => "geçmiş: hâlâ eşitleniyor".into(),
         Msg::HistoryIdle => "geçmiş: boşta (bu oturumda tarama yok)".into(),

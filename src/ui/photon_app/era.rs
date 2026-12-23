@@ -614,6 +614,7 @@ impl PhotonApp {
                     let tag = crate::crypto::clutch::era_tag(&root);
                     chains.clear_pending();
                     chains.install_pending(PendingEra { era_index: era_next, lane_root: root, history_key: Some(hk), tag, resp_osc: None });
+                    super::card::owe();
                     // The Resp's existence proves the responder holds era_next: cut over NOW. Its ACK rides after our durable write, so it provably post-dates our cutover.
                     chains.cut_over_to_pending()
                 };

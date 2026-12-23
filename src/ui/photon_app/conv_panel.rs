@@ -15,8 +15,12 @@ const SLOT_MESSAGE: HitId = 6;
 pub(super) const SLOT_AVATAR: HitId = 7;
 pub(super) const SLOT_AVATAR_REMOVE: HitId = 8;
 pub(super) const SLOT_BONDS: HitId = 9;
-/// The slot span reserved in init: the pills, then 40 Bonds rows.
-pub(super) const CONV_PANEL_SLOTS: HitId = SLOT_BONDS + 40;
+/// The switches of our card's fields on a person's page (card.rs person_card), after the 40 Bonds rows.
+pub(super) const SLOT_SHARE: HitId = SLOT_BONDS + 40;
+/// How many of our card's fields a person's page lists as switches: the slots reserved for them.
+pub(super) const SHARE_ROWS: usize = 40;
+/// The slot span reserved in init: the pills, 40 Bonds rows, then the card's switches.
+pub(super) const CONV_PANEL_SLOTS: HitId = SLOT_SHARE + SHARE_ROWS as HitId;
 
 impl super::app_core::Core {
     /// The one other person the open conversation is with — None for a group, our own notes, or a sibling's row. Such a conversation's panel IS that person's page (Nick 2026-11-01: "the person management page is distinct from the one in a conversation, can we combine those?").
@@ -271,6 +275,12 @@ impl PhotonApp {
                 }
             }
             // A BONDS row (Nick 2026-10-24): a member opens their Person page; a friend toggles a STAGED invite, and nothing is sent until the page is left (commit_bonds_if_left), so selecting and unselecting is free. A sent invite is settled — it cannot be undone (Nick 2026-11-02), so its row has no checkbox and takes no tap.
+            // A field of our card on this person's page: the tap hands it to them or takes it back (card.rs; taking it back gives the field a new key).
+            k if k >= SLOT_SHARE => {
+                if let Some((contact, label, on)) = self.share_rows.get((k - SLOT_SHARE) as usize).cloned() {
+                    self.core.set_card(vec![crate::network::fgtw::card::Change::Share { contact, label, on: !on }]);
+                }
+            }
             k if k >= SLOT_BONDS => {
                 let Some(row) = self.bond_rows.get((k - SLOT_BONDS) as usize).cloned() else {
                     return true;

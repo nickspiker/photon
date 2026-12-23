@@ -463,7 +463,7 @@ impl PhotonApp {
             // The conversation panel rides the SAME scroll fields + extents machinery as settings (it's the structural mirror). Rail = pinned Back + the rail pages; content rows come from the one budget the render arm also reads (Bonds sized by the rows as last drawn).
             let sl = SettingsLayout::compute(&ctx.viewport);
             self.settings_rail_extent = (sl.nav_row_h() * (crate::ui::state::ConversationPage::RAIL.len() as Coord + 1.0) - sl.rail_inset().h).max(0.0); // (no scroll when it fits)
-            let n = conversation_page_rows(page, self.bond_rows.len(), self.core.active_molecule().is_some()) - self.core.conversation_page_skip(page);
+            let n = conversation_page_rows(page, self.bond_rows.len(), self.core.active_molecule().is_some(), self.core.person_card_rows(page)) - self.core.conversation_page_skip(page);
             self.settings_content_extent = (sl.content_line_h() * n as Coord - sl.content_inset().h).max(0.0); // (no scroll when it fits)
             (self.settings_rail_scroll, self.settings_content_scroll)
         } else {
@@ -2857,7 +2857,12 @@ impl PhotonApp {
                 let hspan2 = tspan * 0.75;
                 // A page's rows, the ones it leaves out (`conversation_page_skip`: the pair's person page on ferros drops its picture, the orb's face) standing empty ahead so every row keeps its number.
                 let skip = super::conv_panel::page_skip(page, own_pair_page);
-                let n = super::conversation_page_rows(page, bonds.len(), roster_src.is_some()) - skip;
+                // The two cards on a person's page (card.rs): the lines they share with us, and ours as switches.
+                let (their_card, our_card, card_hp) = match page {
+                    ConversationPage::Person(p) => self.core.person_card(&p),
+                    _ => (Vec::new(), Vec::new(), None),
+                };
+                let n = super::conversation_page_rows(page, bonds.len(), roster_src.is_some(), their_card.len() + our_card.len()) - skip;
                 let rows: Vec<fluor::region::Region> = std::iter::repeat(fluor::region::Region::new(0., 0., 0., 0.)).take(skip).chain(rows_n(layout.content_scrolled(n, settings_content_scroll), n)).collect();
                 let pill = |r: fluor::region::Region, frac: f32| fluor::region::Region::new(r.x + r.w * 0.1, r.y, r.w * frac, r.h * 0.9);
                 let btn = self.conv_panel_btn_base;
@@ -3122,6 +3127,11 @@ impl PhotonApp {
                             settings_line(&mut canvas, ctx.text, rows[8], &shared_name, hspan2, *theme::LABEL_COLOUR, 400);
                             settings_line(&mut canvas, ctx.text, rows[9], &shared_avatar, hspan2, *theme::LABEL_COLOUR, 400);
                         }
+                        // The fields of their card they share with us, a line each; every row below moves down by `ck`.
+                        let ck = their_card.len();
+                        for (i, line) in their_card.iter().enumerate() {
+                            settings_line(&mut canvas, ctx.text, rows[10 + i], line, hspan2, *theme::LABEL_COLOUR, 400);
+                        }
                         let identity_line = match contact {
                             Some(c) if c.identity_superseded => tr(Msg::ReclaimedStranger),
                             Some(c) if c.identity_ended => tr(Msg::IdentityEndedByOwner),
@@ -3133,25 +3143,37 @@ impl PhotonApp {
                                 _ => tr(Msg::IdentityNotFolded),
                             },
                         };
-                        settings_line(&mut canvas, ctx.text, rows[10], &tr(Msg::YouIdentity), hspan2, *theme::CONTACT_NAME_COLOUR, 600);
+                        settings_line(&mut canvas, ctx.text, rows[10 + ck], &tr(Msg::YouIdentity), hspan2, *theme::CONTACT_NAME_COLOUR, 600);
                         // Their devices, and how many answer right now (each device's own verdict, DeviceEndpoint.online).
                         let identity_line = match contact {
                             Some(c) => format!("{} \u{00b7} {}", identity_line, tr(Msg::DevicesOnline(c.device_endpoints.iter().filter(|e| e.online).count()))),
                             None => identity_line.into_owned(),
                         };
-                        settings_line(&mut canvas, ctx.text, rows[11], &identity_line, hspan2, *theme::LABEL_COLOUR, 400);
+                        settings_line(&mut canvas, ctx.text, rows[11 + ck], &identity_line, hspan2, *theme::LABEL_COLOUR, 400);
                         // The deterministic two-word voca pseudonym, always shown even when a published name renders elsewhere: it derives from the party id, so it's the one name that can't be changed or spoofed — the human-checkable identity anchor (compare it out-of-band and you've verified the person).
-                        settings_line(&mut canvas, ctx.text, rows[12], &tr(Msg::PublishedNameExplainer(&crate::network::fgtw::fleet::keyed_pseudonym(&party))), hspan2, *theme::LABEL_COLOUR, 400);
+                        settings_line(&mut canvas, ctx.text, rows[12 + ck], &tr(Msg::PublishedNameExplainer(&crate::network::fgtw::fleet::keyed_pseudonym(&party))), hspan2, *theme::LABEL_COLOUR, 400);
                         // The friendship's own action: Boot (two-tap) — ostracism, not erasure.
                         if contact.is_some() {
-                            draw_stub_pill(&mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, pill(rows[13], 0.5), &tr(Msg::BootPill { armed: self.contact_boot_armed }), btn + 3, ctx.pressed_hit);
-                            settings_line(&mut canvas, ctx.text, rows[14], &tr(Msg::BootRemovesEverywhere), hspan2, *theme::LABEL_COLOUR, 400);
-                            settings_line(&mut canvas, ctx.text, rows[15], &tr(Msg::BootOstracism), hspan2, *theme::LABEL_COLOUR, 400);
+                            draw_stub_pill(&mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, pill(rows[13 + ck], 0.5), &tr(Msg::BootPill { armed: self.contact_boot_armed }), btn + 3, ctx.pressed_hit);
+                            settings_line(&mut canvas, ctx.text, rows[14 + ck], &tr(Msg::BootRemovesEverywhere), hspan2, *theme::LABEL_COLOUR, 400);
+                            settings_line(&mut canvas, ctx.text, rows[15 + ck], &tr(Msg::BootOstracism), hspan2, *theme::LABEL_COLOUR, 400);
                         }
                         // YOUR CONVERSATION WITH THEM (Nick 2026-11-01, one person page): its clearing lives here, two-tap each, the same pills a group's Manage page draws — only on the page of the person this conversation is with, never on a group member's (those pills act on the open conversation).
                         if own_pair_page {
-                            Self::draw_clear_pills(self.contact_clear_armed, btn + 4, &mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, [rows[16], rows[17], rows[18]], hspan2, ctx.pressed_hit);
+                            Self::draw_clear_pills(self.contact_clear_armed, btn + 4, &mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, [rows[16 + ck], rows[17 + ck], rows[18 + ck]], hspan2, ctx.pressed_hit);
                         }
+                        // OUR CARD, a switch per field (owner 2026-12-22: per-contact toggles on the contact panel): filled while the field is handed to this person, a tap hands it or takes it back.
+                        if !our_card.is_empty() {
+                            settings_line(&mut canvas, ctx.text, rows[19 + ck], &tr(Msg::WhatYouShare), hspan2, *theme::CONTACT_NAME_COLOUR, 600);
+                        }
+                        for (j, (_, line, on)) in our_card.iter().enumerate() {
+                            let r = rows[20 + ck + j];
+                            draw_stub_pill_filled(&mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, fluor::region::Region::new(r.x + r.w * 0.05, r.y, r.w * 0.9, r.h * 0.9), line, btn + super::conv_panel::SLOT_SHARE + j as HitId, ctx.pressed_hit, true, on.then_some(*theme::PILL_GREEN), "Oxanium");
+                        }
+                        self.share_rows = match card_hp {
+                            Some(hp) => our_card.iter().map(|(label, _, on)| (hp, label.clone(), *on)).collect(),
+                            None => Vec::new(),
+                        };
                     }
                 }
                 self.bond_rows = bonds;

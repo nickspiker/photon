@@ -42,6 +42,7 @@ impl super::app_core::Core {
                 let kept = self.alias_kept();
                 let own = self.own_profile_stamped();
                 let (legacy_base, legacy_lang) = self.legacy_display_prefs();
+                let legacy_card = self.legacy_card();
                 let wake = self.event_proxy.clone();
                 std::thread::Builder::new().name("alias".into()).spawn(move || {
                     // The number base and language as the held space has them, to the UI before the settle's network round.
@@ -52,6 +53,10 @@ impl super::app_core::Core {
                             }
                         }
                         Err(e) => crate::logf!("ALIAS: the held space's number base and language were not read ({})", e),
+                    }
+                    // The contact card the fleet settings kept, into the space where it holds none (network/fgtw/card.rs seed, under its dated pin).
+                    if let Err(e) = crate::network::fgtw::card::seed(&session.identity_seed, &fleet_key, &device, &legacy_card) {
+                        crate::logf!("ALIAS: the contact card was not moved into the held space ({})", e);
                     }
                     let r = crate::network::fgtw::alias::settle(&session.identity_seed, &session.identity_seed, &session.handle_proof, &fleet_key, &bundle, &secret, &kept, &own);
                     crate::log_err!(tx.send(r), "the alias settle to the UI thread");
@@ -92,6 +97,10 @@ impl PhotonApp {
         self.core.alias_mesh_tick();
         // The number base and language as a space read left them: a change repaints.
         let shown = crate::network::fgtw::alias::take_prefs().is_some_and(|p| self.adopt_prefs(p));
+        // The card's share of the tick: the first view of the space's card loads the You page's boxes from it.
+        if self.core.card_tick() {
+            self.you_fields_loaded = false;
+        }
         let Some(rx) = self.core.alias_rx.as_ref() else {
             return shown;
         };
@@ -144,6 +153,8 @@ impl PhotonApp {
             }
             None => self.core.alias_owe(),
         }
+        // The settled space may hold card facts our carried document lacks: a build is owed.
+        super::card::owe();
         // The space as the settle left it, to the fleet siblings.
         self.core.space_push(None, "the space settled");
         self.redrive_alias_locks();

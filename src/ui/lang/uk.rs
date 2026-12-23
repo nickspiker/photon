@@ -332,6 +332,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::IdentityEndedByOwner => "ідентичність завершив її власник".into(),
         Msg::IdentityNotFolded => "ідентичність ще не згорнуто (перший контакт іще осідає)".into(),
         Msg::WhatTheyShare => "Чим вони діляться з тобою".into(),
+        Msg::WhatYouShare => "Чим ти ділишся з цією людиною".into(),
         Msg::HistoryComplete => "історія: повна на цьому пристрої".into(),
         Msg::HistorySyncing => "історія: ще синхронізується".into(),
         Msg::HistoryIdle => "історія: спокій (цієї сесії обходу не було)".into(),

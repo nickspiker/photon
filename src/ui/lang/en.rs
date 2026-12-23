@@ -423,6 +423,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::IdentityEndedByOwner => "identity ended by its owner".into(),
         Msg::IdentityNotFolded => "identity not yet folded (first contact still settling)".into(),
         Msg::WhatTheyShare => "What they share with you".into(),
+        Msg::WhatYouShare => "What you share with them".into(),
         Msg::HistoryComplete => "history: complete on this device".into(),
         Msg::HistorySyncing => "history: still syncing".into(),
         Msg::HistoryIdle => "history: idle (no sweep this session)".into(),

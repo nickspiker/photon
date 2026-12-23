@@ -143,8 +143,9 @@ static PREFS: std::sync::Mutex<Option<Prefs>> = std::sync::Mutex::new(None);
 /// One writer of the held space at a time: the settle's last write, a sibling's merge and a preference the person set each read the vault copy, change it and write it back, and two of them interleaved would drop one's change.
 static SPACE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Hand the preferences of `space` to the UI tick.
+/// Hand the preferences and the card facts of `space` to the UI tick.
 fn publish_prefs(space: &fgtw::space::Space, kk: &fgtw::space::KindKey) {
+    super::card::publish(space, kk);
     if let Ok(mut g) = PREFS.lock() {
         *g = Some(prefs_of(space, kk));
     }
@@ -157,7 +158,7 @@ pub fn take_prefs() -> Option<Prefs> {
 
 /// One change to the held space under the write lock: read, `change` it, write it back when it changed, and hand the preferences it then holds to the UI tick.
 /// A change asks for a settle (SPACE_MOVED), which carries it to fgtw.org and the siblings.
-fn change_space(identity_seed: &[u8; 32], fleet_key: &[u8; 32], change: impl FnOnce(&mut fgtw::space::Space, &fgtw::space::KindKey) -> bool) -> Result<bool, String> {
+pub(super) fn change_space(identity_seed: &[u8; 32], fleet_key: &[u8; 32], change: impl FnOnce(&mut fgtw::space::Space, &fgtw::space::KindKey) -> bool) -> Result<bool, String> {
     let vault = crate::storage::device_vault().ok_or("no vault")?;
     let kk = fgtw::space::kind_key(fleet_key);
     let _one = SPACE_WRITE.lock().map_err(|_| "the space write lock is poisoned")?;
@@ -286,6 +287,8 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
     let mut remote_self = None;
     // fgtw.org's number base and language as it answered, so a choice it lacks is pushed.
     let mut remote_prefs = None;
+    // fgtw.org's whole space as one digest, so any fact it lacks (a card field, who is handed it) is pushed.
+    let mut remote_digest = None;
     // Whether fgtw.org's copy must be replaced whatever else changed: it was converted, it reads under no version, or it opens under no key held here.
     let mut replace = false;
     let heard = match &pulled {
@@ -300,6 +303,7 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
                         remote_current = !converted && sealed.kfp == fgtw::fanout::fleet_key_fingerprint(fleet_key);
                         remote_self = Some(self_of(&remote, &kk));
                         remote_prefs = Some(prefs_of(&remote, &kk));
+                        remote_digest = Some(remote.digest());
                         space.merge(remote);
                     }
                     // fgtw.org holds a copy that reads under neither version: read as none, so the settle goes on and replaces it with a version 1 document.
@@ -348,7 +352,7 @@ pub fn settle(identity_seed: &[u8; 32], vault_seed: &[u8; 32], handle_proof: &[u
         space.merge(now_held.0);
     }
     let self_behind = remote_self.as_ref().is_some_and(|r| *r != self_of(&space, &kk));
-    let prefs_behind = remote_prefs.is_some_and(|r| r != prefs_of(&space, &kk));
+    let prefs_behind = remote_prefs.is_some_and(|r| r != prefs_of(&space, &kk)) || remote_digest.is_some_and(|d| d != space.digest());
     if heard {
         // A rotation that landed while this settle ran (its pull takes seconds): the key this settle was started with is no longer the fleet's, and a space pushed under it would put fgtw.org's copy back under a key the fleet has left. The push waits for the settle the rotation itself asks for (FLEET_KEY_MOVED).
         let still_current = vault.read_addr(&crate::storage::vault_key("fleet_key", vault_seed)).ok().flatten().is_some_and(|b| b.as_slice() == fleet_key.as_slice());

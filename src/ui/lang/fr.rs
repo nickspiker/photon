@@ -330,6 +330,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::IdentityEndedByOwner => "identité terminée par son propriétaire".into(),
         Msg::IdentityNotFolded => "identité pas encore pliée (le premier contact se pose encore)".into(),
         Msg::WhatTheyShare => "Ce que cette personne partage avec toi".into(),
+        Msg::WhatYouShare => "Ce que tu partages avec cette personne".into(),
         Msg::HistoryComplete => "historique : complet sur cet appareil".into(),
         Msg::HistorySyncing => "historique : synchronisation en cours".into(),
         Msg::HistoryIdle => "historique : au repos (aucun balayage cette session)".into(),

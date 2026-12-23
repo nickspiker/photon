@@ -324,6 +324,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::IdentityEndedByOwner => "utambulisho umemalizwa na mwenyewe".into(),
         Msg::IdentityNotFolded => "utambulisho bado haujakunjwa (mkutano wa kwanza bado unatulia)".into(),
         Msg::WhatTheyShare => "Anachoshirikisha nawe".into(),
+        Msg::WhatYouShare => "Unachoshirikisha naye".into(),
         Msg::HistoryComplete => "historia: kamili kwenye kifaa hiki".into(),
         Msg::HistorySyncing => "historia: bado inasawazishwa".into(),
         Msg::HistoryIdle => "historia: imetulia (hakuna kupekua kipindi hiki)".into(),

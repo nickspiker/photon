@@ -1537,7 +1537,8 @@ impl super::app_core::Core {
         let publisher_devices = c.answerable_pubkeys();
         // Their device, whose scoped slot we share: with none known yet there is no one to fetch from, but the copy this vault already holds is still read (and our own devices are asked when it holds none).
         // Until 2026-11-21 a contact with no device key read nothing at all, so a face held in the vault never showed (ferros, whose contacts come as the person's people, drew every row's ring empty).
-        let their_device = c.device_key();
+        // MIGRATION-EXPIRES: 2027-02-01 for the scoped slot and the wall as a friend's source. A friend whose carried document we hold hands us their picture in it (card.rs show_avatar keeps it where this reads), so nothing is fetched for them: the copy held here is read, and our own devices are asked when it holds none.
+        let their_device = c.device_key().filter(|_| c.card_claim.is_none());
         // One try a session for each way: the local read alone, then the whole fetch once a device is known.
         if self.avatar_dl_started.contains(&hp) || (their_device.is_none() && self.avatar_local_started.contains(&hp)) {
             return;

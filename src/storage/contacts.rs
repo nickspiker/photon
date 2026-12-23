@@ -170,6 +170,8 @@ fn contact_state_schema() -> SectionSchema {
         .field("published_name", TypeConstraint::AnyString) // The friend's chosen display name, adopted from their pong (always-granted name slot). Absent = never received.
         .field("alias", TypeConstraint::Any) // The friend's Photon alias public bundle (fgtw KeyBundle bytes, `ge`), kept from a rotation that held (ferros PHOTON.md "How contacts keep trusting the person"). Absent = none yet.
         .field("alias_when", TypeConstraint::Any) // e6: the time of the binding the kept alias came with, so an older rotation cannot roll it back. Written with `alias`.
+        .field("card", TypeConstraint::Any) // multi: one field of the friend's card they share with us per row, its label (`a`) and its text (`x`). Absent = none.
+        .field("card_claim", TypeConstraint::Any) // The carried document held for the friend: its content digest (`hb`) and its stamp (`e6`). Absent = none carried.
         .field("profile", TypeConstraint::Any) // multi: one owner-signed profile record (fgtw::profile, the `vP` wrapped section) per field held. Absent = none (a friend on an older build, or a document written before records).
         .field("sibling", TypeConstraint::AnyUnsigned) // bool: this entry is one of OUR OWN fleet devices (fleet weave), keyed by sibling party id. Absent = false (a friend).
         .field("blind", TypeConstraint::Any) // multi-value per deposited blind: (depositor device ke, 64B blob tensor, deposited-at e6). Friend-side storage of OTP-blinded S blobs; absent = none.
@@ -300,6 +302,16 @@ pub fn save_contact_state(contact: &Contact, storage: &FlatStorage) -> Result<()
             .map_err(|e| StorageError::Parse(e.to_string()))?
             .set("alias_when", VsfType::e(vsf::types::EtType::e6(*when)))
             .map_err(|e| StorageError::Parse(e.to_string()))?;
+    }
+    // The fields of the friend's card they share with us, one row each, and the claim of the carried document they came from.
+    for (label, text) in &contact.card_fields {
+        // A label that is not ASCII never came out of a carried document (fgtw::card seals labels as `a`); one that is not is left out, never written as something else.
+        if let Ok(label) = vsf::Ascii::new(label.clone()) {
+            builder = builder.append_multi("card", vec![VsfType::a(label), VsfType::x(text.clone())]).map_err(|e| StorageError::Parse(e.to_string()))?;
+        }
+    }
+    if let Some((content, stamp)) = &contact.card_claim {
+        builder = builder.append_multi("card_claim", vec![VsfType::hb(content.to_vec()), VsfType::e(vsf::types::EtType::e6(*stamp))]).map_err(|e| StorageError::Parse(e.to_string()))?;
     }
     // The friend's owner-signed profile records, one field value each; none held writes no field at all (never an empty one).
     for rec in &contact.profile_records {
@@ -503,6 +515,30 @@ fn apply_contact_state(contact: &mut Contact, vsf_bytes: &[u8]) -> Result<(), St
         if let Ok(alias) = fgtw::pq::KeyBundle::from_bytes(b) {
             let when = section.get_fields("alias_when").first().and_then(|f| f.values.first()).map(vsf_to_oscillations).unwrap_or(0);
             contact.alias = Some((alias, when));
+        }
+    }
+    // The friend's shared card fields and the claim of the carried document held for them, each value by its type marker.
+    for f in section.get_fields("card") {
+        let label = f.values.iter().find_map(|v| match v {
+            VsfType::a(a) => Some(a.as_str().to_string()),
+            _ => None,
+        });
+        let text = f.values.iter().find_map(|v| match v {
+            VsfType::x(t) => Some(t.clone()),
+            _ => None,
+        });
+        if let (Some(label), Some(text)) = (label, text) {
+            contact.card_fields.push((label, text));
+        }
+    }
+    if let Some(f) = section.get_fields("card_claim").first() {
+        let content = f.values.iter().find_map(|v| match v {
+            // WHY: file data; a digest of another length is a damaged row and reads as no claim, so the document is asked for again.
+            VsfType::hb(h) => <[u8; 32]>::try_from(h.as_slice()).ok(),
+            _ => None,
+        });
+        if let (Some(content), Some(stamp)) = (content, f.values.iter().find_map(|v| v.as_eagle())) {
+            contact.card_claim = Some((content, stamp));
         }
     }
     // Held profile records: verified when they were adopted, so read back as held; a value that is not a record this build knows is skipped.

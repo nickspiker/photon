@@ -464,6 +464,7 @@ impl PhotonApp {
                     self.core.era_offers.retain(|o| o.conv != conv);
                     self.core.deliveries_in_flight.retain(|(_, _, c)| *c != conv);
                     self.core.pending_minter.remove(&conv);
+                    super::card::owe();
                     let cut = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == conv).and_then(|(_, chains)| chains.cut_over_to_pending().map(|r| (r, chains.era_index)));
                     if let Some(((old_tag, new_tag, retired), era)) = cut {
                         crate::logf!("ERA: {} cut over {:08x} → {:08x} (era#{}) on the bond ACK of a friend never seen answering (an older build) — {} pending(s) re-serve on the fresh lane", hex::encode(&conv.as_bytes()[..4]), old_tag, new_tag, era, retired);
@@ -522,6 +523,7 @@ impl PhotonApp {
                 self.core.era_offers.retain(|o| o.conv != fid);
                 self.core.deliveries_in_flight.retain(|(_, _, c)| *c != fid);
                 self.core.pending_minter.remove(&fid);
+                super::card::owe();
                 let cut = self.core.friendship_chains.iter_mut().find(|(id, _)| *id == fid).and_then(|(_, chains)| chains.cut_over_to_pending().map(|r| (r, chains.era_index)));
                 if let Some(((old_tag, new_tag, retired), era)) = cut {
                     crate::logf!("ERA: {} cut over {:08x} → {:08x} (era#{}) on {}'s accept — {} pending(s) re-serve on the fresh lane", conv4, old_tag, new_tag, era, sender, retired);

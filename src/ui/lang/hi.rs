@@ -325,6 +325,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::IdentityEndedByOwner => "पहचान उसके मालिक ने ख़त्म कर दी".into(),
         Msg::IdentityNotFolded => "पहचान अभी तह नहीं हुई (पहला संपर्क अभी जम रहा है)".into(),
         Msg::WhatTheyShare => "वे तुम्हारे साथ क्या साझा करते हैं".into(),
+        Msg::WhatYouShare => "तुम उनके साथ क्या साझा करते हो".into(),
         Msg::HistoryComplete => "इतिहास: इस डिवाइस पर पूरा".into(),
         Msg::HistorySyncing => "इतिहास: अभी सिंक हो रहा है".into(),
         Msg::HistoryIdle => "इतिहास: ठहरा हुआ (इस सेशन में कोई फेरा नहीं)".into(),

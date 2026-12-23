@@ -546,6 +546,10 @@ impl PhotonApp {
                 let their_handle_proof = contact.handle_proof;
                 // Adding someone we once booted is the deliberate re-add: lift the boot, or the ledger would tombstone them again on the next push.
                 self.core.forget_booted(&their_handle_proof);
+                // A contact newly met is handed every card field marked for new contacts (card.rs; fgtw::card::meet).
+                if !is_self {
+                    self.core.set_card(vec![crate::network::fgtw::card::Change::Meet { contact: their_handle_proof }]);
+                }
                 // THE CONSENT GATE (2026-08-25): adding is a LOCAL act awaiting reciprocation — no keygen, no 548KB offer, no key material toward someone who hasn't added us back. A few-hundred-byte KNOCK announces the intent; the ceremony arms only on the mutuality edge (their knock or offer token-matching this row). Self stays immediate (consent with yourself is a given).
                 if !is_self {
                     contact.consent_mutual = false;

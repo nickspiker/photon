@@ -183,6 +183,20 @@ pub fn set_own_release_stamp(stamp: i64) {
     OWN_RELEASE_STAMP.fetch_max(stamp, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Our own carried document as held (network/fgtw/card.rs): its content digest and stamp, claimed in every sealed pong tail. Written by the UI thread when a build or a newer copy lands; read by the status thread per pong.
+static OWN_CARD: std::sync::Mutex<Option<([u8; 32], i64)>> = std::sync::Mutex::new(None);
+
+/// Publish our carried document's claim for outgoing pongs.
+pub fn set_own_card(claim: Option<([u8; 32], i64)>) {
+    if let Ok(mut c) = OWN_CARD.lock() {
+        *c = claim;
+    }
+}
+
+fn own_card() -> Option<([u8; 32], i64)> {
+    OWN_CARD.lock().ok().and_then(|c| *c)
+}
+
 fn own_release_claim() -> crate::network::peer_release::ReleaseClaim {
     match OWN_RELEASE_STAMP.load(std::sync::atomic::Ordering::Relaxed) {
         0 => crate::network::peer_release::ReleaseClaim::HoldsNone,
@@ -667,6 +681,12 @@ pub enum StatusUpdate {
         device: [u8; 32],
         claim: crate::network::peer_release::ReleaseClaim,
     },
+/// A device's opened pong tail said which carried document its person holds (network/fgtw/card.rs): a holder of an older one asks for it, a holder of a newer one hands it back.
+    CardClaimed { device: [u8; 32], content: [u8; 32], stamp: i64 },
+    /// A device asks for the carried document of the person `who` (`card_want`): the UI answers a contact asking for ours, or a device of `who`'s asking for the one we carry for them.
+    CardWanted { handle_proof: [u8; 32], who: [u8; 32], sender_pubkey: DevicePubkey },
+    /// A carried document handed to us (`card_give`), not yet read: the UI checks whose it is and that a device of theirs signed it.
+    CardGiven { handle_proof: [u8; 32], doc: Vec<u8>, sender_pubkey: DevicePubkey },
     /// A departure frame (`depart_req` or `depart_deny`), whole, for the Depart machine (fgtw::flow) to open and check: the bytes, where they came from, and the signer the cheap parse read.
     DepartFrame {
         bytes: Vec<u8>,
@@ -926,7 +946,8 @@ impl StatusUpdate {
             StatusUpdate::FleetChainReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::RotationReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::ReleaseTold { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
-            StatusUpdate::ReleaseClaimed { device, .. } => Some(device),
+            StatusUpdate::ReleaseClaimed { device, .. } | StatusUpdate::CardClaimed { device, .. } => Some(device),
+            StatusUpdate::CardWanted { sender_pubkey, .. } | StatusUpdate::CardGiven { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::AddressPushed { record } => Some(record.device_pubkey.as_bytes()),
             StatusUpdate::BindSelectReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::LanFleetAsked { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
@@ -2536,6 +2557,10 @@ async fn run_checker(
                                         send_status_update(&status_tx_recv, StatusUpdate::AvatarWanted { handle_proof, who, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                     } else if let Ok((handle_proof, who, sealed, sender_pubkey)) = crate::network::fgtw::protocol::parse_avatar_give_vsf(&data) {
                                         send_status_update(&status_tx_recv, StatusUpdate::AvatarGiven { handle_proof, who, sealed, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
+                                    } else if let Ok((handle_proof, who, sender_pubkey)) = crate::network::fgtw::protocol::parse_card_want_vsf(&data) {
+                                        send_status_update(&status_tx_recv, StatusUpdate::CardWanted { handle_proof, who, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
+                                    } else if let Ok((handle_proof, doc, sender_pubkey)) = crate::network::fgtw::protocol::parse_card_give_vsf(&data) {
+                                        send_status_update(&status_tx_recv, StatusUpdate::CardGiven { handle_proof, doc, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                     } else if let Ok((sealed, sender_pubkey)) = crate::network::fgtw::protocol::parse_addr_book_vsf(&data) {
                                         // A sibling's address book past one datagram: the UI checks the sender is a live device of ours before opening it.
                                         send_status_update(&status_tx_recv, StatusUpdate::AddrBookReceived { sealed, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
@@ -3213,6 +3238,17 @@ async fn run_checker(
                                 send_status_update(&status_tx_recv, StatusUpdate::SpaceWanted { handle_proof, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                 continue;
                             }
+                            // The carried document: the ask, and a small one whole in a datagram (a large one arrives reassembled, above).
+                            if let Ok((handle_proof, who, sender_pubkey)) = crate::network::fgtw::protocol::parse_card_want_vsf(msg_bytes) {
+                                packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
+                                send_status_update(&status_tx_recv, StatusUpdate::CardWanted { handle_proof, who, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
+                                continue;
+                            }
+                            if let Ok((handle_proof, doc, sender_pubkey)) = crate::network::fgtw::protocol::parse_card_give_vsf(msg_bytes) {
+                                packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
+                                send_status_update(&status_tx_recv, StatusUpdate::CardGiven { handle_proof, doc, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
+                                continue;
+                            }
                             // A friend's avatar among our own devices: the ask, and a small answer (a large one arrives reassembled, above).
                             if let Ok((handle_proof, who, sender_pubkey)) = crate::network::fgtw::protocol::parse_avatar_want_vsf(msg_bytes) {
                                 packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
@@ -3780,6 +3816,7 @@ async fn run_checker(
                                                 profile: profile_records(),
                                                 release: Some(own_release_claim()),
                                                 book: Some(peer_store_recv.lock().unwrap().digest()),
+                                                card: own_card(),
                                             },
                                             &key,
                                         ) {
@@ -4087,6 +4124,8 @@ async fn run_checker(
 
                                     // The release claim follows the presence it rides with (network/peer_release.rs): a peer holding less than we do is handed our manifest.
                                     let release_claim = tail.release.map(|claim| (*responder_pubkey.as_bytes(), claim));
+                                    // The carried document claim rides the same presence: the UI compares it with what it holds for that person.
+                                    let card_claim = tail.card.map(|(content, stamp)| (*responder_pubkey.as_bytes(), content, stamp));
                                     // THE BOOKS DIFFER (2026-11-26): the friend holds a phonebook other than ours, so we ask it for its book, once for this digest of theirs; it sees ours differ in our pong and asks for ours, and both end holding the union (every device keeps the whole phonebook while it fits, owner 2026-11-26).
                                     if let Some(theirs) = tail.book {
                                         if theirs != peer_store_recv.lock().unwrap().digest() {
@@ -4114,6 +4153,9 @@ async fn run_checker(
                                     );
                                     if let Some((device, claim)) = release_claim {
                                         send_status_update(&status_tx_recv, StatusUpdate::ReleaseClaimed { device, claim }, &event_proxy_recv);
+                                    }
+                                    if let Some((device, content, stamp)) = card_claim {
+                                        send_status_update(&status_tx_recv, StatusUpdate::CardClaimed { device, content, stamp }, &event_proxy_recv);
                                     }
                                 }
 
@@ -4747,6 +4789,7 @@ async fn run_checker(
                                 profile: profile_records(),
                                 release: Some(own_release_claim()),
                                 book: Some(peer_store.lock().unwrap().digest()),
+                                card: own_card(),
                             },
                             &key,
                         )

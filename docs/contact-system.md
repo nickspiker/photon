@@ -246,3 +246,20 @@ Un-share is the same machine in reverse: drop the contact from F's push list (§
 
 Flag-day: rides the same re-CLUTCH flag-day as identity-profile stage C (party-id re-keying); old rows read as absent.
 ```
+
+## The card and the carried document (2026-12-22)
+
+Built as the owner set it out: two blobs follow a person, and the small one is also held by their contacts.
+This section is what the code does; where it differs from the plan above, this section is the truth.
+
+- **The card is in the identity space.** Every You-page field but the name is a "card field" fact of the person's space (fgtw `card`), written by `set_card` and read from a view the space reads leave for the UI (`network/fgtw/card.rs`, `ui/photon_app/card.rs`). The name and the avatar pin stay the space's "self".
+- **The fleet settings' `profile.<id>` and `share.<id>` keys** are read only to move each into the space once, at the stamp it was set at, and to show it until the space has been read. MIGRATION-EXPIRES: 2027-02-01.
+- **Sharing is per contact.** A field is handed to a contact only by a "card share" fact for that pair. The You page's checkbox is the default for a contact newly met: adding someone writes a share for every field so marked (`Change::Meet`), and a contact met before the box was ticked is handed nothing by it. A person's page lists our fields as switches.
+- **The carried document** is one signed VSF file per person: the space sealed under the fleet key, one sealed value per field under that field's own key, and one sealed slot per contact holding the keys of the fields shared with them. The slot is sealed under a key derived from the friendship's current era key, at an address only the two can compute. A holder sees how many fields and slots there are and nothing else.
+- **Signed by a device** of the person's fleet, and held by a contact to the devices it knows that fleet by. Never by the identity key, which is made from the handle.
+- **Un-sharing** gives the field a new key; the next document seals it under one the dropped contact was never handed. What they already read cannot be taken back.
+- **Carriage.** A sealed pong tail claims the sender's own document by content digest and stamp (`card`). A holder of an older one asks (`card_want`) and is handed it (`card_give`); a holder of a newer one hands it back. A contact hands a person's document only to that person's own devices.
+- **A first document** (a device that built none and heard none) never replaces one already held: the holder hands its own back, the device merges the fleet part into its space, and its next build is an ordinary one. This is what keeps a device set up again from overwriting the only copy of its person's space.
+- **When ours is rebuilt.** On a settle landing, an era moving, our name or picture changing, or a card change. The one built replaces the one held only when this device's own inputs changed, its space holds a fact the held one lacks, or it seals more slots or fields; see `network/fgtw/card.rs` `build`.
+- **The picture** rides the document as the field `avatar` (the house image document). A friend whose document we hold is fetched from no scoped slot or wall; that path stays for friends on older builds. MIGRATION-EXPIRES: 2027-02-01.
+- **Not built:** the request flow (§6), a hint to a contact that a field exists and is not shared, ferros building its person's document (ferros's Photon reads and carries its contacts' documents, and builds none of its own since the OS keeps the space).

@@ -424,6 +424,8 @@ pub enum Msg<'a> {
     IdentityEndedByOwner,
     IdentityNotFolded,
     WhatTheyShare,
+    /// The heading over the fields of our card on a person's page, each a switch: handed to this person or not.
+    WhatYouShare,
     HistoryComplete,
     HistorySyncing,
     HistoryIdle,

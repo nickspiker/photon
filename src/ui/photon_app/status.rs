@@ -382,6 +382,9 @@ impl PhotonApp {
                 StatusUpdate::AddrBookReceived { .. } => "AddrBookReceived",
                 StatusUpdate::ReleaseTold { .. } => "ReleaseTold",
                 StatusUpdate::ReleaseClaimed { .. } => "ReleaseClaimed",
+                StatusUpdate::CardClaimed { .. } => "CardClaimed",
+                StatusUpdate::CardWanted { .. } => "CardWanted",
+                StatusUpdate::CardGiven { .. } => "CardGiven",
                 StatusUpdate::FleetChainReceived { .. } => "FleetChainReceived",
                 StatusUpdate::RotationReceived { .. } => "RotationReceived",
                 StatusUpdate::AddressPushed { .. } => "AddressPushed",
@@ -521,6 +524,10 @@ impl PhotonApp {
         // A friend's avatar among our own devices, asked or answered by a sibling: handled after the loop (it needs &mut self).
         let mut avatar_wants_after: Vec<([u8; 32], [u8; 32])> = Vec::new();
         let mut avatar_gives_after: Vec<([u8; 32], Vec<u8>, [u8; 32])> = Vec::new();
+        // Carried documents (card.rs): a pong's claim, an ask and a hand-over, each handled after the loop (they need &mut self).
+        let mut card_claims_after: Vec<([u8; 32], [u8; 32], i64)> = Vec::new();
+        let mut card_wants_after: Vec<([u8; 32], [u8; 32])> = Vec::new();
+        let mut card_gives_after: Vec<(Vec<u8>, [u8; 32])> = Vec::new();
         // A sibling's address book (sealed, sender), opened and adopted after the loop.
         let mut addr_books_after: Vec<(Vec<u8>, [u8; 32])> = Vec::new();
         // Release manifests handed to us and release claims off pongs (network/peer_release.rs), taken after the loop (they may send frames).
@@ -1480,6 +1487,7 @@ impl PhotonApp {
                         if slot == crate::types::friendship::EraSlot::Pending && !own_wraps_queued {
                             // The peer's first frame on the era we hold as pending IS the cutover edge (two-phase, edge-gated). Undelivered rows re-serve on the fresh lane via the deferred flush.
                             if let Some((old_tag, new_tag, retired_pendings)) = chains.cut_over_to_pending() {
+                                super::card::owe();
                                 crate::logf!("ERA: cut over {:08x} → {:08x} on the peer's first frame — {} pending(s) re-serve on the fresh lane", old_tag, new_tag, retired_pendings);
                                 rotated_flush.push(*fid_ref);
                                 // The pending era IS the current one now: the frame that cut it over opens there (Emma and Brittany 2026-10-25: every member's first frame on a new era looked for a pending slot the cutover had just emptied, was dropped as pre-lane, and waited out a retransmit).
@@ -1940,6 +1948,7 @@ impl PhotonApp {
                             // RESPONDER CUTOVER EDGE (era.rs, plan §2 step 4): the ACK for our RatchetResp proves the initiator decapsulated and cut over — the pending era becomes current here; undelivered rows re-serve on the fresh lane via rotated_flush.
                             if chains.pending_era().and_then(|p| p.resp_osc) == Some(acked_eagle_time) {
                                 if let Some((old_tag, new_tag, retired)) = chains.cut_over_to_pending() {
+                                    super::card::owe();
                                     crate::logf!("ERA: cut over {:08x} → {:08x} (era#{}) on the Resp's ACK — {} pending(s) re-serve on the fresh lane; old era retired for the straggler window", old_tag, new_tag, chains.era_index, retired);
                                     rotated_flush.push(ack_fid);
                                 }
@@ -4682,6 +4691,10 @@ impl PhotonApp {
                 StatusUpdate::ReleaseClaimed { device, claim } => {
                     release_claims_after.push((device, claim));
                 }
+                // Carried documents: whose device sent each is checked where it is handled (card.rs), against the contact that knows the device.
+                StatusUpdate::CardClaimed { device, content, stamp } => card_claims_after.push((device, content, stamp)),
+                StatusUpdate::CardWanted { who, sender_pubkey, .. } => card_wants_after.push((who, sender_pubkey.key)),
+                StatusUpdate::CardGiven { doc, sender_pubkey, .. } => card_gives_after.push((doc, sender_pubkey.key)),
                 StatusUpdate::FanoutReceived { handle_proof, blob, sender_pubkey, .. } => {
                     let joining = self.core.session.is_none() && self.add_join_hp == Some(handle_proof);
                     let ours = self.core.our_handle_proof() == Some(handle_proof) && self.core.contacts.iter().any(|c| c.is_sibling && c.knows_device(&sender_pubkey.key));
@@ -6117,6 +6130,15 @@ impl PhotonApp {
         // A sibling's state, opened under the fleet key we hold and merged exactly as a slot read would be; one we cannot open waits for the key sync, and the next push or online edge carries it again.
         for (who, sender) in avatar_wants_after {
             self.core.answer_avatar_want(who, sender);
+        }
+        for (device, content, stamp) in card_claims_after {
+            self.core.card_claimed(device, content, stamp);
+        }
+        for (who, sender) in card_wants_after {
+            self.core.card_wanted(who, sender);
+        }
+        for (doc, sender) in card_gives_after {
+            self.core.card_given(doc, sender);
         }
         for (who, sealed, sender) in avatar_gives_after {
             self.core.take_avatar_give(who, sealed, sender);

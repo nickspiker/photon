@@ -1088,6 +1088,8 @@ impl PhotonApp {
 
             // Update sync records for new friendship
             self.core.update_sync_records();
+            // A friendship's era key is new: our carried document seals that contact's slot under it.
+            super::card::owe();
 
             // Find the contact and update state
             if let Some(contact) = self.core.contacts.iter_mut().find(|c| c.id == result.contact_id) {

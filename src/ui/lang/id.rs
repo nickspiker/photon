@@ -318,6 +318,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::IdentityEndedByOwner => "identitas diakhiri oleh pemiliknya".into(),
         Msg::IdentityNotFolded => "identitasnya belum terlipat (kontak pertama masih mengendap)".into(),
         Msg::WhatTheyShare => "Yang dia bagikan kepadamu".into(),
+        Msg::WhatYouShare => "Yang kamu bagikan kepadanya".into(),
         Msg::HistoryComplete => "riwayat: lengkap di perangkat ini".into(),
         Msg::HistorySyncing => "riwayat: masih disinkronkan".into(),
         Msg::HistoryIdle => "riwayat: menganggur (tidak ada sapuan di sesi ini)".into(),

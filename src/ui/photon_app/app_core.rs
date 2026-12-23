@@ -438,6 +438,16 @@ pub struct Core {
     /// Our own name or pin changed past what SELF holds and no settle has carried it yet (settings.rs publish_profile_records).
     pub(super) self_owed: bool,
     /// The person's number base and language as the identity space holds them (fgtw::prefs), as last read off the UI thread or chosen here; each None until the space holds one.
+    /// The card's facts as the identity space last read here holds them (card.rs): the You page's fields, the defaults for new contacts, and what each contact is handed. None until a space read has landed.
+    pub(super) space_card: Option<crate::network::fgtw::card::CardView>,
+    /// Our own carried document as held: its content digest and stamp, as our pongs claim it. None until the first build or a copy from elsewhere lands.
+    pub(super) own_card: Option<([u8; 32], i64)>,
+    /// A build of our carried document runs off the UI thread; the next owed one waits for it.
+    pub(super) card_building: bool,
+    /// The last build ended without a document: a sibling's claim owes no further build until another edge does (card.rs card_claimed).
+    pub(super) card_failed: bool,
+    /// The asks and hand-overs of carried documents started this run, one per device and document (card.rs card_once).
+    pub(super) card_asked: crate::linear_map::SortedSet<[u8; 32]>,
     pub(super) space_prefs: crate::network::fgtw::alias::Prefs,
     pub(super) alias_pairs_rx: Option<std::sync::mpsc::Receiver<Vec<([u8; 32], [u8; 32])>>>,
     /// Alias siblings owed every friendship's chains whole on the next replication pass (alias::owe_alias_chains).
@@ -890,6 +900,11 @@ impl Core {
             self_settled: Vec::new(),
             self_owed: false,
             space_prefs: Default::default(),
+            space_card: None,
+            own_card: None,
+            card_building: false,
+            card_failed: false,
+            card_asked: crate::linear_map::SortedSet::new(),
             alias_pairs_rx: None,
             alias_chains_owed: Vec::new(),
             alias_list: None,

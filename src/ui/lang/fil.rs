@@ -319,6 +319,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::IdentityEndedByOwner => "tinapos ng may-ari ang pagkakakilanlan".into(),
         Msg::IdentityNotFolded => "hindi pa natutupi ang pagkakakilanlan (umaayos pa ang unang pagkikita)".into(),
         Msg::WhatTheyShare => "Ang ibinabahagi nila sa iyo".into(),
+        Msg::WhatYouShare => "Ang ibinabahagi mo sa kanila".into(),
         Msg::HistoryComplete => "kasaysayan: kumpleto sa device na ito".into(),
         Msg::HistorySyncing => "kasaysayan: nagsi-sync pa".into(),
         Msg::HistoryIdle => "kasaysayan: tahimik (walang pagwawalis ngayong session)".into(),

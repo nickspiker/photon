@@ -321,6 +321,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::IdentityEndedByOwner => "i whakamutua te tuakiri e tōna rangatira".into(),
         Msg::IdentityNotFolded => "kāore anō te tuakiri kia whatua (kei te tau tonu te hononga tuatahi)".into(),
         Msg::WhatTheyShare => "Ngā mea ka tohaina mai e rātou".into(),
+        Msg::WhatYouShare => "Ngā mea ka tohaina e koe ki a rātou".into(),
         Msg::HistoryComplete => "hītori: kua oti i tēnei pūrere".into(),
         Msg::HistorySyncing => "hītori: e tukutahi tonu ana".into(),
         Msg::HistoryIdle => "hītori: e okioki ana (kāore he tirotiro i tēnei wā)".into(),

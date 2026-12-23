@@ -609,6 +609,8 @@ impl super::app_core::Core {
     /// Our own name and avatar pin as owner-signed records (fgtw FLOWS.md "Profile" P1), kept in step with the fleet settings and handed to the status thread, whose pongs carry them beside the bare fields.
     /// Called wherever the name or pin is published: on settings load, on our own edits, and when a sibling's merged settings land.
     pub(super) fn publish_profile_records(&mut self) {
+        // Our name or picture moved: the carried document holds both.
+        super::card::owe();
         use fgtw::profile::Field;
         let value_of = |fs: &crate::storage::fleet_settings::FleetSettings, key: &str| fs.effective(key).cloned();
         let Some((name, pin)) = self.fleet_settings.as_ref().map(|fs| (value_of(fs, "profile.name"), value_of(fs, "profile.avatar_pin"))) else {
@@ -1714,24 +1716,9 @@ impl PhotonApp {
             });
         }
         // Custom fields are PER-KEY entries (`profile._custom.<id>` = label) — no line/separator format, so a label legally holds tabs, newlines, anything: the bytes are the human's, verbatim.
-        let custom: Vec<(String, String)> = self
-            .core
-            .fleet_settings
-            .as_ref()
-            .map(|fs| {
-                let mut v: Vec<(String, String)> = fs
-                    .global
-                    .iter()
-                    .filter(|e| !e.tombstone && e.key.starts_with("profile._custom."))
-                    .filter_map(|e| {
-                        crate::storage::fleet_settings::as_text(&e.value)
-                            .map(|label| (e.key["profile._custom.".len()..].to_string(), label))
-                    })
-                    .collect();
-                v.sort_by(|a, b| a.0.cmp(&b.0));
-                v
-            })
-            .unwrap_or_default();
+        // They are card fields of the identity space, labelled `_custom.<id>` (card.rs card_fields; the fleet settings' copy is shown until the space has been read).
+        let mut custom: Vec<(String, String)> = self.core.card_fields().into_iter().filter_map(|(label, text)| label.strip_prefix("_custom.").map(|id| (id.to_string(), text))).collect();
+        custom.sort_by(|a, b| a.0.cmp(&b.0));
         for (id, label) in custom {
             if id.is_empty() || self.you_fields.iter().any(|f| f.field_id == id) {
                 continue;
@@ -1754,13 +1741,7 @@ impl PhotonApp {
             if pf.field_id == "name" || pf.share_cb.is_some() {
                 continue;
             }
-            let checked = self
-                .core
-                .fleet_settings
-                .as_ref()
-                .and_then(|fs| fs.effective(&format!("share.{}", pf.field_id)))
-                .and_then(crate::storage::fleet_settings::as_bool)
-                .unwrap_or(false);
+            let checked = self.core.card_default(&pf.field_id);
             pf.share_cb = Some(fluor::widgets::Checkbox::new(
                 &mut self.hit_counter,
                 "",
@@ -1842,13 +1823,7 @@ impl PhotonApp {
         // Materialise boxes for every STORED instance of each expandable base (up thru the last n with a value — gap-tolerant, a cleared middle instance keeps its box).
         for &(base, tagged) in EXPANDABLE_FIELDS {
             let stored_max = (2..=24)
-                .filter(|n| {
-                    self.core.fleet_settings
-                        .as_ref()
-                        .and_then(|fs| fs.effective(&format!("profile.{base}{n}")))
-                        .and_then(crate::storage::fleet_settings::as_text)
-                        .is_some_and(|v| !v.is_empty())
-                })
+                .filter(|n| !self.core.card_text(&format!("{base}{n}")).is_empty())
                 .max()
                 .unwrap_or(1);
             for n in 2..=stored_max {
@@ -1883,19 +1858,12 @@ impl PhotonApp {
             .you_fields
             .iter()
             .map(|f| {
-                let get = |key: &str| {
-                    self.core.fleet_settings
-                        .as_ref()
-                        .and_then(|fs| fs.effective(key))
-                        .and_then(crate::storage::fleet_settings::as_text)
-                        .unwrap_or_default()
-                };
-                (
-                    get(&format!("profile.{}", f.field_id)),
-                    f.tag_tb
-                        .as_ref()
-                        .map(|_| get(&format!("profile.{}_label", f.field_id))),
-                )
+                // The name is the space's "self", kept in the fleet settings as before; every other box is a card field.
+                if f.field_id == "name" {
+                    let name = self.core.fleet_settings.as_ref().and_then(|fs| fs.effective("profile.name")).and_then(crate::storage::fleet_settings::as_text).unwrap_or_default();
+                    return (name, None);
+                }
+                (self.core.card_text(&f.field_id), f.tag_tb.as_ref().map(|_| self.core.card_text(&format!("{}_label", f.field_id))))
             })
             .collect();
         for (f, (val, tag_val)) in self.you_fields.iter_mut().zip(stored) {
@@ -1930,15 +1898,28 @@ impl PhotonApp {
         let now = vsf::eagle_time_oscillations();
         // Snapshot (key, value) first so we don't hold a you_fields borrow across the fleet_settings mutation.
         let mut pairs: Vec<(String, vsf::VsfType)> = Vec::new();
+        // Every box but the name is a card field of the identity space (card.rs): each whose text is not what is shown as held goes into the space in one batch.
+        let mut card: Vec<crate::network::fgtw::card::Change> = Vec::new();
         for f in &self.you_fields {
             let v: String = f.tb.chars.iter().collect();
             // VERBATIM — the typed bytes ARE the value; no trim, ever.
-            pairs.push((format!("profile.{}", f.field_id), vsf::VsfType::x(v)));
+            if f.field_id == "name" {
+                pairs.push((format!("profile.{}", f.field_id), vsf::VsfType::x(v)));
+                continue;
+            }
+            if self.core.card_text(&f.field_id) != v {
+                card.push(crate::network::fgtw::card::Change::Field { label: f.field_id.clone(), text: v });
+            }
             if let Some(tag_tb) = &f.tag_tb {
                 let t: String = tag_tb.chars.iter().collect();
-                pairs.push((format!("profile.{}_label", f.field_id), vsf::VsfType::x(t)));
+                let label = format!("{}_label", f.field_id);
+                if self.core.card_text(&label) != t {
+                    card.push(crate::network::fgtw::card::Change::Field { label, text: t });
+                }
             }
         }
+        let card_changed = !card.is_empty();
+        self.core.set_card(card);
         let fs = self.core.fleet_settings.as_mut().unwrap();
         let mut changed = false;
         for (key, val) in pairs {
@@ -1957,6 +1938,8 @@ impl PhotonApp {
         }
         if changed {
             self.core.persist_and_push_settings();
+        }
+        if changed || card_changed {
             // Friends learn the new name on their next ping cycle (the pong carries it).
             self.publish_profile_name();
             self.publish_avatar_pin();
@@ -2054,7 +2037,7 @@ impl PhotonApp {
             share_cb: None,
         });
         // Persist as its own per-key entry so the field survives a relaunch — no registry format for the label bytes to collide with.
-        self.core.settings_set(&format!("profile._custom.{}", self.you_fields.last().unwrap().field_id), vsf::VsfType::x(label.clone()));
+        self.core.set_card(vec![crate::network::fgtw::card::Change::Field { label: format!("_custom.{}", self.you_fields.last().unwrap().field_id), text: label.clone() }]);
         if let Some(tb) = self.you_add_textbox.as_mut() {
             tb.clear();
         }

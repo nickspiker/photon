@@ -71,6 +71,7 @@ mod holdings;
 mod security;
 mod join;
 mod alias;
+mod card;
 mod space;
 mod keep;
 mod ideas;
@@ -1889,6 +1890,8 @@ pub struct PhotonApp {
     own_avatar_asked: conversation::OwnAvatarAsk,
     /// The molecule panel's Bonds rows as last drawn (render builds them, the tap handler reads them — one list, so the drawn rows and the tap map never disagree).
     bond_rows: Vec<BondRow>,
+    /// The switches of our card's fields as the person page last drew them: the contact's handle proof, the field's label, and whether it is handed to them. The tap reads them back by index.
+    share_rows: Vec<([u8; 32], String, bool)>,
     /// Bonds edits not sent yet, (group, party): an invite to send, or an open invite to withdraw. They go out when the Bonds page is left (Nick 2026-10-24), so selecting and unselecting is free until then.
     bonds_staged: Vec<(crate::types::molecule::MoleculeId, [u8; 32])>,
     /// Last `[` Press timestamp; `None` until first press. Combined with `chord_lb_release` decides whether `[` is currently held — see `brackets_held`.
@@ -2737,6 +2740,7 @@ impl PhotonApp {
             viewer_view_base: HIT_NONE,
             own_avatar_asked: conversation::OwnAvatarAsk::default(),
             bond_rows: Vec::new(),
+            share_rows: Vec::new(),
             bonds_staged: Vec::new(),
             chord_lb_press: None,
             chord_lb_release: None,
@@ -4427,7 +4431,7 @@ const MANAGE_FACE_ROWS: usize = 7;
 
 /// Natural row count per conversation-panel page — the scroll-extent input, mirroring [`settings_page_rows`], one budget for every conversation at any size (docs/conversations.md Phase 1).
 /// Bonds = heading + note + one row per member, invite and friend + one spare; a Person page's first rows are consumed by the avatar block (drawn at row height ×N, not text). The render arm calls the same function, so the drawn rows and the scroll extent can never disagree.
-fn conversation_page_rows(page: crate::ui::state::ConversationPage, bond_rows: usize, group: bool) -> usize {
+fn conversation_page_rows(page: crate::ui::state::ConversationPage, bond_rows: usize, group: bool, card_rows: usize) -> usize {
     use crate::ui::state::ConversationPage;
     match page {
         ConversationPage::Bonds => 3 + bond_rows,
@@ -4435,7 +4439,8 @@ fn conversation_page_rows(page: crate::ui::state::ConversationPage, bond_rows: u
         // A group's Manage page opens with its picture (group_avatar.rs): the block, the hint under it, and Remove.
         ConversationPage::Manage if group => 9 + MANAGE_FACE_ROWS,
         ConversationPage::Manage => 9,
-        ConversationPage::Person(_) => 20,
+        // A person's page grows by the fields they share with us and the switches of ours (card.rs person_card).
+        ConversationPage::Person(_) => 20 + card_rows,
     }
 }
 

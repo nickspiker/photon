@@ -658,9 +658,8 @@ impl PhotonApp {
             })
             .collect();
         for (fid, checked) in share_writes {
-            if self.core.settings_set(&format!("share.{fid}"), vsf::VsfType::u0(checked)) {
-                crate::logf!("SETTINGS: share.{} = {} (default-share)", fid, checked);
-            }
+            crate::logf!("SETTINGS: card field {} is {} to a contact newly met", fid, if checked { "handed" } else { "not handed" });
+            self.core.set_card(vec![crate::network::fgtw::card::Change::Default { label: fid, on: checked }]);
             { needs_redraw = true; self.core.note_redraw(); }
         }
 

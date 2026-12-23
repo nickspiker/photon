@@ -1075,10 +1075,12 @@ pub struct PongTail {
     pub release: Option<crate::network::peer_release::ReleaseClaim>,
     /// The sender's whole phonebook as one hash (`PeerStore::digest`), so a friend whose book differs asks for it (every device keeps the whole phonebook while it fits, owner 2026-11-26). None = an older build.
     pub book: Option<[u8; 32]>,
+    /// The sender's own carried document (network/fgtw/card.rs): its content digest and its signed stamp, so a holder of an older one asks for it and a holder of a newer one hands it back. None = an older build, or a device that has built none yet.
+    pub card: Option<([u8; 32], i64)>,
 }
 
 fn add_pong_sensitive_fields(section: &mut vsf::VsfSection, tail: &PongTail) {
-    let PongTail { sync_records, display_name, avatar_pin, locked, about, fleet_tip, braid, profile, release, book } = tail;
+    let PongTail { sync_records, display_name, avatar_pin, locked, about, fleet_tip, braid, profile, release, book, card } = tail;
     // One native multi-value `sync` row per conversation record — (hb token, e6 last_received). No counts, no numbered names.
     for record in sync_records {
         section.add_field_multi(
@@ -1157,6 +1159,10 @@ fn add_pong_sensitive_fields(section: &mut vsf::VsfSection, tail: &PongTail) {
     if let Some(d) = book {
         section.add_field_multi("book", vec![VsfType::hb(d.to_vec())]);
     }
+    // CARRIED DOCUMENT CLAIM (2026-12-22): its content digest (hb) and its stamp (e6), each read by its marker; a new field name an older parser skips.
+    if let Some((content, stamp)) = card {
+        section.add_field_multi("card", vec![VsfType::hb(content.to_vec()), VsfType::e(vsf::types::EtType::e6(*stamp))]);
+    }
 }
 
 /// Build + AEAD-seal a pong's sensitive tail under the PAIRWISE pong key: the per-conversation sync rows (who-talks-to-whom metadata), the display name, and the 64-byte avatar pin (a bearer capability). Plaintext is an inner `pongsec` VSF section (encode_encrypted — the headerless form made for exactly this), sealed with kete ChaCha20-Poly1305 like history pages and the log seal. The key comes from the caller's PongSealKeys map, derived on the UI thread — this codec never sees an identity seed.
@@ -1221,6 +1227,15 @@ pub fn open_pong_sensitive(
         book: section.get_field("book").and_then(|f| f.values.first()).and_then(|v| match v {
             VsfType::hb(h) if h.len() == 32 => <[u8; 32]>::try_from(h.as_slice()).ok(),
             _ => None,
+        }),
+        // The sender's carried document claim, each value by its marker; a row missing either reads as absent.
+        card: section.get_field("card").and_then(|f| {
+            let content = f.values.iter().find_map(|v| match v {
+                // WHY: the tail came off the wire; a digest of another length is no claim this build reads.
+                VsfType::hb(h) => <[u8; 32]>::try_from(h.as_slice()).ok(),
+                _ => None,
+            })?;
+            Some((content, f.values.iter().find_map(|v| v.as_eagle())?))
         }),
     })
 }
@@ -4442,6 +4457,27 @@ mod pong_seal_tests {
         assert_eq!(open(None), None);
     }
 
+#[test]
+    fn pong_tail_card_claim_round_trips() {
+        let key = [0x5Au8; 32];
+        let open = |card: Option<([u8; 32], i64)>| open_pong_sensitive(&seal_pong_sensitive(&PongTail { sync_records: sample_records(), card, ..Default::default() }, &key).unwrap(), &key).unwrap().card;
+        assert_eq!(open(Some(([9u8; 32], 2_555_000_000_000_000_000))), Some(([9u8; 32], 2_555_000_000_000_000_000)));
+        assert_eq!(open(None), None, "an older build's tail claims no carried document");
+    }
+
+    /// A carried document crosses in a card_give whole and comes back the same bytes; a card_want names whose is asked for.
+    #[test]
+    fn card_frames_round_trip() {
+        let kp = fgtw::keys::Keypair::from_seed(&[3u8; 32]);
+        let (hp, who) = ([1u8; 32], [2u8; 32]);
+        let doc = fgtw::card::build(&kp, &who, 500, false, None, &[fgtw::card::Field { label: "name".into(), value: vec![VsfType::x("Zinnia".into())], key: [4u8; 32] }], &[]).unwrap();
+        let give = build_card_give_vsf(&hp, &doc, kp.secret.as_bytes()).unwrap();
+        assert_eq!(parse_card_give_vsf(&give).unwrap(), (hp, doc, kp.public.to_bytes()));
+        let want = build_card_want_vsf(&hp, &who, kp.secret.as_bytes()).unwrap();
+        assert_eq!(parse_card_want_vsf(&want).unwrap(), (hp, who, kp.public.to_bytes()));
+        assert!(parse_card_want_vsf(&give).is_err() && parse_card_give_vsf(&want).is_err());
+    }
+
     /// The version exchange on the online edge: two devices' pongs carry their claims, the one holding the newer manifest hands it over in a release_tell that parses back to the same bytes and sender, the receiver verifies and holds it, and its next pong ends the exchange; an older build's claimless pong is never answered.
     #[test]
     fn the_online_edge_exchanges_release_manifests_once() {
@@ -4804,6 +4840,28 @@ pub fn build_avatar_want_vsf(handle_proof: &[u8; 32], who: &[u8; 32], device_sec
 pub fn parse_avatar_want_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32], [u8; 32]), String> {
     frame_eggs_ok(vsf_bytes)?;
     fgtw::protocol::parse_avatar_want(vsf_bytes)
+}
+
+/// Build a `card_want`: "send me the carried document of the person `who`" (fgtw::protocol::card_want).
+pub fn build_card_want_vsf(handle_proof: &[u8; 32], who: &[u8; 32], device_secret: &[u8; 32]) -> Result<Vec<u8>, String> {
+    fgtw::protocol::card_want(handle_proof, who, &envelope_signer(device_secret), vsf::eagle_time_oscillations())
+}
+
+/// Parse + verify a `card_want`: (the asker's handle proof, whose document, sender device pubkey).
+pub fn parse_card_want_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], [u8; 32], [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
+    fgtw::protocol::parse_card_want(vsf_bytes)
+}
+
+/// Build a `card_give`: a carried document, whole (fgtw::protocol::card_give).
+pub fn build_card_give_vsf(handle_proof: &[u8; 32], doc: &[u8], device_secret: &[u8; 32]) -> Result<Vec<u8>, String> {
+    fgtw::protocol::card_give(handle_proof, doc, &envelope_signer(device_secret), vsf::eagle_time_oscillations())
+}
+
+/// Parse + verify a `card_give`: (the sender's handle proof, the carried document, sender device pubkey).
+pub fn parse_card_give_vsf(vsf_bytes: &[u8]) -> Result<([u8; 32], Vec<u8>, [u8; 32]), String> {
+    frame_eggs_ok(vsf_bytes)?;
+    fgtw::protocol::parse_card_give(vsf_bytes)
 }
 
 /// Build an `avatar_give` — friend `who`'s avatar as we hold it, sealed for one sibling device (fgtw::protocol::avatar_give).
