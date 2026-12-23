@@ -4,6 +4,9 @@
 //! That directory is a local encrypted disk, not a cloud-synced folder: until 2026-11-03 this tool wrote into a MEGA-synced tree with the default umask (security audit NET-11), which put the one key that controls every client's update channel on a cloud account, world-readable on a shared host.
 //! Keep the key cold: it is read only while a release is signed.
 //!
+//! `photon-keygen --second` makes the SECOND release key (security audit NET-11, docs/updates.md "Roadmap: the release key"): pinned in every client and never used, until the one release it signs makes clients stop trusting the first.
+//! It is written beside the first as `photon-signing-key-second`, and no tool reads it unless `PHOTON_SIGNING_KEY` names it.
+//!
 //! Usage: photon-keygen (the release key), or photon-keygen --log-key (the maintainer's log key, ferros docs/PHOTON.md M6: submitted logs are sealed to it alone).
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
@@ -26,8 +29,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("✓ Created keys directory: {}", keys_dir.display());
     }
 
-    let private_key_path = keys_dir.join("photon-signing-key");
-    let public_key_path = keys_dir.join("photon-signing-key.pub");
+    let second = std::env::args().nth(1).as_deref() == Some("--second");
+    let name = if second { "photon-signing-key-second" } else { "photon-signing-key" };
+    let private_key_path = keys_dir.join(name);
+    let public_key_path = keys_dir.join(format!("{name}.pub"));
 
     println!("Generating Ed25519 keypair...");
     let signing_key = SigningKey::generate(&mut OsRng);
@@ -57,7 +62,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("✓ Public key saved:  {}", public_key_path.display());
 
     println!("\nPublic key (hex): {}", hex::encode(verifying_key.to_bytes()));
-    println!("\nThe public key is compiled into the client (crypto/self_verify.rs AUTHOR_PUBKEY) and inlined into the installers.");
+    if second {
+        println!("\nIts public bundle is pinned in fgtw::release beside the first; nothing signs with it until the first key is lost.");
+    } else {
+        println!("\nThe public key is compiled into the client (crypto/self_verify.rs AUTHOR_PUBKEY) and inlined into the installers.");
+    }
     println!("Keep the private key cold: this directory only, never a synced folder, never a copy.");
 
     Ok(())

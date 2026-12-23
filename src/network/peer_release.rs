@@ -39,19 +39,25 @@ pub struct HeldRelease {
     pub rows: Vec<ManifestRow>,
 }
 
-/// Check a release manifest from anyone: every release egg verifies against the pinned key, it carries release rows, and its stamp is not ahead of `now`.
+/// Check a release manifest from anyone: every release egg verifies against one of the two pinned release keys (the first only while this device has not retired it), it carries release rows, and its stamp is not ahead of `now`.
 /// A forward-dated manifest is refused rather than held: held, its stamp would outrank every honest release and stop them travelling, so only a stamp at or before now is ever passed on.
 pub fn verify(bytes: &[u8], now: i64) -> Result<HeldRelease, String> {
-    verify_by(bytes, now, &fgtw::release::RELEASE_ED25519, &fgtw::release::release_bundles())
+    let (stamp, rows) = crate::network::updates::parse_manifest_stamped(bytes, Channel::Release)?;
+    held_checked(bytes, now, stamp, rows)
+}
+
+/// The stamp rule of [`verify`], for a manifest whose signature has verified.
+fn held_checked(bytes: &[u8], now: i64, stamp: i64, rows: Vec<ManifestRow>) -> Result<HeldRelease, String> {
+    if stamp > now {
+        return Err("the manifest is stamped ahead of our clock — not held, not passed on".to_string());
+    }
+    Ok(HeldRelease { bytes: bytes.to_vec(), stamp, hash: *blake3::hash(bytes).as_bytes(), rows })
 }
 
 /// [`verify`] against any pinned key: the release key in every client, a test key in the tests.
 pub fn verify_by(bytes: &[u8], now: i64, ed: &[u8; 32], bundles: &[fgtw::pq::KeyBundle]) -> Result<HeldRelease, String> {
     let (stamp, rows) = parse_manifest_signed_by(bytes, Channel::Release, ed, bundles)?;
-    if stamp > now {
-        return Err("the manifest is stamped ahead of our clock — not held, not passed on".to_string());
-    }
-    Ok(HeldRelease { bytes: bytes.to_vec(), stamp, hash: *blake3::hash(bytes).as_bytes(), rows })
+    held_checked(bytes, now, stamp, rows)
 }
 
 /// A release manifest our own poll just verified (parse_manifest_stamped), held under the same rule as [`verify`]: never one stamped ahead of `now`. The poll keeps its one verification.

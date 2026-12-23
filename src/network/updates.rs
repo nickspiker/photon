@@ -241,7 +241,54 @@ fn read_bounded(r: impl std::io::Read, limit: u64, what: &str) -> Result<Vec<u8>
 
 /// Parse + signature-gate manifest bytes: every section named `manifest.photon.<channel>` is one artefact, fields matched by NAME + TYPE (never position). Public for the manifest tool's merge path + tests.
 pub fn parse_manifest(bytes: &[u8], channel: Channel) -> Result<Vec<ManifestRow>, String> {
-    parse_manifest_stamped(bytes, channel).map(|(_, rows)| rows)
+    // The maintainer's tools read a manifest here: either pinned release key answers and nothing is remembered, so a tool never opens or writes a device vault.
+    let key = fgtw::release::verify_release(bytes).map_err(|e| format!("manifest verification: {e}"))?;
+    parse_manifest_rows_by(bytes, channel, key.ed25519()).map(|(_, rows)| rows)
+}
+
+/// Where this device remembers the handover (security audit NET-11): present once it has taken a release document signed by the second release key, from which point the first key signs nothing it takes.
+/// Device scope, because the release keys are the same for every identity on the device and a manifest is read before anyone attests.
+const FIRST_KEY_RETIRED_FLAG: &str = "flags/release_first_key_retired";
+/// [`FIRST_KEY_RETIRED_FLAG`] as this process holds it: 0 not read yet, 1 the first key stands, 2 retired.
+static FIRST_KEY_RETIRED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Has this device retired the first release key? Worker threads only: the first call reads the device vault.
+/// While the vault cannot be opened the answer is no and nothing is cached, so the question is asked again.
+pub fn first_key_retired() -> bool {
+    use std::sync::atomic::Ordering::{Acquire, Release};
+    match FIRST_KEY_RETIRED.load(Acquire) {
+        0 => match crate::storage::device_vault() {
+            Some(v) => {
+                let retired = matches!(v.read_device(FIRST_KEY_RETIRED_FLAG), Ok(Some(_)));
+                // A retirement noted by another thread since the load above is kept: only the unread state is replaced.
+                let _ = FIRST_KEY_RETIRED.compare_exchange(0, 1 + retired as u8, Release, Acquire);
+                FIRST_KEY_RETIRED.load(Acquire) == 2
+            }
+            None => false,
+        },
+        held => held == 2,
+    }
+}
+
+/// A release document signed by `key` has just verified: one signed by the second key retires the first, on disk at once and for this process even where the write fails.
+pub fn note_release_signer(key: fgtw::release::ReleaseKey) {
+    if key != fgtw::release::ReleaseKey::Second || FIRST_KEY_RETIRED.swap(2, std::sync::atomic::Ordering::AcqRel) == 2 {
+        return;
+    }
+    crate::log("UPDATE: a release signed by the second release key was taken; the first release key is retired on this device");
+    crate::storage::set_device_flag(FIRST_KEY_RETIRED_FLAG, true);
+}
+
+/// The client's check of any release document: every egg of one of the two pinned release keys, the first refused once retired here, and the handover remembered when the second signed.
+pub fn verify_release_remembered(doc: &[u8]) -> Result<fgtw::release::ReleaseKey, String> {
+    // The signature is checked first, so a document neither key signed never reaches the vault.
+    let key = fgtw::release::verify_release(doc)?;
+    if key == fgtw::release::ReleaseKey::First && first_key_retired() {
+        // The same refusal, worded by the one rule (fgtw::release::verify_release_held).
+        return fgtw::release::verify_release_held(doc, true);
+    }
+    note_release_signer(key);
+    Ok(key)
 }
 
 /// [`parse_manifest`] plus the verified header's creation stamp — `t` for the stamp window. The stamp is INSIDE the signature (the whole header is signed), so it's as trustworthy as the rows.
@@ -251,11 +298,13 @@ pub fn parse_manifest_stamped(
 ) -> Result<(i64, Vec<ManifestRow>), String> {
     // Every release egg (2026-11-10, "no single eggs"): the manifest is signed by the release key with Ed25519, Falcon-512 and SPHINCS+, and each must verify against the pinned bundle (fgtw::release); an older Photon reading the same file checks its Ed25519 egg alone.
     // Either pinned bundle answers (fgtw::release::verify_release): the Falcon-512 one for a manifest signed before the release key moved, the Spirix one after.
-    parse_manifest_signed_by(bytes, channel, &fgtw::release::RELEASE_ED25519, &fgtw::release::release_bundles())
+    // Either pinned KEY answers too, until this device has taken a release the second signed ([`verify_release_remembered`]).
+    let key = verify_release_remembered(bytes).map_err(|e| format!("manifest verification: {e}"))?;
+    parse_manifest_rows_by(bytes, channel, key.ed25519())
 }
 
 /// [`parse_manifest_stamped`]'s rule for any pinned key: the header's key is `ed` and every egg verifies against one of `bundles` (the key's pinned bundles, one per lattice scheme it has signed with), then the rows are read.
-/// The release key is the only pin a client uses; the parameter is how a test signs a manifest without the release secret.
+/// The two release keys are the only pins a client uses ([`parse_manifest_stamped`]); this is how a test signs a manifest without a release secret.
 pub fn parse_manifest_signed_by(bytes: &[u8], channel: Channel, ed: &[u8; 32], bundles: &[fgtw::pq::KeyBundle]) -> Result<(i64, Vec<ManifestRow>), String> {
     fgtw::release::verify_signed_by_any(bytes, ed, bundles).map_err(|e| format!("manifest verification: {e}"))?;
     parse_manifest_rows_by(bytes, channel, *ed)
@@ -410,7 +459,7 @@ fn download_once(
     // Already-staged short-circuit: if the destination file already holds bytes matching the signed manifest hash, we downloaded this exact artefact on a prior attempt (user hit Update, then skipped the install). Re-verify from disk and skip the network entirely — otherwise every re-press re-pulls the full ~36MB APK / binary, hammering a metered connection for nothing (the observed "wrecks my hotspot for 30s" on a repeat Update). The hash is the same integrity anchor as a fresh download.
     if let Ok(existing) = std::fs::read(dest) {
         if blake3::hash(&existing).as_bytes() == &row.hash {
-            if !check_binary_sig || crate::crypto::self_verify::verify_file(dest).is_ok() {
+            if !check_binary_sig || crate::crypto::self_verify::verify_download(dest).is_ok() {
                 let total = if row.size > 0 {
                     row.size
                 } else {
@@ -477,7 +526,7 @@ fn download_once(
     }
     std::fs::write(dest, &bytes).map_err(|e| format!("artefact write: {e}"))?;
     if check_binary_sig {
-        crate::crypto::self_verify::verify_file(dest).map_err(|e| {
+        crate::crypto::self_verify::verify_download(dest).map_err(|e| {
             crate::log_err!(crate::storage::absent_ok(std::fs::remove_file(dest)), "UPDATE: unsigned artefact remove");
             format!("binary signature: {e}")
         })?;

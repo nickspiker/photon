@@ -46,10 +46,18 @@ pub fn verify_binary_hash() -> Result<String, String> {
     result
 }
 
-/// Verify an arbitrary ON-DISK binary's release signature WITHOUT executing it — the update path's gate (docs/updates.md: verify before exec; running a downloaded file to "self-verify" would run unverified code).
+/// Verify an arbitrary ON-DISK binary's release signature WITHOUT executing it: either pinned release key answers and nothing is remembered.
+/// This is the check a binary runs on itself: a Photon signed by the first key must still start in the moments between taking the second key's release and installing it.
 pub fn verify_file(exe_path: &std::path::Path) -> Result<String, String> {
     let data = std::fs::read(exe_path).map_err(|e| format!("Failed to read executable: {}", e))?;
     verify_signed_binary(&data)
+}
+
+/// [`verify_file`] for a DOWNLOAD, the update path's gate (docs/updates.md: verify before exec; running a downloaded file to "self-verify" would run unverified code).
+/// It holds the binary to the release key this device still takes: one signed by the first key is refused once a release signed by the second has been taken here (network/updates.rs `verify_release_remembered`).
+pub fn verify_download(exe_path: &std::path::Path) -> Result<String, String> {
+    let data = std::fs::read(exe_path).map_err(|e| format!("Failed to read executable: {}", e))?;
+    verify_signed_binary_by(&data, crate::network::updates::verify_release_remembered)
 }
 
 /// The fixed-width field that ends a signed binary's egg document and says how long the document is, so a reader finds it from the end (the `gH` trailer's shape).
@@ -85,6 +93,11 @@ pub fn sign_binary(binary: &[u8], release_seed: &[u8; 32]) -> Result<Vec<u8>, St
 /// Check a signed release binary: the egg document at its end is signed by the release key with every egg, and names exactly the bytes before it. Returns the binary's BLAKE3 as hex.
 /// The legacy tail is stripped and never relied on: the eggs are the check.
 pub fn verify_signed_binary(data: &[u8]) -> Result<String, String> {
+    verify_signed_binary_by(data, fgtw::release::verify_release)
+}
+
+/// [`verify_signed_binary`] with the release-key rule named: `check` says which pinned release key signed the egg document, or refuses it.
+fn verify_signed_binary_by(data: &[u8], check: impl Fn(&[u8]) -> Result<fgtw::release::ReleaseKey, String>) -> Result<String, String> {
     let field_len = length_field(0).len();
     // WHY/PROOF: `data` is a file read from disk or a download, of any length; every split below is checked, because a short or truncated file would otherwise slice out of bounds and panic the self-check.
     let body = data.len().checked_sub(LEGACY_TAIL).map(|n| &data[..n]).ok_or("binary too short for its signature")?;
@@ -96,8 +109,8 @@ pub fn verify_signed_binary(data: &[u8]) -> Result<String, String> {
     };
     let doc_start = doc_end.checked_sub(doc_len).ok_or("signature length runs past the start of the file")?;
     let (binary, doc) = (&body[..doc_start], &body[doc_start..doc_end]);
-    fgtw::release::verify_release(doc)?;
-    let (header, header_end) = vsf::verification::read_verified(doc, Some(fgtw::release::RELEASE_ED25519)).map_err(|e| format!("binary signature header: {e}"))?;
+    let key = check(doc)?;
+    let (header, header_end) = vsf::verification::read_verified(doc, Some(key.ed25519())).map_err(|e| format!("binary signature header: {e}"))?;
     let named = header
         .sections(doc, header_end)
         .map_err(|e| format!("binary signature body: {e}"))?

@@ -230,8 +230,8 @@ fn check_capsule(path: &str, option_hex: &str) {
         .ok()
         .and_then(|v| v.try_into().ok())
         .unwrap_or_else(|| fail("--check-capsule option must be 64 hex chars"));
-    fgtw::release::verify_release(&bytes).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
-    let sections = photon_messenger::storage::record::verified_sections(&bytes, Some(fgtw::release::RELEASE_ED25519))
+    let key = fgtw::release::verify_release(&bytes).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+    let sections = photon_messenger::storage::record::verified_sections(&bytes, Some(key.ed25519()))
         .unwrap_or_else(|e| fail(&format!("{path}: {e}")));
     let named = sections
         .iter()
