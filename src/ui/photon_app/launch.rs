@@ -111,6 +111,8 @@ impl PhotonApp {
                             tb.clear();
                         }
                         self.enter(LaunchState::Confirm);
+                        // The box is still disabled from the probe (the busy freeze of the last tick), and a disabled box takes no focus: the focus would be recorded and never reach the widget, so it showed no blinkey for the second entry (owner, 2026-12-22). Thaw it before the focus lands.
+                        self.sync_busy_freeze();
                         let field = self.textbox.as_ref().map(|t| t.hit_id());
                         self.change_focus(field);
                         if let Some(btn) = self.attest_btn.as_mut() {
