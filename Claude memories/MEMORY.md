@@ -78,7 +78,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [Jeff undelivered, relay only](project_jeff_undelivered_relay_only.md) — 2026-11-30 Jeff re-keyed (ghost 7e43f101, e365c7e0 answers via relay), never ACKs our rows; rotation + history loops FIXED our side; Jeff log needed
 - [Emma beam silent audio](project_emma_beam_silent_audio.md) — 2026-11-30 Emma opened no mic/speaker (cpal default config failed), MacBook 0 in; audio list walk + proven-path aim + held path + plaid ring gate LANDED, field test pending
 - [Brittany late delivery](project_brittany_late_delivery.md) — 2026-11-13 relay+address+ACK fixes LANDED e0953fce (unverified); era split open, needs her log
-- [Spirix lattice scheme](project_spirix_lattice_scheme.md) — scheme 3 behind LATTICE_MOVE; 3a trial 2026-12-23 moved clean, binding-at-the-turn FIXED untested; stand-in next
+- [Spirix lattice scheme](project_spirix_lattice_scheme.md) — SHIPPED v164 2026-12-23, both switches thrown; warrant, RustDesk, Pro, stand-in sign-out open
 - [Group window wedge](project_group_window_wedge.md) — 2026-12-16 Kaitiakitanga: member behind an era never ACKs, 4 pendings park every new row; diagnosed, not fixed
 - [Group chains empty hR](project_group_chains_empty_hr.md) — 2026-11-13 group chains unreadable ("length overflows") from empty hR; writer fixed; on-disk repair + vsf hardening = owner call
 - [Address sets](project_address_sets.md) — stages 1-3 BUILT; Windows + reflexive split open
