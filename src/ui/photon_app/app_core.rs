@@ -632,6 +632,8 @@ pub struct Core {
     pub(super) clock_jump: crate::network::ClockJumpDetector,
     /// The booted ledger (manage.rs, storage::booted): every contact this identity booted, re-emitted as a roster tombstone on every push and consulted before any path mints a contact. Loaded with the contacts at attest. Linear search: a handful of entries.
     pub(super) booted: Vec<crate::storage::booted::Booted>,
+    /// What the keygen pickup last said holds each armed heavy weave (conversation.rs), so the reason is logged when it changes and never at every scan. In memory only; a handful of entries, linear search.
+    pub(super) weave_held_said: Vec<([u8; 32], &'static str)>,
     /// Express frames opened recently, by nonce — the replay guard's memory (bounded; oldest dropped in blocks). See wave_ui::drain_express_signals.
     pub(super) express_seen: Vec<[u8; 24]>,
     /// THE FLEET HOLDS EVERYTHING (Nick 2026-10-07): the replication sweep's edges — rows arrived (the total row count moved), presence probes landed, the network went unmetered — each sets this, and one sweep runs per edge. `replicate_rows_seen` / `replicate_metered` are the remembered sides of the first and last edge.
@@ -1055,6 +1057,7 @@ impl Core {
             people: Vec::new(),
             clock_jump: crate::network::ClockJumpDetector::new(3600),
             booted: Vec::new(),
+            weave_held_said: Vec::new(),
             express_seen: Vec::new(),
             replicate_dirty: true,
             replicate_rows_seen: 0,

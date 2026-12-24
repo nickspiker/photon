@@ -1042,6 +1042,35 @@ impl PhotonApp {
         let siblings = sibling_presence_snapshot(&self.core.contacts);
         // HEAVY WEAVE PICKUP (stage 4): a friendship armed by a fleet shrink (or a repair verdict) re-keys with the old roots woven in once the cached fleet epoch has moved past the rotation — the round resets with the era-prior claim set, and the ordinary Pending scan below picks it up. Owner only; one at a time like every keygen.
         let epoch_now = self.core.fleet_epoch.map(|(e, _)| e).unwrap_or(0);
+        // An armed weave that this scan will not take says why, once per reason (2026-12-23: a repair armed a fresh channel for a friend and nothing ever picked it up, with no line to say which condition held it).
+        let mut waits: Vec<([u8; 32], &'static str)> = Vec::new();
+        for c in self.core.contacts.iter().filter(|c| !c.is_sibling && c.era_weave_due > 0) {
+            let held = if !(epoch_now >= c.era_weave_due || c.era_weave_due == 1) {
+                Some("the fleet epoch has not reached the one it is due at")
+            } else if c.clutch_state != crate::types::ClutchState::Complete {
+                Some("a round is still open with them")
+            } else if c.clutch_keygen_in_progress {
+                Some("a keygen for them is running")
+            } else if !c.consent_mutual {
+                Some("they have not added us back")
+            } else if c.locked_out {
+                Some("they are locked out")
+            } else if ceremony_parked_by(c, our_device, &siblings) {
+                Some("another device of ours owns their ceremony")
+            } else {
+                None
+            };
+            if let Some(why) = held {
+                waits.push((c.handle_proof, why));
+            }
+        }
+        for mark in waits {
+            if !self.core.weave_held_said.contains(&mark) {
+                self.core.weave_held_said.retain(|(hp, _)| *hp != mark.0);
+                self.core.weave_held_said.push(mark);
+                crate::logf!("ERA: the heavy weave armed for {} waits: {}", crate::fp(&mark.0), mark.1);
+            }
+        }
         if let Some(i) = self.core.contacts.iter().position(|c| {
             !c.is_sibling
                 && c.era_weave_due > 0
