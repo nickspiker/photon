@@ -66,6 +66,45 @@ fn chip_salt_asked() -> bool {
     CHIP_SALT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Where this device's vault salt is kept, as the last open in this process found it: the Vault page shows it (owner, 2026-12-24) and reads no vault to do so.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum SaltPlace {
+    /// No vault has been opened by this process, or the platform keeps no salt (ferros, whose kernel keeps the vault).
+    Unasked,
+    /// The chip holds it, twice, and the vault is sealed under it.
+    Chip,
+    /// The chip made it this launch ([`CHIP_PROVES_FIRST`]); the vault stays on its device-scope salt until a later launch reads the same one.
+    Trial,
+    /// The vault's own device scope holds it: no chip answers this process.
+    Vault,
+    /// The vault was sealed under a salt nothing gives now.
+    Unreadable,
+}
+
+static SALT_PLACE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(SaltPlace::Unasked as u8);
+
+/// Where the salt is kept ([`SaltPlace`]); one atomic load, safe on the UI thread.
+pub fn salt_place() -> SaltPlace {
+    let seen = SALT_PLACE.load(std::sync::atomic::Ordering::Relaxed);
+    [SaltPlace::Chip, SaltPlace::Trial, SaltPlace::Vault, SaltPlace::Unreadable].into_iter().find(|p| *p as u8 == seen).unwrap_or(SaltPlace::Unasked)
+}
+
+fn note_salt_place(place: SaltPlace) {
+    SALT_PLACE.store(place as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What holds the chip salt on this platform, a proper name shown as it is in every language.
+pub fn salt_chip_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Secure Enclave, APFS"
+    } else if cfg!(target_os = "android") {
+        "Android Keystore"
+    } else {
+        "TPM"
+    }
+}
+
 /// Set once the chip has answered (or refused) for this process: asking the chip costs a TPM round trip (about 100 ms on Windows), and every vault open would ask again.
 static CHIP_SALT_SEEN: std::sync::Mutex<Option<Option<[u8; 32]>>> = std::sync::Mutex::new(None);
 
@@ -113,6 +152,7 @@ fn chip_salt(vault: &FlatStorage) -> Option<[u8; 32]> {
                     crate::log_err!(vault.write_device(SALT_WRAPS[copy], &got.kept.wraps[copy]), "STORAGE: a chip salt wrap");
                 }
                 crate::logf!("STORAGE: the chip made a salt (copies made: first {}, second {}); the vault moves onto it once a later launch reads the same one", got.good[0] || got.mended[0], got.good[1] || got.mended[1]);
+                note_salt_place(SaltPlace::Trial);
                 None
             }
             Ok(got) => {
@@ -172,9 +212,13 @@ fn vault_salt(vault: &FlatStorage) -> Result<([u8; 32], Option<[u8; 32]>), Stora
             DEVICE_SALT_RETIRES.store(true, std::sync::atomic::Ordering::Relaxed);
             crate::log("STORAGE: the vault's salt moves into the chip; its values re-seal behind the attest and the device-scope salt goes after");
         }
+        note_salt_place(SaltPlace::Chip);
         return Ok((chip, prior));
     }
+    // A salt on trial in the chip stays said as that: the device-scope salt under the vault is the state before the move.
+    let device_place = if salt_place() == SaltPlace::Trial { SaltPlace::Trial } else { SaltPlace::Vault };
     if let Some(salt) = device {
+        note_salt_place(device_place);
         return Ok((salt, None));
     }
     // A vault already sealed under a salt (the conversion's mark is there) that now has neither: the chip stopped answering after the device-scope salt moved into it (a TPM cleared, a Windows reset, the device node's permissions). A salt minted here would open nothing, and the loaders would write empty lists over the sealed ones (the review of 2026-12-02), so the open refuses and the red banner says so; the chip answering again opens the vault as before.
@@ -182,12 +226,14 @@ fn vault_salt(vault: &FlatStorage) -> Result<([u8; 32], Option<[u8; 32]>), Stora
     if vault.read_device("vault/domain_keys")?.is_some() || vault.read_device(SALT_MARK)?.is_some() {
         crate::log("STORAGE: the vault's salt is unreadable — the security chip does not answer and the device scope holds none; nothing opens until it does");
         flag_vault_data_lost();
+        note_salt_place(SaltPlace::Unreadable);
         return Err(StorageError::Vault("the vault's salt is unreadable: the security chip does not answer and the device scope holds none".to_string()));
     }
     let mut salt = [0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut salt);
     vault.write_device("vault/salt", &salt)?;
     crate::log("STORAGE: the vault's salt minted (device scope)");
+    note_salt_place(device_place);
     Ok((salt, None))
 }
 

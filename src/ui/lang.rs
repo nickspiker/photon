@@ -669,6 +669,11 @@ pub enum Msg<'a> {
     VaultDegraded,
     VaultRefresh,
     VaultReading,
+    /// Where the vault's key salt lives (storage `SaltPlace`); the argument is the holder's proper name (`salt_chip_name`).
+    VaultSaltChip(&'a str),
+    VaultSaltTrial(&'a str),
+    VaultSaltVault,
+    VaultSaltLost,
     /// "What holds the space" — the per-conversation breakdown section head on the Vault page.
     VaultSpaceHead,
     VaultFilterAll,

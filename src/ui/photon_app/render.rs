@@ -7196,6 +7196,21 @@ impl PhotonApp {
                             flow.line(&mut canvas, ctx.text, &tr(Msg::VaultReading), hspan2, *theme::LABEL_COLOUR, 400);
                         }
                     }
+                    // WHERE THE KEY SALT LIVES (owner, 2026-12-24): what the open recorded, one atomic load, never a vault read.
+                    {
+                        let chip = crate::storage::salt_chip_name();
+                        let said = match crate::storage::salt_place() {
+                            crate::storage::SaltPlace::Chip => Some((tr(Msg::VaultSaltChip(chip)), *theme::LABEL_COLOUR)),
+                            crate::storage::SaltPlace::Trial => Some((tr(Msg::VaultSaltTrial(chip)), *theme::LABEL_COLOUR)),
+                            crate::storage::SaltPlace::Vault => Some((tr(Msg::VaultSaltVault), *theme::LABEL_COLOUR)),
+                            crate::storage::SaltPlace::Unreadable => Some((tr(Msg::VaultSaltLost), *theme::DEGRADED_TEXT)),
+                            crate::storage::SaltPlace::Unasked => None,
+                        };
+                        if let Some((line, colour)) = said {
+                            flow.gap(hspan2 * 0.3);
+                            flow.line(&mut canvas, ctx.text, &line, hspan2 * 0.95, colour, 400);
+                        }
+                    }
                     // WHAT HOLDS THE SPACE (Nick 2026-09-14): per-conversation totals for the active filter, largest first — a row-record walk, no disk. The active pill wears the found-green fill; the sizes ride dms_size like everything above.
                     flow.gap(hspan2 * 0.6);
                     flow.line(&mut canvas, ctx.text, &tr(Msg::VaultSpaceHead), hspan2 * 1.05, *theme::CONTACT_NAME_COLOUR, 600);
