@@ -1510,7 +1510,8 @@ pub fn standin_tag() -> Option<String> {
                     return None;
                 }
                 let dir = std::env::var("PHOTON_DATA_DIR").ok().filter(|d| !d.is_empty())?;
-                Some(hex::encode(&blake3::hash(dir.as_bytes()).as_bytes()[..8]))
+                // The path is text a person typed, so it reaches the hash by the one road text takes (the VSF x encoder).
+                Some(hex::encode(&blake3::hash(&vsf::VsfType::x(dir).flatten()).as_bytes()[..8]))
             })
             .clone();
     }
