@@ -6,6 +6,8 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+
+## v164
 - **Update every device.** This release changes how Photon devices sign what they send each other and which keys they sign with. A Photon from before it and one from after it cannot exchange photons, so a contact shows as offline until both sides have updated.
 - **Every frame is signed whole.** Pings, photons and their confirmations each carry a signature over everything in them, the time included, so a captured frame cannot be replayed later or altered on the way.
 - **Keys move to a new post-quantum signature.** At its first launch each device makes a new lattice key and tells its fleet; your identity and your contacts stay as they are, and nothing is asked of you. A device that has moved no longer accepts its old key.
@@ -22,6 +24,8 @@ One sentence per line, however long; plain language for the person who installs 
 - **A search that cannot reach anyone says so.** With no connection, adding a contact used to answer "not found"; it now says the connection failed.
 - **Files look like files.** A file sent in a conversation shows as a tile with a page icon, its name and its size, and text files show their first lines, light on dark.
 - **Text files wrap in the reader.** Notes and other prose wrap to the window; code keeps its long lines and scrolls sideways.
+
+Built from photon bef77b1b · chameleon e4fc8805 · chirp fdc25a82 · fgtw 46683194 · fluor a115ed58 · fn-dsa-spirix f335c09d · ihi 589c3e89 · kete c254e0fb · limbus e6af94d9 · manifestus e9a2537a · nunc 15936740 · opsin 24fd6d5e · pt 5a3cae77 · rarangi b04c0097 · spirix fdfc67aa · tapuwae 8ee062fa · tohu 99463900 · voca 00b134a5 · vsf 61c966d6
 
 ## v163
 - **Quit and Kill really end Photon.** With Photon set to start with the computer, shift+close and Security's Kill ended the window but a background copy came straight back, with a tray icon that would not open anything. Both now stop it fully, and the next launch starts the background copy again.
