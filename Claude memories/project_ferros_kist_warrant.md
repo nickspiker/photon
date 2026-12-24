@@ -16,3 +16,7 @@ Found 2026-12-09 on v163 (capsule 3a77bcf8…): the owner reported "The new Phot
 Never run `kistcat warrant` from here.
 Whether deploy.sh should ask for the warrant itself is the owner's call, undecided.
 Related: [[project_ferros_capsule_deploy_hold]], [[project_deploy_ferros_dir_stale]].
+
+**v165 on (2026-12-23):** the release key signs on Spirix from fgtw 3b0930e, so the capsule must be built with ferros at 84a13b20 or later (check `git -C ../ferros log` before a deploy), and a ferros device on an older stower refuses it.
+komodo has the new stower; the owner's Pro does not until it is next on the bench (ferros session's report, not verified by me).
+v164's capsule (ddf2a733…) still waited on its warrant when this was written.
