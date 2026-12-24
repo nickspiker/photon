@@ -17,6 +17,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [commit trailer](commit-trailer-built-with.md) — "Built with Claude <model>"; never Co-Authored-By
 - [quote commit ids](feedback_quote_commit_ids.md) — copy ids from git output in the same turn; never type one from memory
 - [Nick publishes](nick-publishes.md) — Nick initiates; when asked, deploy.sh + RELEASE_NOTES.md
+- [release cadence](feedback_release_cadence.md) — owner expects one every day or two; a held release is a cost, say what holds it
 - [deploy detached](feedback_deploy_detached.md) — HARD: deploy.sh via setsid nohup + log watch, never a tool-backgrounded command (10 min cap)
 - [dev build = published](feedback_dev_build_means_published.md) — HARD: "dev build" means the dev-channel publish; a local compile is a compile check
 - [push after landing](push-after-landing.md) — memories live in 'Claude memories/'; commit+push with photon
