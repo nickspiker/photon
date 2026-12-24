@@ -289,6 +289,8 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::CopiedPill => "कॉपी हो गया".into(),
         Msg::ResendPill => "फिर भेजो".into(),
         Msg::FetchPill => "मँगाओ".into(),
+        Msg::PageSendPage => "पेज के रूप में भेजें".into(),
+        Msg::PageSendFile => "फ़ाइल के रूप में भेजें".into(),
         Msg::SavePill => "सेव".into(),
         Msg::ExportPill => "एक्सपोर्ट".into(),
         Msg::ExportingWave => "वेव निर्यात हो रही है…".into(),

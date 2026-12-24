@@ -282,6 +282,8 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::CopiedPill => "đã chép".into(),
         Msg::ResendPill => "gửi lại".into(),
         Msg::FetchPill => "lấy về".into(),
+        Msg::PageSendPage => "gửi dạng trang".into(),
+        Msg::PageSendFile => "gửi dạng tệp".into(),
         Msg::SavePill => "lưu".into(),
         Msg::ExportPill => "xuất".into(),
         Msg::ExportingWave => "đang xuất sóng…".into(),

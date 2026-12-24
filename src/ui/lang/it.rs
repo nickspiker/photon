@@ -286,6 +286,8 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::CopiedPill => "copiato".into(),
         Msg::ResendPill => "rimanda".into(),
         Msg::FetchPill => "recupera".into(),
+        Msg::PageSendPage => "invia come pagina".into(),
+        Msg::PageSendFile => "invia come file".into(),
         Msg::SavePill => "salva".into(),
         Msg::ExportPill => "esporta".into(),
         Msg::ExportingWave => "esportazione dell'onda…".into(),

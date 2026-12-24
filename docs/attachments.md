@@ -28,6 +28,15 @@ Wire (`network/fgtw/protocol.rs`): `attach_manifest` (sealed manifest) then `att
 
 Overlays inside the conversation (painted before the row walk, hit-stamped after it): the viewer shows the Original decode, else the preview blob, else the micro thumb; fit-to-pane, wheel/pinch zoom about the pointer, drag pan, ←/→ between the conversation's images, Back / Original (decode the file at ≤4096 px, off-thread; a RAW thru a temp copy for limbus) / Save. The reader shows a text/code file unwrapped with vertical and horizontal scroll (≤ 4 MB; bigger saves).
 
+## Pages (`ui/photon_app/page.rs`, 2026-12-24)
+
+A page is VSF's own written document (`vsf::page`): blocks named by what they are (`heading`, `paragraph`, `bullet`, `numbered`, `task`, `code`, `rule`, `row`, `image`), each holding its words as runs with a style and, for a link, an address. No text carries markup.
+
+- **Attaching a Markdown file asks.** A `.md` or `.markdown` file of up to 1 MiB of valid UTF-8 is held back (`Core::page_ask`), read into a page (`vsf::page::from_markdown`, pulldown-cmark, one way only), and shown in the reader with three pills: Back sends nothing, "send as page" sends the page as `<stem>.vsf` with the original's hash in its `source`, "send as file" sends the file byte-exact. The question is put only in the conversation the file was attached to and one at a time; otherwise the file goes as it is.
+- **Opening.** A held VSF document that reads as a page opens in the reader (`open_page`); any other document stays the viewer's. A Markdown file someone sent as a file also shows as the page it reads into, and Save writes the file itself.
+- **Layout.** The page is flattened once into display lines that depend on no width; the fold to the pane happens at draw time for the lines in view, with the plain reader's scroll (a top line and an offset into it). Heading sizes are 1 + 2^-level of the reader's text size; numbered items count on from the number their list began at.
+- **Not yet:** links are coloured and do not open; a picture shows its words only (the converter is given no pictures); raw HTML shows as the literal characters it was.
+
 ## Saving and dragging out (2026-10-26)
 
 Nick's MacBook could not save ("unable to save pigeons on mac?"): macOS guards the Downloads folder behind a privacy permission, and an app writing there on its own needs the user's grant. Two routes need no permission at all, because the user chooses the place:

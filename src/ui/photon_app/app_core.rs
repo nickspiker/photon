@@ -104,6 +104,8 @@ pub struct Core {
     pub(super) clutch_jobs_in_flight: std::cell::Cell<usize>,
     pub(super) attach_installed_rx: std::sync::mpsc::Receiver<AttachInstalled>,
     pub(super) attach_prepared_rx: std::sync::mpsc::Receiver<AttachPrepared>,
+    /// A Markdown file just attached, held for its sender's answer (page.rs): the conversation, the name and the bytes.
+    pub(super) page_ask: Option<(crate::types::ConversationId, String, Vec<u8>)>,
     /// The typed extras of the attachment row about to be minted by send_chain_message (set by attach_send_now, consumed at row creation) — so the row carries its kind + preview before the transmit reads it.
     pub(super) attach_stage: Option<(crate::types::AttachMeta, Vec<u8>, crate::types::AttachRef)>,
     pub(super) presence_rx: std::sync::mpsc::Receiver<()>,
@@ -958,6 +960,7 @@ impl Core {
                 let (tx, _) = std::sync::mpsc::channel();
                 tx
             },
+            page_ask: None,
             attach_prepared_tx: {
                 let (tx, _) = std::sync::mpsc::channel();
                 tx

@@ -125,6 +125,17 @@ impl super::app_core::Core {
     /// Byte entry (Android picker + desktop drop converge here). Every file — images included — sends BYTE-EXACT: no re-encode exists in this codebase (house doctrine; the JPEG resample overlay was excised 2026-08-20, the attachments rework is parked).
     /// Any conversation at any size (docs/conversations.md): the prepared send re-resolves the conversation, never a contact index.
     pub(super) fn send_attachment_from_bytes(&mut self, conv: crate::types::ConversationId, name: String, bytes: Vec<u8>) {
+        // A Markdown file is held back for its sender's answer (viewer.rs drain_page_ask): the page it reads into, or the file as it is. One question at a time; a second file meanwhile goes as it is.
+        if super::page::is_markdown(&name) && !bytes.is_empty() && bytes.len() <= super::page::ASK_MAX_BYTES && self.page_ask.is_none() && std::str::from_utf8(&bytes).is_ok() {
+            self.page_ask = Some((conv, name, bytes));
+            self.mark_dirty();
+            return;
+        }
+        self.send_attachment_exact(conv, name, bytes);
+    }
+
+    /// Send these bytes as they are: the one road every attachment takes, a page made from a Markdown file included.
+    pub(super) fn send_attachment_exact(&mut self, conv: crate::types::ConversationId, name: String, bytes: Vec<u8>) {
         if bytes.is_empty() || bytes.len() > MAX_ATTACH {
             self.say(tr(Msg::AttachmentLimit).into_owned());
             crate::logf!("attach: rejected ({} bytes)", bytes.len());
@@ -183,6 +194,7 @@ impl PhotonApp {
 
     /// Drain prepared picks: stage the typed extras for the row and send (attach_send_now).
     pub(super) fn drain_attach_prepared(&mut self) {
+        self.drain_page_ask();
         while let Ok(p) = self.core.attach_prepared_rx.try_recv() {
             if self.core.conv_by_id(p.conv).is_none() {
                 crate::log("attach: prepared pick's conversation is gone — dropped");

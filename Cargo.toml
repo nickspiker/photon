@@ -113,7 +113,7 @@ rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8"] }
 rayon = "1.11.0"
 # softbuffer specified per-platform below
 # arboard specified per-platform below (pulls x11rb on Linux)
-vsf = { path = "../vsf", features = ["crypto", "inspect", "text-encode", "derive"] }
+vsf = { path = "../vsf", features = ["crypto", "inspect", "text-encode", "derive", "markdown"] }
 # FGTW client substrate — device keypair + fleet membership chain, shared with the calendar and the FGTW worker. Path dep during the migration; the client HTTP oracle / fan-out / fstate lift into it in later steps (see docs plan + fgtw/MIGRATION.md).
 fgtw = { path = "../fgtw", features = ["text", "flow", "profile", "security", "fanout", "bridge"] }
 # The default avatar and the dev-build orb: a tapuwae mark (sibling crate).

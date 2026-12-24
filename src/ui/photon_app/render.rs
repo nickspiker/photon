@@ -3211,6 +3211,7 @@ impl PhotonApp {
                     let prects = [
                         fluor::region::Region::new(pad_x, py, pw, pill_h * 0.9),
                         fluor::region::Region::new(pad_x + pw + line_h * 0.5, py, pw, pill_h * 0.9),
+                        fluor::region::Region::new(pad_x + (pw + line_h * 0.5) * 2., py, pw, pill_h * 0.9),
                     ];
                     // The hits go in with the pixels, front to back: the pills claim theirs as they paint, the view's widgets theirs, and the viewer's own surface (`viewer_base + 3`) claims whatever else of it shows, last, below.
                     // Where the viewer shows is read against the α before it draws, from its top edge down over the frame's damage (the chrome, and the orb hanging below the strip, are already in and keep theirs).
@@ -3289,6 +3290,8 @@ impl PhotonApp {
                         let text_bottom = buf_h as f32 - line_h;
                         let clip = fluor::paint::Clip::new(0, text_top as usize, buf_w, text_bottom as usize);
                         let wrap_w = buf_w as f32 - pad_x * 2.;
+                        // The plain reader settles on its source lines; a page settles on its own below, and has none of these.
+                        if r.page.is_none() {
                         // Settle the scroll onto its top line: the wheel only moves `scroll`, and here it carries over whole lines (each as tall as its wrapped rows) until it lies inside the top one.
                         while r.scroll < 0. && r.top > 0 {
                             r.top -= 1;
@@ -3309,6 +3312,33 @@ impl PhotonApp {
                         if r.top + 1 >= r.lines.len() {
                             r.scroll = 0.;
                         }
+                        }
+                        // A PAGE (page.rs): its display lines in place of the source lines, each as tall as its own fold, the same settle and the same stops.
+                        if let viewer::Reader { page: Some(doc), top, scroll, .. } = &mut *r {
+                            let tall = |text: &mut fluor::text::TextRenderer, at: usize| super::page::height(text, &doc.lines[at], msg_size, wrap_w);
+                            while *scroll < 0. && *top > 0 {
+                                *top -= 1;
+                                *scroll += tall(ctx.text, *top);
+                            }
+                            while *top + 1 < doc.lines.len() {
+                                let h = tall(ctx.text, *top);
+                                if *scroll < h {
+                                    break;
+                                }
+                                *scroll -= h;
+                                *top += 1;
+                            }
+                            if *scroll < 0. || *top + 1 >= doc.lines.len() {
+                                *scroll = 0.;
+                            }
+                            let mut ly = text_top - *scroll;
+                            for line in doc.lines.iter().skip(*top) {
+                                if ly > text_bottom {
+                                    break;
+                                }
+                                ly += super::page::draw_line(&mut canvas, ctx.text, line, msg_size, pad_x, wrap_w, ly, clip);
+                            }
+                        }
                         let hscroll = if r.wrap { 0. } else { r.hscroll };
                         let mut ly = text_top + step - r.scroll;
                         'page: for line in r.lines.iter().skip(r.top) {
@@ -3323,7 +3353,13 @@ impl PhotonApp {
                         let small = TextStyle::new(msg_size * 0.85, *theme::LABEL_COLOUR).weight(500).font("Oxanium");
                         ctx.text.draw_text_left(&mut canvas, &r.name, pad_x, buf_h as f32 - line_h * 0.4, &small, None, None);
                         draw_stub_pill_filled(&mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, prects[0], &tr(Msg::ViewerBack), self.viewer_base, ctx.pressed_hit, true, None, "Oxanium");
-                        draw_stub_pill_filled(&mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, prects[1], &tr(Msg::SavePill), self.viewer_base + 2, ctx.pressed_hit, true, None, "Oxanium");
+                        if r.page.as_ref().is_some_and(|p| p.ask.is_some()) {
+                            // A Markdown file just attached: the page it reads into is shown, and the sender picks which goes (Back sends neither).
+                            draw_stub_pill_filled(&mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, prects[1], &tr(Msg::PageSendPage), self.viewer_base + 2, ctx.pressed_hit, true, None, "Oxanium");
+                            draw_stub_pill_filled(&mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, prects[2], &tr(Msg::PageSendFile), self.viewer_base + 4, ctx.pressed_hit, true, None, "Oxanium");
+                        } else {
+                            draw_stub_pill_filled(&mut canvas, ctx.text, &mut chrome.hit_test_map, buf_w, buf_h, prects[1], &tr(Msg::SavePill), self.viewer_base + 2, ctx.pressed_hit, true, None, "Oxanium");
+                        }
                     }
                     // The READER's page: its backdrop LAST (under-blend: everything above already owns its pixels), the whole buffer below the chrome strip.
                     // The image viewer paints none — Photon's speckle shows behind the picture and its controls (Nick 2026-10-28, "the massive black rectangle that gets painted in front of the background").

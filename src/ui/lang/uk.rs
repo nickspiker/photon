@@ -296,6 +296,8 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::CopiedPill => "скопійовано".into(),
         Msg::ResendPill => "надіслати знову".into(),
         Msg::FetchPill => "дістати".into(),
+        Msg::PageSendPage => "надіслати сторінкою".into(),
+        Msg::PageSendFile => "надіслати файлом".into(),
         Msg::SavePill => "зберегти".into(),
         Msg::ExportPill => "експорт".into(),
         Msg::ExportingWave => "експорт хвилі…".into(),

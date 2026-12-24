@@ -283,6 +283,8 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::CopiedPill => "nakopya".into(),
         Msg::ResendPill => "ipadala ulit".into(),
         Msg::FetchPill => "kunin".into(),
+        Msg::PageSendPage => "ipadala bilang pahina".into(),
+        Msg::PageSendFile => "ipadala bilang file".into(),
         Msg::SavePill => "i-save".into(),
         Msg::ExportPill => "i-export".into(),
         Msg::ExportingWave => "ine-export ang wave…".into(),

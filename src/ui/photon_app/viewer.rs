@@ -37,6 +37,8 @@ pub(super) struct Reader {
     pub hscroll: f32,
     /// Prose folds at the pane's width; code keeps its lines whole and scrolls sideways.
     pub wrap: bool,
+    /// A page (page.rs): drawn in place of `lines`, with `top` and `scroll` counting its display lines.
+    pub page: Option<super::page::PageDoc>,
 }
 
 /// One source line of the reader as the rows it draws in: the line itself when the reader does not wrap, otherwise word-wrapped to `max_w` with its indent kept on every row (a nested list item or an indented block stays under its own first row).
@@ -303,14 +305,85 @@ impl PhotonApp {
             self.core.say(tr(Msg::ReaderTooLarge).into_owned());
             return;
         }
+        // A Markdown file shows as the page it reads into; the file itself is what Save writes.
+        let page = if super::page::is_markdown(&name) { std::str::from_utf8(&bytes).ok().map(|text| vsf::page::from_markdown(text, |_| None)) } else { None };
         let text = String::from_utf8_lossy(&bytes);
-        let lines: Vec<String> = text.lines().map(|l| l.replace('\t', "    ")).collect();
+        let lines: Vec<String> = if page.is_some() { Vec::new() } else { text.lines().map(|l| l.replace('\t', "    ")).collect() };
         let wrap = crate::types::attach_kind::code_language(&name).is_none();
-        self.reader = Some(Reader { hash, name, lines, top: 0, scroll: 0.0, hscroll: 0.0, wrap });
+        let page = page.map(|p| super::page::PageDoc { lines: super::page::lines_of(&p), ask: None });
+        self.reader = Some(Reader { hash, name, lines, top: 0, scroll: 0.0, hscroll: 0.0, wrap, page });
         self.viewer = None;
         self.selected_msg = None;
         self.core.mark_dirty();
         crate::log("attach: reader opened");
+    }
+
+    /// Open the reader on a held VSF document when it is a page; false when it is some other document, which the viewer takes.
+    pub(super) fn open_page(&mut self, hash: [u8; 32], name: String) -> bool {
+        let Some(seed) = self.core.messenger_root() else {
+            return false;
+        };
+        let Some(bytes) = crate::storage::blob_load(&seed, &hash) else {
+            return false;
+        };
+        // WHY: the bytes are a contact's, and the reader lays a page out on the UI thread.
+        if bytes.len() > READER_MAX_BYTES {
+            return false;
+        }
+        let Ok(page) = vsf::page::Page::from_vsf_bytes(&bytes) else {
+            return false;
+        };
+        self.reader = Some(Reader { hash, name, lines: Vec::new(), top: 0, scroll: 0.0, hscroll: 0.0, wrap: true, page: Some(super::page::PageDoc { lines: super::page::lines_of(&page), ask: None }) });
+        self.viewer = None;
+        self.selected_msg = None;
+        self.core.mark_dirty();
+        crate::log("attach: page opened");
+        true
+    }
+
+    /// A Markdown file was attached (attachments.rs holds it back): show the page it reads into and ask which to send, the page or the file.
+    /// Where the question cannot be put (another conversation is open now, a question is already up, the page does not write), the file goes as it is.
+    pub(super) fn drain_page_ask(&mut self) {
+        let Some((conv, name, original)) = self.core.page_ask.take() else {
+            return;
+        };
+        let here = matches!(self.state, AppState::Conversation) && self.core.active_conversation == Some(conv);
+        let asking = self.reader.as_ref().is_some_and(|r| r.page.as_ref().is_some_and(|p| p.ask.is_some()));
+        let made = std::str::from_utf8(&original).ok().filter(|_| here && !asking).and_then(|text| {
+            let mut page = vsf::page::from_markdown(text, |_| None);
+            page.source = Some(*blake3::hash(&original).as_bytes());
+            match page.to_vsf_bytes(crate::network::time_base::now_osc()) {
+                Ok(bytes) => Some((page, bytes)),
+                Err(e) => {
+                    crate::logf!("attach: the page did not write ({}); sending the file", e);
+                    None
+                }
+            }
+        });
+        let Some((page, bytes)) = made else {
+            self.core.send_attachment_exact(conv, name, original);
+            return;
+        };
+        crate::logf!("attach: a Markdown file of {} bytes reads into a page of {} blocks, {} bytes; asking which to send", original.len(), page.blocks.len(), bytes.len());
+        let doc = super::page::PageDoc { lines: super::page::lines_of(&page), ask: Some(super::page::AskSend { conv, name: name.clone(), original, page: bytes }) };
+        self.reader = Some(Reader { hash: [0; 32], name, lines: Vec::new(), top: 0, scroll: 0.0, hscroll: 0.0, wrap: true, page: Some(doc) });
+        self.viewer = None;
+        self.selected_msg = None;
+        self.core.mark_dirty();
+    }
+
+    /// The asked sender answered: the page made from their file, or the file as it is.
+    pub(super) fn page_send(&mut self, as_page: bool) {
+        let Some(ask) = self.reader.take().and_then(|r| r.page).and_then(|p| p.ask) else {
+            return;
+        };
+        crate::logf!("attach: the sender chose {}", if as_page { "the page" } else { "the file" });
+        if as_page {
+            self.core.send_attachment_exact(ask.conv, super::page::page_name(&ask.name), ask.page);
+        } else {
+            self.core.send_attachment_exact(ask.conv, ask.name, ask.original);
+        }
+        self.core.mark_dirty();
     }
 
     /// Close whichever overlay is open (the view and its decode go with it — up to 50 MB on a phone). Returns true when one was.
