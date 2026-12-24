@@ -1139,6 +1139,11 @@ impl HandleQuery {
                             }
                             Some(e) => crate::logf!("Network: the after-open announce did not land ({}); the session stays open and peers come from the mesh", e),
                             None => {
+                                // Where the seed saw us is the one address a device with no direct peer and no mapped port can learn (2026-12-24, Joshua: every launch resumed from the held session, this answer was logged and dropped, no record of his was ever signed, and nobody could punch toward him, so everything rode the relay).
+                                // The tick takes it only when no public address is held, the same as the port mapper's.
+                                if let Some(seen) = result.observed_addr {
+                                    crate::network::traverse::post_reflexive_seed(seen);
+                                }
                                 let ours = kp.public.as_bytes();
                                 let others: Vec<_> = result.peers.iter().filter(|p| &p.device_pubkey.key != ours).cloned().collect();
                                 if !others.is_empty() {
