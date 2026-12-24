@@ -1,11 +1,11 @@
-//! The page reader: a VSF page (`vsf::page`) laid out and drawn in the text reader's pane, and the question asked when a Markdown file is attached (owner, 2026-12-24).
+//! The tuhinga reader: a VSF tuhinga (`vsf::tuhinga`) laid out and drawn in the text reader's pane, and the question asked when a Markdown file is attached (owner, 2026-12-24).
 //!
-//! A page is flattened once, when it opens, into display lines that depend on no width: each block is one line (a code block one per line of code), carrying its pieces of text, its size, its mark and how deep it sits.
+//! A tuhinga is flattened once, when it opens, into display lines that depend on no width: each block is one line (a code block one per line of code), carrying its pieces of text, its size, its mark and how deep it sits.
 //! The fold to the pane's width happens at draw time for the lines in view only, so a resize or a zoom keeps the reader's place the way the plain reader does.
 //! Every size here is a multiple of the reader's text size, which is itself derived from the screen's span.
 
 use super::*;
-use vsf::page::{Block, Kind, Page, Run, ALIGN_CENTRE, ALIGN_END, CODE, EMPHASIS, STRIKE, STRONG};
+use vsf::tuhinga::{Block, Kind, Tuhinga, Run, ALIGN_CENTRE, ALIGN_END, CODE, EMPHASIS, STRIKE, STRONG};
 
 /// Words set one way.
 pub(super) struct Piece {
@@ -23,7 +23,7 @@ pub(super) enum Shape {
     Row { cells: Vec<(Option<usize>, Vec<Piece>)>, head: bool },
 }
 
-/// One display line of a page.
+/// One display line of a tuhinga.
 pub(super) struct Line {
     pub pieces: Vec<Piece>,
     pub shape: Shape,
@@ -42,16 +42,16 @@ pub(super) struct Line {
     pub gap: f32,
 }
 
-/// A Markdown file waiting on its sender's answer: send the page made from it, or the file as it is.
+/// A Markdown file waiting on its sender's answer: send the tuhinga made from it, or the file as it is.
 pub(super) struct AskSend {
     pub conv: crate::types::ConversationId,
     pub name: String,
     pub original: Vec<u8>,
-    pub page: Vec<u8>,
+    pub tuhinga: Vec<u8>,
 }
 
-/// A page open in the reader.
-pub(super) struct PageDoc {
+/// A tuhinga open in the reader.
+pub(super) struct TuhingaDoc {
     pub lines: Vec<Line>,
     pub ask: Option<AskSend>,
 }
@@ -65,8 +65,8 @@ pub(super) fn is_markdown(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
 }
 
-/// The name a page made from `name` is sent under: the same stem, as a VSF file.
-pub(super) fn page_name(name: &str) -> String {
+/// The name a tuhinga made from `name` is sent under: the same stem, as a VSF file.
+pub(super) fn tuhinga_name(name: &str) -> String {
     format!("{}.vsf", name.rsplit_once('.').map_or(name, |(stem, _)| stem))
 }
 
@@ -91,13 +91,13 @@ fn split_breaks(pieces: Vec<Piece>) -> Vec<Vec<Piece>> {
     lines
 }
 
-/// A page as its display lines.
-pub(super) fn lines_of(page: &Page) -> Vec<Line> {
+/// A tuhinga as its display lines.
+pub(super) fn lines_of(tuhinga: &Tuhinga) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();
     // The count each open numbered list has reached, by depth.
     let mut counts: Vec<u64> = Vec::new();
     let mut was_row = false;
-    for block in &page.blocks {
+    for block in &tuhinga.blocks {
         let Block { kind, indent, quote, runs } = block;
         let lists = indent.map_or(0, |d| d + 1);
         let quotes = quote.map_or(0, |d| d + 1);
@@ -297,14 +297,14 @@ pub(super) fn draw_line(canvas: &mut Canvas, text: &mut fluor::text::TextRendere
 mod tests {
     use super::*;
 
-    fn page(md: &str) -> Vec<Line> {
-        lines_of(&vsf::page::from_markdown(md, |_| None))
+    fn tuhinga(md: &str) -> Vec<Line> {
+        lines_of(&vsf::tuhinga::from_markdown(md, |_| None))
     }
 
     /// A numbered list counts on from the number it began at, each depth on its own, and a block outside the list ends the count.
     #[test]
     fn numbered_lists_count_from_their_first() {
-        let lines = page("3. a\n4. b\n   1. inner\n5. c\n\ntext\n\n1. again\n");
+        let lines = tuhinga("3. a\n4. b\n   1. inner\n5. c\n\ntext\n\n1. again\n");
         let marks: Vec<&str> = lines.iter().map(|l| l.mark.as_str()).filter(|m| !m.is_empty()).collect();
         assert_eq!(marks, [format!("{}.", crate::fmt_num64(3)), format!("{}.", crate::fmt_num64(4)), format!("{}.", crate::fmt_num64(1)), format!("{}.", crate::fmt_num64(5)), format!("{}.", crate::fmt_num64(1))]);
     }
@@ -312,7 +312,7 @@ mod tests {
     /// A code block is one display line a line of code, a hard break divides a paragraph, and headings shrink toward the text's own size.
     #[test]
     fn lines_follow_the_blocks() {
-        let lines = page("# big\n\n### small\n\n```\na\n b\n```\n\none  \ntwo\n");
+        let lines = tuhinga("# big\n\n### small\n\n```\na\n b\n```\n\none  \ntwo\n");
         assert_eq!(lines.len(), 6);
         assert!(lines[0].size > lines[1].size && lines[1].size > 1.);
         assert!(lines[2].code && lines[3].code);
@@ -325,7 +325,7 @@ mod tests {
     fn lines_fold_and_draw_at_any_width() {
         const W: usize = 1 << 9;
         const H: usize = 1 << 8;
-        let lines = page("# A heading that is long enough to fold at a narrow pane\n\nplain *soft* **hard** `lit` ~~gone~~ [there](https://example.org) and more words to fold\n\n> quoted\n> - [x] a task\n\n1. one\n   - inner\n\n```\n    let a = 1;\n```\n\n---\n\n| left | right |\n|:--|--:|\n| a cell with several words | 2 |\n");
+        let lines = tuhinga("# A heading that is long enough to fold at a narrow pane\n\nplain *soft* **hard** `lit` ~~gone~~ [there](https://example.org) and more words to fold\n\n> quoted\n> - [x] a task\n\n1. one\n   - inner\n\n```\n    let a = 1;\n```\n\n---\n\n| left | right |\n|:--|--:|\n| a cell with several words | 2 |\n");
         let mut text = fluor::text::TextRenderer::new();
         let mut pixels = vec![0u64; W * H];
         let mut damage = fluor::canvas::Damage::new();
@@ -348,10 +348,10 @@ mod tests {
         }
     }
 
-    /// Markdown is told by its name, and a page is named after the file it was made from.
+    /// Markdown is told by its name, and a tuhinga is named after the file it was made from.
     #[test]
     fn names() {
         assert!(is_markdown("Notes.MD") && is_markdown("a.markdown") && !is_markdown("a.txt") && !is_markdown("md"));
-        assert_eq!(page_name("plan.v2.md"), "plan.v2.vsf");
+        assert_eq!(tuhinga_name("plan.v2.md"), "plan.v2.vsf");
     }
 }

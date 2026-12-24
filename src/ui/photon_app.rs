@@ -52,7 +52,7 @@ use fluor::host::WakeSender;
 mod addr_book;
 mod attachments;
 mod viewer;
-mod page;
+mod tuhinga;
 mod bridge;
 mod wave_ui;
 mod group_wave;

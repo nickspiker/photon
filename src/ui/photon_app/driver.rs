@@ -1797,10 +1797,10 @@ impl FluorApp<Px> for PhotonApp {
                     0 => {
                         self.close_viewers();
                     }
-                    // The reader's second pill is Save, or "send as page" while a Markdown file waits on its sender (page.rs); the third is "send as file".
-                    2 if self.reader.as_ref().is_some_and(|r| r.page.as_ref().is_some_and(|p| p.ask.is_some())) => self.page_send(true),
+                    // The reader's second pill is Save, or "send as tuhinga" while a Markdown file waits on its sender (tuhinga.rs); the third is "send as file".
+                    2 if self.reader.as_ref().is_some_and(|r| r.tuhinga.as_ref().is_some_and(|p| p.ask.is_some())) => self.tuhinga_send(true),
                     2 => self.viewer_save(),
-                    4 => self.page_send(false),
+                    4 => self.tuhinga_send(false),
                     _ => {}
                 }
                 ctx.window.request_redraw();
@@ -1896,9 +1896,9 @@ impl FluorApp<Px> for PhotonApp {
                         }
                         if let Some(id) = self.core.active_conversation {
                             let name = self.core.conv_by_id(id).and_then(|c| c.messages.iter().find_map(|m| m.file_parts().filter(|(h, _, _)| *h == v.hash).map(|(_, n, _)| n))).unwrap_or_default();
-                            // A VSF document that is a page opens in the reader; any other document is the viewer's.
-                            let page = v.kind == crate::types::AttachKind::Document && v.held && name.to_ascii_lowercase().ends_with(".vsf") && self.open_page(v.hash, name.clone());
-                            if page {
+                            // A VSF document that is a tuhinga opens in the reader; any other document is the viewer's.
+                            let tuhinga = v.kind == crate::types::AttachKind::Document && v.held && name.to_ascii_lowercase().ends_with(".vsf") && self.open_tuhinga(v.hash, name.clone());
+                            if tuhinga {
                             } else if v.kind.is_image() || v.kind == crate::types::AttachKind::Document {
                                 // The in-app viewer IS opsin's view now — no separate window, on any platform. A document opens on its page one (the viewer's fallback decoder renders a PDF), Save exports the file itself.
                                 self.open_viewer(id, v.hash);

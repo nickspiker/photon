@@ -396,9 +396,9 @@ pub enum Msg<'a> {
     ResendPill,
     FetchPill,
     SavePill,
-    /// A Markdown file was attached and the page it reads into is shown: send the page, or send the file as it is (pill labels, short).
-    PageSendPage,
-    PageSendFile,
+    /// A Markdown file was attached and the tuhinga it reads into is shown: send the tuhinga, or send the file as it is (pill labels, short).
+    TuhingaSend,
+    TuhingaSendFile,
     /// A wave's recording to a file (the wave card's word for save) and a wave off the timeline (its word for delete), Nick 2026-09-12.
     ExportPill,
     /// Toast while a wave recording decodes into its export file.
