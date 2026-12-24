@@ -6,6 +6,15 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **Update every device.** This release changes how Photon devices sign what they send each other and which keys they sign with. A Photon from before it and one from after it cannot exchange photons, so a contact shows as offline until both sides have updated.
+- **Every frame is signed whole.** Pings, photons and their confirmations each carry a signature over everything in them, the time included, so a captured frame cannot be replayed later or altered on the way.
+- **Keys move to a new post-quantum signature.** At its first launch each device makes a new lattice key and tells its fleet; your identity and your contacts stay as they are, and nothing is asked of you. A device that has moved no longer accepts its old key.
+- **Your contact card.** The fields on the You page are kept with your identity and carried by your contacts, each one sealed so a contact reads only what you shared with them.
+- **Number base and language follow you.** They belong to your identity now, not to Photon, so every device and app of yours shows the same.
+- **Storage is sealed by the device itself on Android and Mac.** The secret that seals this device's storage moves into the Android Keystore, or onto the Mac's own volumes, once Photon has read the same one on two launches. Erasing the device from Security then destroys it there.
+- **A spare release key.** Photon now carries a second key for checking updates that has never been used. If the first is ever lost or exposed, one release signed by the spare moves every Photon over to it, with nothing for you to do.
+- **A device records its hardware when it changes your fleet.** Removing, locking or unlocking a device now notes which hardware made the change.
+- **A crash on asking a contact for an address thru the relay is fixed.**
 - **Nobody is forgotten after a week.** Photon used to drop a person's or device's address from its phonebook once it had not been heard from for seven days, so someone away for longer could become unreachable until a server was asked again. Nothing is dropped for its age now.
 - **The node count is who answers.** The number in the title counted every device heard of in the last week, online or not. It now counts the devices that have answered since your network came up, and starts again when the network changes. About shows how many people and devices your phonebook holds.
 - **sudo over the bridge.** On a Linux or Mac computer, Security has a new switch, "root for remote commands". Turn it on, type the computer's administrator password once, and a command you send it from another of your devices can use sudo from then on. Each such command is signed by the device that sent it, and the switch is off until you turn it on at that computer.
