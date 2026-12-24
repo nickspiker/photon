@@ -3172,13 +3172,24 @@ impl PhotonApp {
 
     /// Hand in the person as the messenger knows them (ferros's std/photon, PHOTON.md step 4): the alias, the handle proof, the pinned identity key and the binding. Before `init`, or later, when the identity service answers.
     /// The binding is taken only when it names this alias and this handle proof; one that does not is refused loudly, and on ferros Photon keeps waiting for its identity.
+    /// Safe to call again in one run with the same person: the new binding replaces the held one and the alias settles again; another person is refused.
     pub fn set_photon_keys(&mut self, keys: crate::crypto::photon_keys::PhotonKeys) {
         // The Ed25519 half alone: the whole bundle is a Falcon and a SPHINCS+ keygen, about 380 ms at start on ferros.
         let alias = fgtw::alias::ed25519_public(&keys.alias);
         match fgtw::binding::Binding::from_vsf_bytes(&keys.binding) {
             Ok(b) if b.alias_key() == alias && b.handle_proof == keys.handle_proof => {
+                // A second hand-in in one run (ferros, when the fleet's keys turn and the identity service signs the binding again) is the same person or nothing: the open vault and every record in it are the first person's.
+                if self.core.photon_keys.as_ref().is_some_and(|held| held.alias != keys.alias || held.handle_proof != keys.handle_proof) {
+                    crate::log("PHOTON KEYS: refused, another person is already held this run");
+                    return;
+                }
+                let turned = self.core.photon_keys.as_ref().is_some_and(|held| held.binding != keys.binding);
                 let was_signed_in = self.core.signed_in();
                 self.core.photon_keys = Some(keys);
+                // The binding turned under a running Photon: the list is published again under the new one now, where it otherwise waited for the next settle.
+                if turned {
+                    self.core.spawn_alias_settle("the binding turned");
+                }
                 // Handed in after init (core_init made the HandleQuery) to a Photon not signed in yet, whatever screen is up (the person may be in Settings): the vault opens now, and the resume lands on the contacts. Before init, init opens it.
                 if !was_signed_in && self.core.handle_query.is_some() && self.core.storage.is_none() && self.core.resume_vault_rx.is_none() {
                     self.open_with_photon_keys();
