@@ -6,6 +6,8 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **Pages.** Attach a Markdown file and Photon shows it laid out, with headings, lists, tables and code, and asks whether to send it as a page or as the file it is. A page someone sends you opens in the reader.
+- **Where your vault's key salt lives.** The Vault page says whether this device's security chip holds it, or the vault itself.
 
 ## v164
 - **Update every device.** This release changes how Photon devices sign what they send each other and which keys they sign with. A Photon from before it and one from after it cannot exchange photons, so a contact shows as offline until both sides have updated.
