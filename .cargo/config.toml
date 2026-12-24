@@ -27,4 +27,6 @@ linker = "clang"
 # Opus: ALWAYS the vendored static build, NEVER the system library. audiopus_sys otherwise probes pkg-config first, so the link depended on distro state — a box with opus headers but no lib died at `-lopus` (field: first outside builder, 2026-08-30), and a box with the lib silently linked libopus.so and shipped a runtime dep. NO_PKG skips the probe, STATIC compiles the vendored C source (CMake) into the binary on every target, same as Android always did.
 OPUS_NO_PKG = "1"
 OPUS_STATIC = "1"
+# The vendored libopus asks for a CMake older than 3.5, which CMake 4 refuses outright; this floor lets it configure (field: Joshua, CMake 4.3, 2026-12-24, a bare `cargo build` outside the scripts that already export it).
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
 CFLAGS_x86_64_pc_windows_gnu = "-I/mnt/Harbor/Code/photon/cross-libs/gcc-noglibc-shim"
