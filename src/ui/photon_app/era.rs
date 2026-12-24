@@ -301,6 +301,7 @@ impl super::app_core::Core {
         let mut took_over = 0usize;
         let now = vsf::eagle_time_oscillations();
         let mut to_persist: Vec<usize> = Vec::new();
+        let mut taken: Vec<usize> = Vec::new();
         for (i, c) in self.contacts.iter_mut().enumerate().filter(|(_, c)| !c.is_sibling) {
             let owner = match c.ceremony_owner {
                 Some(d) if device_live(d, ours, &fold, &locked, &siblings, &locked_out) => d,
@@ -324,6 +325,7 @@ impl super::app_core::Core {
                 c.owner_woven = false;
                 took_over += 1;
                 to_persist.push(i);
+                taken.push(i);
                 crate::logf!("CLUTCH §4.2: taking the ball for {} — its claimant {} is not live", crate::fp(&c.handle_proof).as_str(), from.map_or("none".to_string(), |d| hex::encode(&d[..4])));
             }
         }
@@ -345,6 +347,17 @@ impl super::app_core::Core {
                 took_over,
                 discarded
             );
+        }
+        // THE BALL ARRIVES WITH ITS OPEN QUESTIONS (2026-12-24, Joshua and the group invite): this device concluded "not the era owner" for a friend on an era the fleet never held, took the ball two seconds later, and nobody looked again, so the bond stayed split and every frame both ways was dropped.
+        // A friend whose own devices stand witness to an era these chains do not hold is examined again by the new owner: the fleet is asked afresh, and its answer now meets an owner.
+        for ci in taken {
+            let Some(fid) = self.bond_chains_id(&self.contacts[ci]) else { continue };
+            let seen = self.peer_era_seen.iter().find(|((f, dev), (_, tag))| *f == fid && *tag != 0 && !self.chains_know_era(fid, *tag) && self.contacts[ci].knows_device(dev)).map(|(_, (_, tag))| *tag);
+            let unknown = seen.or_else(|| self.era_unknown_frames.iter().find(|(f, t)| *f == fid && !self.chains_know_era(fid, *t)).map(|(_, t)| *t));
+            if let Some(tag) = unknown {
+                crate::logf!("ERA: {} stands on era#{:08x}, one ours does not hold, and the ball is now here — looking again", crate::fp(&self.contacts[ci].handle_proof).as_str(), tag);
+                self.heal_era_mismatch(fid, tag);
+            }
         }
     }
 
