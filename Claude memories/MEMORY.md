@@ -120,7 +120,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [File drag-out](project_file_drag_out.md) — BUILT unverified · [One conversation model](project_conversation_convergence.md) — step E SHIPPED v132; F next
 - [molecules build](project-molecules-build.md) — phase 1 BUILT · [clutch completion rebroadcast](project_clutch_completion_rebroadcast.md) — fixed
 - [era ratchet](project_era_ratchet.md) — stages 1-4 SHIPPED; 5 consent, 6 soak next
-- [multimonitor](project_multimonitor_status.md) — phase D + Windows unbuilt · [black span after resolution](project_black_span_after_resolution.md) — FIXED
+- [multimonitor](project_multimonitor_status.md) — macOS display-change rebuild 2026-12-24 (unverified); Windows unbuilt · [black span after resolution](project_black_span_after_resolution.md) — FIXED
 - [UI cleanup](project_ui_cleanup.md) — opsin panel done; HUD + insets + screens next
 - [notifications pinned](project_notifications_pinned.md) · [Windows dark theme bug](project_windows_dark_theme_bug.md) — PINNED
 - [doorbell](project_doorbell.md) — v1; OPEN sibling bell overwrite · [off-grid WFD](project_offgrid_wfd.md) — v1, field test pending
