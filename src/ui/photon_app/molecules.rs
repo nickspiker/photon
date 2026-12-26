@@ -1927,7 +1927,9 @@ impl super::app_core::Core {
         if fold.is_empty() {
             return;
         }
-        let departed = |d: &[u8; 32]| !fold.contains(d);
+        // A LOCKED DEVICE IS GONE TOO (owner, 2026-12-26: Joshua refused every vouch the desktop's old key 90e571bf had signed): a lock leaves the device in the chain, so the fold alone still called it a member, while every friend refuses whatever a locked device signed, at any date.
+        let locked = self.locked_devices();
+        let departed = |d: &[u8; 32]| !fold.contains(d) || locked.contains(d);
         let gids: Vec<MoleculeId> = self.molecule_rosters.iter().map(|(g, _)| *g).collect();
         for gid in gids {
             let Some(pos) = self.molecule_rosters.iter().position(|(g, _)| *g == gid) else {
@@ -1982,7 +1984,7 @@ impl super::app_core::Core {
             self.persist_molecule(&gid);
             let blob = crate::storage::molecule::roster_to_vsf_bytes(&gid, &posted).ok();
             self.queue_molecule_post(MoleculePost { gid, signal: MoleculeSignal::Records, blob, wrap: None, kem: None, text: None, queued: self.tick_serial, control: false });
-            crate::logf!("MOLECULE: {} — {} of our record(s) signed by a device that left our fleet, signed again here and posted", hex::encode(&gid.0[..4]), count);
+            crate::logf!("MOLECULE: {} — {} of our record(s) signed by a device that left our fleet or was locked, signed again here and posted", hex::encode(&gid.0[..4]), count);
         }
     }
 

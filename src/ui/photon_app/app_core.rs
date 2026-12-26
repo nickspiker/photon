@@ -332,6 +332,8 @@ pub struct Core {
     pub(super) chain_pull_misses: crate::linear_map::LinearMap<[u8; 32], Vec<[u8; 32]>>,
     /// era_pull asks sent this session: token → the era index we held when we asked. A miss verdict for one of these is "no sibling holds a newer era", never a reason to re-key.
     pub(super) era_pull_sent: crate::linear_map::LinearMap<[u8; 32], u64>,
+    /// The sibling whose pushed state is being merged this moment: its frame is proof it is up, whatever an older presence verdict says (era.rs, the ceremony owner).
+    pub(super) state_from: Option<[u8; 32]>,
     /// Per-LANE replication bookkeeping: (friendship_id ‖ lane_label) → the lane position we last pushed to siblings. `drive_chain_replication` sends ONLY the lanes whose position advanced past this, as a per-lane checkpoint subset — so a mutation on one lane no longer re-transmits every other lane's 16KB chain (the 85KB whole-blob frame that stalled the render thread every tick).
     pub(super) lane_pushed_pos: crate::linear_map::LinearMap<[u8; 64], u64>,
     /// Live PT transfer progress (peer, done, total, outbound) — throttled push from the status thread; drives the pill progress bar.
@@ -843,6 +845,7 @@ impl Core {
             chain_pull_sent: crate::linear_map::SortedSet::new(),
             chain_pull_misses: crate::linear_map::LinearMap::new(),
             era_pull_sent: crate::linear_map::LinearMap::new(),
+            state_from: None,
             lane_pushed_pos: crate::linear_map::LinearMap::new(),
             attach_progress: Vec::new(),
             attach_chunk_progress: crate::linear_map::SortedMap::new(),

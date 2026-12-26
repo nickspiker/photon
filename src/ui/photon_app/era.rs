@@ -292,7 +292,15 @@ impl super::app_core::Core {
         }
         let Some(ours) = self.device_keypair.as_ref().map(|kp| *kp.public.as_bytes()) else { return };
         let locked = self.locked_devices();
-        let siblings = super::sibling_presence_snapshot(&self.contacts);
+        let mut siblings = super::sibling_presence_snapshot(&self.contacts);
+        // THE DEVICE THAT JUST SPOKE IS UP (2026-12-26, the ball passing between three of the owner's devices within minutes): a sibling this device had timed out pushed its claims, and the adopt of that very push took every one of them back as "its claimant is not live".
+        if let Some(from) = self.state_from {
+            for s in siblings.iter_mut().filter(|s| s.0 == from) {
+                s.1 = true;
+            }
+        }
+        // A DEVICE NOBODY ANSWERS TAKES NOTHING: with no peer heard at all it is this device that is cut off (a phone dozing, a laptop between networks), and its three timeouts say nothing about the claimant.
+        let heard = self.mesh_heard();
         let locked_out: Vec<[u8; 32]> = self.contacts.iter().filter(|c| c.is_sibling && c.locked_out).filter_map(|c| c.device_key()).collect();
         let fold = self.registry_converged_fold.clone();
         let fallback = era_owner(ours, &fold, &locked, &siblings, &locked_out);
@@ -308,6 +316,9 @@ impl super::app_core::Core {
                 _ => fallback,
             };
             if c.ceremony_owner == Some(owner) {
+                continue;
+            }
+            if owner == ours && c.ceremony_owner.is_some() && !heard {
                 continue;
             }
             let holds_round = c.clutch_our_keypairs.is_some() || c.clutch_offer_sent || !c.clutch_slots.is_empty() || c.ceremony_id.is_some();

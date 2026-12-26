@@ -2836,7 +2836,9 @@ impl PhotonApp {
                 Some(e) => c.roster_updated > e.updated,
             }
         });
+        self.core.state_from = from;
         self.merge_roster_entries(state.roster);
+        self.core.state_from = None;
         if slot_missing_ours {
             match from {
                 // A sibling's state lacks what we hold: answer that sibling with ours, device to device, and the two converge.
@@ -3171,6 +3173,8 @@ impl PhotonApp {
         let mut locked = self.core.locked_devices();
         // A locked device is never the ceremony owner (era.rs): re-point on this edge before the self-lock teardown below.
         self.core.recompute_ceremony_owners("locked set");
+        // Our group records a newly locked device signed go out again under this one (molecules.rs): a friend refuses the locked signer from this edge on.
+        self.core.resign_departed_own_records();
         // SELF-LOCK: if OUR OWN device is in the fleet-locked set, this device has been locked out by the fleet (an honest owner locking a machine they no longer control).
         // Go dark — tear down the session so presence stops (it's state-gated to Ready/Conversation) and land on the launch screen.
         // Resume is handle-gated: the owner can re-attest, a thief without the handle cannot.
