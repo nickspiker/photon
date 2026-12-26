@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **Mac notifications are Photon's own.** They used to arrive under Script Editor's name, and clicking one opened Script Editor. They now carry Photon's icon, and a click opens the conversation it is about. macOS asks once whether Photon may send notifications.
 
 ## v165
 - **Tuhinga.** Attach a Markdown file and Photon shows it laid out, with headings, lists, tables and code, and asks whether to send it as a tuhinga (VSF's own written document) or as the file it is. A tuhinga someone sends you opens in the reader.

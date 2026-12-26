@@ -57,6 +57,13 @@ pub fn set_wake(proxy: std::sync::Arc<dyn fluor::host::WakeSender<crate::ui::Pho
     if WAKE.set(proxy).is_err() {
         crate::log("NOTIFY: the wake handle was already set — the first one stays");
     }
+    // The delegate seat is taken at launch, so a click that itself started Photon is delivered here.
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: no arguments; the shim guards its own one-time setup.
+        let ours = unsafe { photon_notify_init() } == 1;
+        crate::logf!("NOTIFY: alerts go out {}", if ours { "as Photon, clicks come back here" } else { "thru the stock notifier (not running from an app bundle)" });
+    }
 }
 
 /// One-shot take of the conversation a notification click asked to open.
@@ -145,8 +152,42 @@ fn post(title: &str, body: &str, on_click: OnClick) {
 }
 
 #[cfg(target_os = "macos")]
-fn post(title: &str, body: &str, _on_click: OnClick) {
-    // `display notification` needs no bundle/signing/notarization; attribution shows as Script Editor until we ship a proper .app with UNUserNotificationCenter.
+extern "C" {
+    /// Takes the notification centre's delegate seat (macos/photon_notify.m); 1 when alerts go out as Photon.
+    fn photon_notify_init() -> std::ffi::c_int;
+    /// Posts one alert as Photon; `id` points at 32 bytes. 0 when the caller falls back.
+    fn photon_notify_post(title: *const std::ffi::c_char, body: *const std::ffi::c_char, kind: u8, id: *const u8) -> std::ffi::c_int;
+}
+
+/// The click, from the notification centre's delegate (macos/photon_notify.m): `kind` and the 32 bytes at `id` are what `post` put in the alert.
+#[cfg(target_os = "macos")]
+#[no_mangle]
+extern "C" fn photon_notify_clicked(kind: u8, id: *const u8) {
+    // SAFETY: the shim calls this only with a pointer to 32 readable bytes (an NSData whose length it checked, or its own 32-byte array).
+    let id: [u8; 32] = unsafe { std::ptr::read_unaligned(id as *const [u8; 32]) };
+    clicked(match kind {
+        1 => OnClick::Conversation(id),
+        2 => OnClick::Fleet,
+        _ => OnClick::Window,
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn post(title: &str, body: &str, on_click: OnClick) {
+    // AS PHOTON (owner, 2026-12-26: a click on an alert opened Script Editor): the app bundle posts thru the notification centre, the alert carries Photon's icon, and a click comes back to `photon_notify_clicked` naming what to open.
+    // A NUL inside the text would end the C string early; the alert then shows the text up to it.
+    let c = |s: &str| std::ffi::CString::new(s.split('\0').next().unwrap_or_default()).unwrap_or_default();
+    let (kind, id) = match on_click {
+        OnClick::Window => (0u8, [0u8; 32]),
+        OnClick::Conversation(id) => (1u8, id),
+        OnClick::Fleet => (2u8, [0u8; 32]),
+    };
+    let (ct, cb) = (c(title), c(body));
+    // SAFETY: both strings are NUL-terminated and outlive the call, and `id` is 32 bytes.
+    if unsafe { photon_notify_post(ct.as_ptr(), cb.as_ptr(), kind, id.as_ptr()) } == 1 {
+        return;
+    }
+    // Run outside an app bundle (a bare binary): the stock notifier, attributed to Script Editor, with no click.
     // Title/body are now real sender/message text interpolated into an AppleScript string literal, so backslashes and quotes MUST be escaped or a message containing them breaks (or injects into) the script.
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let (title, body) = (esc(title), esc(body));

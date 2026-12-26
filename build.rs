@@ -69,6 +69,13 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=CoreBluetooth");
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rerun-if-changed=macos/photon_ble.m");
+        // Notifications posted as Photon itself, with the click handed back (macos/photon_notify.m): UNUserNotificationCenter needs a delegate object, so it is a shim like the advertiser.
+        cc::Build::new()
+            .file("macos/photon_notify.m")
+            .flag("-fobjc-arc")
+            .compile("photon_notify");
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
+        println!("cargo:rerun-if-changed=macos/photon_notify.m");
     }
 
     // Tell cargo to rerun if icon or version changes
