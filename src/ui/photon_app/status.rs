@@ -1037,8 +1037,8 @@ impl PhotonApp {
                                     && !contact.is_sibling
                                     && contact.fleet_folded_once
                                     && !contact.identity_superseded
-                                    && !contact.identity_ended
-                                    && ftip > contact.fleet_members_ts
+                                    // A contact marked ended whose own device still signs a tip is read again whatever the tip: the chain that verifies on the same genesis lifts the mark (protocol.rs), and one that does not leaves it.
+                                    && (ftip > contact.fleet_members_ts || contact.identity_ended)
                                     && stale_fold_claims
                                         .get(&contact.handle_proof)
                                         .map_or(true, |pursued| ftip > *pursued)

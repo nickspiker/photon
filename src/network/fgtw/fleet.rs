@@ -364,7 +364,9 @@ pub fn current_fleet_adopting(handle_proof: &[u8; 32]) -> Result<Option<(fgtw::c
     let held = held_chain(handle_proof);
     // The seed down: the chain this device holds is the read, landed as it stands (the siblings' pushes keep it current over the mesh).
     if !seed_up() {
-        let Some(chain) = held else { return Ok(None) };
+        // NOTHING HELD AND NOBODY ASKED IS NOT A DEATH (2026-12-24, Joshua: a launch read a friend's chain before the first probe of fgtw.org had answered, held no copy, returned "no chain", and the drain froze the friend as an identity its owner had ended, for good).
+        // `Ok(None)` is the seed's own answer that the slot is empty, and nothing else.
+        let Some(chain) = held else { return Err("no chain held for this fleet and fgtw.org is not reachable".into()) };
         if chain.genesis_handle_proof() != Some(*handle_proof) {
             return Err("the held chain is not this handle's".into());
         }
