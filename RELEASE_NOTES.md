@@ -6,6 +6,8 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+
+## v165
 - **Tuhinga.** Attach a Markdown file and Photon shows it laid out, with headings, lists, tables and code, and asks whether to send it as a tuhinga (VSF's own written document) or as the file it is. A tuhinga someone sends you opens in the reader.
 - **Where your vault's key salt lives.** The Vault page says whether this device's security chip holds it, or the vault itself.
 - **A contact no longer shows as ended by mistake.** A launch that read a contact's devices before the network had answered could mark that person as having ended their identity, and the mark stayed. It is not made on that evidence now, and a contact whose devices still answer is read again and restored.
@@ -13,6 +15,8 @@ One sentence per line, however long; plain language for the person who installs 
 - **Two people stuck on different keys repair themselves.** When one of your devices took over the key exchange with a contact from another of yours, an unfinished repair was left behind and photons both ways were dropped. The device that takes over now finishes it.
 - **Group invitations signed by a device you have since locked work again.** Your other devices sign those records anew, so the people you invited no longer refuse them.
 - **The key exchange stays with one device.** Your devices passed it back and forth as they woke and slept. A device that hears nobody takes nothing, and a device that has just spoken is not counted as gone.
+
+Built from photon e91c3c5b · chameleon e4fc8805 · chirp fdc25a82 · fgtw 3b0930ef · fluor a115ed58 · fn-dsa-spirix f335c09d · ihi 589c3e89 · kete c254e0fb · limbus e6af94d9 · manifestus e9a2537a · nunc 15936740 · opsin 6013e0a3 · pt 5a3cae77 · rarangi b04c0097 · spirix fdfc67aa · tapuwae 8ee062fa · tohu 99463900 · voca 00b134a5 · vsf 51cba5b6
 
 ## v164
 - **Update every device.** This release changes how Photon devices sign what they send each other and which keys they sign with. A Photon from before it and one from after it cannot exchange photons, so a contact shows as offline until both sides have updated.
