@@ -7,6 +7,7 @@ One sentence per line, however long; plain language for the person who installs 
 
 ## Upcoming
 - **Mac notifications are Photon's own.** They used to arrive under Script Editor's name, and clicking one opened Script Editor. They now carry Photon's icon, and a click opens the conversation it is about. macOS asks once whether Photon may send notifications.
+- **Several files dropped on a sibling at once.** A file dropped on one of your own devices while another was still crossing waited its turn, and the receiving device took the wait for a stall: it asked for the whole file again and again and in the end gave up on it. A device that is still sending is no longer asked.
 
 ## v165
 - **Tuhinga.** Attach a Markdown file and Photon shows it laid out, with headings, lists, tables and code, and asks whether to send it as a tuhinga (VSF's own written document) or as the file it is. A tuhinga someone sends you opens in the reader.

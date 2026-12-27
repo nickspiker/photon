@@ -156,19 +156,35 @@ impl PigeonReceiver {
     /// The ONE slot is checked before the write: a slot that already reads present is left alone (a duplicate moves nothing and is never counted twice).
     /// Returns the pigeon's progress after this chunk — (landed, total) — when the chunk was accepted, None when it was refused.
     pub fn chunk(&mut self, hash: &[u8; 32], idx: u32, sealed: &[u8], signer: &[u8; 32]) -> std::io::Result<Option<(u32, u32)>> {
+        self.chunk_at(hash, idx, sealed, signer, Instant::now())
+    }
+
+    /// [`Self::chunk`] at a stated moment.
+    /// A DEVICE THAT IS STREAMING IS NOT STALLED: its chunks leave it in one queue, so a second pigeon dropped while the first is still crossing lands nothing until the first is done.
+    /// Each new slot therefore counts as movement for every pigeon that device has in flight here; without it the waiting pigeon was asked for whole every [`REPAIR_AFTER`], the sender queued the entire file again behind the first for each ask, and past [`MAX_REPAIR_ASKS`] the host let it go and said it had stalled (owner, 2026-12-26: several files dropped at once, or one dropped before the last had finished, did not arrive).
+    fn chunk_at(&mut self, hash: &[u8; 32], idx: u32, sealed: &[u8], signer: &[u8; 32], now: Instant) -> std::io::Result<Option<(u32, u32)>> {
         let Some(inf) = self.inflight.get_mut(hash) else {
             return Ok(None);
         };
         if signer != &inf.from_device || (idx as usize) >= inf.layout.lens.len() {
             return Ok(None);
         }
+        let mut moved = false;
         if spool::slot_missing(&inf.file, &inf.layout, idx as usize)? {
             spool::write_slot(&inf.file, &inf.layout, idx as usize, sealed)?;
             inf.held += 1;
-            inf.last_progress = Instant::now();
             inf.asks = 0;
+            moved = true;
         }
-        Ok(Some((inf.held, inf.layout.lens.len() as u32)))
+        let progress = (inf.held, inf.layout.lens.len() as u32);
+        if moved {
+            for (_, other) in self.inflight.iter_mut() {
+                if &other.from_device == signer {
+                    other.last_progress = now;
+                }
+            }
+        }
+        Ok(Some(progress))
     }
 
     /// THE REPAIR ASK: the slots this pigeon still lacks, read off the spool's zero-scan right now, and the device to ask. Never stored.
@@ -386,6 +402,46 @@ mod tests {
         assert_eq!(rx.open(&dir, hash, "late.bin".into(), plain.len() as u64, chunk_size, wire_key, from).unwrap(), (2, 2, false));
         assert_eq!(rx.name(&hash), Some("late.bin"));
         assert!(rx.take_complete(&hash).is_some(), "named and whole — it lands");
+        clear_dir(&dir);
+    }
+
+    /// SEVERAL AT ONCE (owner, 2026-12-26): two pigeons from one device, the second waiting behind the first in the sender's queue. While the first still lands chunks the second is not asked for; once the device goes quiet both are.
+    #[test]
+    fn a_pigeon_waiting_behind_another_from_the_same_device_is_not_asked_for() {
+        crate::storage::isolate_test_storage();
+        let wire_key = [0x44u8; 32];
+        let (from, other) = ([0xA4u8; 32], [0xA5u8; 32]);
+        let chunk_size = crate::storage::BLOB_CHUNK_SIZE as u32;
+        let seal = |fill: u8| -> (Vec<u8>, [u8; 32], Vec<Vec<u8>>) {
+            let plain: Vec<u8> = (0..(chunk_size as usize * 2 + 31)).map(|i| (i % 233) as u8 ^ fill).collect();
+            let hash = *blake3::hash(&plain).as_bytes();
+            let chunks = plain.chunks(chunk_size as usize).map(|c| crate::storage::encrypt_bytes(c, &wire_key).expect("seal")).collect();
+            (plain, hash, chunks)
+        };
+        let (plain_a, a, chunks_a) = seal(0);
+        let (plain_b, b, _) = seal(1);
+        let (plain_c, c, _) = seal(2);
+        let dir = scratch("queued");
+        clear_dir(&dir);
+        let mut rx = PigeonReceiver::default();
+        let opened = Instant::now();
+        rx.open(&dir, a, "a.bin".into(), plain_a.len() as u64, chunk_size, wire_key, from).expect("open a");
+        rx.open(&dir, b, "b.bin".into(), plain_b.len() as u64, chunk_size, wire_key, from).expect("open b");
+        rx.open(&dir, c, "c.bin".into(), plain_c.len() as u64, chunk_size, wire_key, other).expect("open c");
+        // The first pigeon lands a chunk well after both were announced.
+        let streaming = opened + REPAIR_AFTER + REPAIR_AFTER;
+        assert_eq!(rx.chunk_at(&a, 0, &chunks_a[0], &from, streaming).unwrap(), Some((1, 3)));
+        // Shortly after: the device is streaming, so neither of ITS pigeons is asked for; another device's silent pigeon is.
+        let (ask, gone) = rx.stalled(streaming + REPAIR_AFTER / 2);
+        assert_eq!(ask, vec![c], "only the silent device's pigeon is asked for");
+        assert!(gone.is_empty());
+        // A duplicate moves nothing and buys no time.
+        assert_eq!(rx.chunk_at(&a, 0, &chunks_a[0], &from, streaming + REPAIR_AFTER).unwrap(), Some((1, 3)));
+        let (mut ask, _) = rx.stalled(streaming + REPAIR_AFTER);
+        ask.sort();
+        let mut both = vec![a, b];
+        both.sort();
+        assert_eq!(ask, both, "the device went quiet: both of its pigeons are asked for");
         clear_dir(&dir);
     }
 
