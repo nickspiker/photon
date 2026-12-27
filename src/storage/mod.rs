@@ -35,7 +35,9 @@ pub fn open_session_vault(
     install_device_secret(device_secret);
     let vault = device_vault().ok_or_else(|| StorageError::Vault("device vault unavailable".to_string()))?;
     // The salt (a chip round trip) before the identity is set: an identity write between the two would seal under the v0 key and never be re-sealed once the mark is there.
+    let t_salt = std::time::Instant::now();
     let (salt, prior_salt) = vault_salt(&vault)?;
+    crate::logf!("STORAGE: the vault's salt took {} ms", t_salt.elapsed().as_millis());
     vault.set_identity(identity_seed)?;
     vault.set_domain_key(kete::derive_domain_key(APP.id, &key_root, &salt))?;
     // The salt this vault sealed under before the chip's (the device-scope bytes of the first conversion): its values open under their key until the pass has re-sealed them.
@@ -327,6 +329,10 @@ pub fn session_key_root(s: &tohu::SessionIdentity) -> [u8; 32] {
 /// [`session_key_root`] over the two slots.
 pub fn key_root_for(identity_seed: &[u8; 32], capsule_vault_seed: &[u8; 32]) -> [u8; 32] {
     if capsule_vault_seed != identity_seed && *capsule_vault_seed != fast_root_v1(identity_seed) {
+        // The capsule's root is the stretch's own answer, so whoever asks for it later in this process (the fleet chain's open, the attest) is spared the stretch: it ran again after every launch, two to four seconds of a core beside the row load (2026-12-27).
+        if let Ok(mut g) = ROOT.lock() {
+            *g = Some((*identity_seed, *capsule_vault_seed));
+        }
         return *capsule_vault_seed;
     }
     vault_key_root(identity_seed)
@@ -456,6 +462,12 @@ pub fn on_launch_facts(wake: Box<dyn Fn() + Send>) {
     }
 }
 
+/// The app's launch holds the vault's walk until its opening reads are done (kete::hold_walks has the measurement); a tool that opens the vault never calls this and walks at once, as before.
+pub fn hold_vault_walk() {
+    #[cfg(not(target_os = "ferros"))]
+    kete::hold_walks();
+}
+
 /// The vault-open worker: opens the device vault (and heals its mirrors, however long that takes), reads the two facts, and wakes the screen.
 fn read_launch_facts() {
     let t0 = std::time::Instant::now();
@@ -463,6 +475,12 @@ fn read_launch_facts() {
     let unattended = device_flag(UNATTENDED_FLAG);
     LAUNCH_UNATTENDED.store(fact(unattended), std::sync::atomic::Ordering::Release);
     note_launch_bound(bound);
+    // No session: nothing reads this vault until someone attests, so its walk (held by the app's launch, kete::hold_walks) goes now.
+    if tohu::session().is_none() {
+        if let Some(v) = device_vault_if_open() {
+            v.walk();
+        }
+    }
     crate::logf!("STORAGE: the device vault's first open and the launch facts took {} ms off the UI thread", t0.elapsed().as_millis() as u64);
     if let Ok(g) = LAUNCH_FACTS_WAKE.lock() {
         if let Some(wake) = g.as_ref() {

@@ -4837,12 +4837,18 @@ impl PhotonApp {
             None => {
                 #[cfg(not(target_os = "android"))]
                 {
-                    let fingerprint = get_machine_fingerprint()
-                        .expect("device-key derivation: machine fingerprint unavailable");
-                    (
-                        crate::network::fgtw::derive_device_keypair(&fingerprint),
-                        Some(crate::network::fgtw::fleet::SigningBundle::derive(&fingerprint)),
-                    )
+                    // Derived beside the window's opening where the launch started them (main.rs); here, as before, anywhere it did not (a test, the lifeline).
+                    match crate::network::fgtw::fingerprint::device_keys_ahead() {
+                        Some((kp, bundle)) => (kp, Some(bundle)),
+                        None => {
+                            let fingerprint = get_machine_fingerprint()
+                                .expect("device-key derivation: machine fingerprint unavailable");
+                            (
+                                crate::network::fgtw::derive_device_keypair(&fingerprint),
+                                Some(crate::network::fgtw::fleet::SigningBundle::derive(&fingerprint)),
+                            )
+                        }
+                    }
                 }
                 #[cfg(target_os = "android")]
                 {
@@ -4858,19 +4864,6 @@ impl PhotonApp {
         // Stash a clone for app-level operations that need the keypair after init (avatar upload via `upload_avatar`). The clone is cheap (Ed25519 keypair is ~64 bytes); we can't ask HandleQuery for it back because its constructor moves the keypair into the worker threads.
         self.core.device_keypair = Some(keypair.clone());
         self.core.signing_bundle = signing_bundle;
-        // The TPM plate (tohu/docs/oracle-hardening.md): logged beside the machine-id root, nothing derives from it yet. Off the UI thread, since the chip takes up to a second to derive the endorsement key; a BLAKE3 prefix only.
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        std::thread::spawn(|| match tohu::device::tpm_plate() {
-            Ok(plate) => {
-                // The key half beside it: the chip's HMAC over a fixed label, the candidate root; logged as a hash prefix, never its own bytes, and still nothing derives from it.
-                match tohu::device::tpm_root() {
-                    Ok(root) => crate::logf!("device plate: tpm {}, key root {}", hex::encode(&plate[..4]), hex::encode(&blake3::hash(&root).as_bytes()[..4])),
-                    Err(e) => crate::logf!("device plate: tpm {}, key root unavailable ({})", hex::encode(&plate[..4]), e),
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => crate::log("device plate: a TPM is present but Photon may not open it (add this user to the tss group); the machine keeps its machine-id posture"),
-            Err(e) => crate::logf!("device plate: none ({}); the machine keeps its machine-id posture", e),
-        });
         crate::network::fgtw::fleet::install_device_signer(match &self.core.signing_bundle {
             Some(b) => crate::network::fgtw::fleet::DeviceSigner::Pq(b.clone()),
             None => crate::network::fgtw::fleet::DeviceSigner::Ed(keypair.clone()),
@@ -5018,6 +5011,12 @@ impl PhotonApp {
             }
         }
 
+        // No session to resume: no vault worker reads the chip's salt, so the plate's line has the chip to itself.
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        if tohu::session().is_none() {
+            std::thread::spawn(log_device_plate);
+        }
+
         // Auto-resume from the remembered session roots. If tohu has this login's roots (persisted on a prior, FGTW-confirmed attest), paint Ready IMMEDIATELY from local state — we already own this identity, so there is no reason to block the first frame on the network. The avatar comes from a local cache file (no vault, no network); contacts + peer presence + cloud-merge arrive a beat later via the background `query_resume` and merge in thru `on_query_result`. A rejection (handle claimed by another device) bails back to the attest screen; a transient network error leaves the local session on Ready untouched. None (first run / post-logout) falls thru to the normal typed-attest flow.
         // ferros (PHOTON.md step 4): the person came in as PhotonKeys with no identity seed, so there is no handle screen and no FGTW part here: the vault opens under the messenger root, off the UI thread as below, and the resume lands Photon on its contacts.
         // ferros has no handle screen: without its keys Photon waits on one line until std/photon hands them in (set_photon_keys opens the vault then).
@@ -5044,6 +5043,7 @@ impl PhotonApp {
                 let (identity_seed, vault_seed) = (remembered.identity_seed, remembered.vault_seed);
                 // The worker reads the contacts and their conversations' summaries too, so the first Ready frame waits on no vault call here (rows_load.rs).
                 let pids = self.core.resume_pids();
+                let wake = self.core.event_proxy.clone();
                 let spawned = std::thread::Builder::new()
                     .name("vault-open".into())
                     .spawn(move || {
@@ -5051,6 +5051,12 @@ impl PhotonApp {
                         let key_root = crate::storage::key_root_for(&identity_seed, &vault_seed);
                         let opened = super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(identity_seed, key_root, device_secret), &pids, t_boot);
                         crate::log_err!(tx.send(opened), "the opened vault to the UI thread");
+                        // The handle is polled on a tick, and nothing else owes this screen one: without the wake it sat until a packet happened to arrive (1.4 s, 2026-12-27).
+                        if let Some(w) = wake.as_ref() {
+                            super::wake_ui(w);
+                        }
+                        #[cfg(any(target_os = "linux", target_os = "windows"))]
+                        log_device_plate();
                     })
                     .is_ok();
                 if spawned {
@@ -5079,6 +5085,23 @@ impl PhotonApp {
     }
 }
 
+/// The TPM plate (tohu/docs/oracle-hardening.md): logged beside the machine-id root, nothing derives from it yet; a BLAKE3 prefix only.
+/// The chip takes up to a second to derive the endorsement key and answers one caller at a time, so this runs behind the vault's salt read, never beside it (2026-12-27: the launch's open waited two seconds on the chip behind this line).
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn log_device_plate() {
+    match tohu::device::tpm_plate() {
+        Ok(plate) => {
+            // The key half beside it: the chip's HMAC over a fixed label, the candidate root; logged as a hash prefix, never its own bytes, and still nothing derives from it.
+            match tohu::device::tpm_root() {
+                Ok(root) => crate::logf!("device plate: tpm {}, key root {}", hex::encode(&plate[..4]), hex::encode(&blake3::hash(&root).as_bytes()[..4])),
+                Err(e) => crate::logf!("device plate: tpm {}, key root unavailable ({})", hex::encode(&plate[..4]), e),
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => crate::log("device plate: a TPM is present but Photon may not open it (add this user to the tss group); the machine keeps its machine-id posture"),
+        Err(e) => crate::logf!("device plate: none ({}); the machine keeps its machine-id posture", e),
+    }
+}
+
 impl PhotonApp {
     /// The edge the identity is known and the vault starts opening: the launch screen stops saying it waits for the identity and says what it does now.
     /// No timer: the line shows for exactly as long as the open and the contact load take, so a fast one is never seen.
@@ -5103,7 +5126,7 @@ impl PhotonApp {
                         match opened {
                     Ok(opened) => {
                         // The vault worker opened the vault and read the contacts, the siblings and each conversation's summary (its durable state and newest visible row) off this thread; the rows themselves load after Ready.
-                        let super::rows_load::ResumeOpened { storage: s, contacts: loaded_contacts, siblings: loaded_siblings, conversations: loaded_convs, group_heads, ms_open, ms_contacts, ms_summaries } = opened;
+                        let super::rows_load::ResumeOpened { storage: s, contacts: loaded_contacts, siblings: loaded_siblings, conversations: loaded_convs, group_heads, chains: loaded_chains, molecules: loaded_molecules, molecule_locals: mut loaded_locals, offers: loaded_offers, ms_open, ms_contacts, ms_summaries } = opened;
                         // The rows are in hand: the values still under an older key re-seal under the domain key from here, never ahead of the first Ready screen (2026-12-02).
                         crate::storage::spawn_domain_key_conversion(s.clone());
                         // Preserve any IN-FLIGHT ceremony round across this reload. CLUTCH keypairs/slots are ephemeral scratch, so a wholesale reload from disk wipes a live round — and a warm resume (Android foregrounds constantly) then trips the keygen sweep into minting a DIVERGENT round the peer never agreed to. That is exactly what stranded the relay ceremony: the slow relay round-trip outlived the keys, the peer's KEM came back addressed to keys we'd already discarded, and it was dropped as "old keys". Re-key must be deliberate on real failure — never a side effect of a lifecycle event. Snapshot rounds that are still FRESH by eagle time (a genuinely stale one is let go, to be re-keyed cleanly) and restore them after the reload.
@@ -5250,18 +5273,7 @@ impl PhotonApp {
                         }
                         // Load friendship chains NOW too, not just contacts. Resume paints Ready and the status checker starts answering immediately, but chains used to arrive only later via query_resume — so any chat that landed in that window hit "No friendship found for conversation_token" and was DROPPED (no chain = no decrypt, no buffer). Loading chains here closes that gap so a peer messaging us the instant we come back online doesn't lose messages. query_resume still merges (and won't clobber these — it only adds ids we don't already hold).
                         let t_phase = std::time::Instant::now();
-                        let friendship_ids: Vec<crate::types::FriendshipId> = self
-                            .core
-                            .contacts
-                            .iter()
-                            .filter_map(|c| c.friendship_id)
-                            .collect();
-                        let loaded_chains =
-                            crate::storage::friendship::load_all_friendships(&friendship_ids, &s);
-                        // BONDS (docs/conversations.md §7): every friend's bond loads beside its conversation's chains, by the id both parties derive.
-                        let bond_pid = self.core.own_party_id();
-                        let loaded_bonds = bond_pid.map(|us| crate::storage::friendship::load_bonds(&self.core.contacts, &us, &s)).unwrap_or_default();
-                        let loaded_chains: Vec<_> = loaded_chains.into_iter().chain(loaded_bonds).collect();
+                        // The vault worker read them (rows_load.rs, open_and_load_contacts): every friendship's chains, then every friend's bond (docs/conversations.md §7), by the id both parties derive.
                         for (fid, chains) in loaded_chains {
                             if !self.core.friendship_chains.iter().any(|(id, _)| *id == fid) {
                                 self.core.friendship_chains.push((fid, chains));
@@ -5270,7 +5282,7 @@ impl PhotonApp {
                         // GROUPS (docs/molecules.md §5): the index is the vault's only enumeration — chains join the same registry (the token scan treats them identically), conversations and rosters ride beside. Same never-clobber rule as the friendship pass.
                         // Their rows load after Ready like a pair's (rows_load.rs): each arrives with its head, the newest visible row the vault worker read.
                         let mut group_heads = group_heads;
-                        for (gid, roster, chains, mut conv) in crate::storage::molecule::load_all_molecules(&s, false) {
+                        for (gid, roster, chains, mut conv) in loaded_molecules {
                             if let Some(chains) = chains {
                                 let fid = *chains.id();
                                 if !self.core.friendship_chains.iter().any(|(id, _)| *id == fid) {
@@ -5288,14 +5300,15 @@ impl PhotonApp {
                                 self.core.molecule_rosters.push((gid, roster));
                             }
                             if !self.core.molecule_locals.iter().any(|(g, _)| *g == gid) {
-                                let local = crate::storage::molecule::load_molecule_local(&gid, &s).unwrap_or_default();
+                                // The worker's read of it, or the default where the vault held none that reads.
+                                let local = loaded_locals.iter().position(|(g, _)| *g == gid).map(|p| loaded_locals.swap_remove(p).1).unwrap_or_default();
                                 self.core.molecule_locals.push((gid, local));
                             }
                         }
                         // OLD-SELF IMPORT — MIGRATION-EXPIRES: 2027-02-01 (Nick 2026-10-27: "that import of old will be english only and version out in 12 versions, no reason to keep old non atoms around in the code"); grep the tag to find every piece.
                         // The old self conversation, after the atoms: founded in place as one when it holds a photon and is none yet (found_self_atom).
                         self.core.adopt_old_self_conversation(&s);
-                        for offer in crate::storage::molecule::load_all_offers(&s) {
+                        for offer in loaded_offers {
                             if !self.core.bond_offers.iter().any(|o| o.molecule_id == offer.molecule_id) {
                                 self.core.bond_offers.push(offer);
                             }

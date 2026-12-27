@@ -35,6 +35,13 @@ pub(super) struct ResumeOpened {
     pub conversations: Vec<Conversation>,
     /// Each group's head rows, by its conversation id (its conversation itself is built from its roster on the UI thread).
     pub group_heads: Vec<(ConversationId, Vec<ChatMessage>)>,
+    /// Every friend's chains and bond, by the id both parties derive: read here so the first Ready frame waits on no vault call (half a second of the UI thread until 2026-12-27).
+    pub chains: Vec<(crate::types::FriendshipId, crate::types::FriendshipChains)>,
+    /// Every group as its index names it: roster, chains, and its conversation without its rows.
+    pub molecules: Vec<(crate::types::molecule::MoleculeId, crate::types::molecule::Roster, Option<crate::types::FriendshipChains>, Conversation)>,
+    /// Each group's local part, where the vault holds one that reads.
+    pub molecule_locals: Vec<(crate::types::molecule::MoleculeId, crate::storage::molecule::MoleculeLocal)>,
+    pub offers: Vec<crate::storage::molecule::BondOffer>,
     pub ms_open: u128,
     pub ms_contacts: u128,
     pub ms_summaries: u128,
@@ -82,8 +89,18 @@ pub(super) fn open_and_load_contacts(opened: Result<Arc<FlatStorage>, StorageErr
             .collect(),
         Err(_) => Vec::new(), // load_all_molecules reads the same index on the UI thread and says why it failed
     };
+    // The chains, the groups and the offers, as the resume's back half used to read them on the UI thread, in the same order and of the same people (contacts, then siblings).
+    let friendship_ids: Vec<crate::types::FriendshipId> = contacts.iter().chain(siblings.iter()).filter_map(|c| c.friendship_id).collect();
+    let mut chains = crate::storage::friendship::load_all_friendships(&friendship_ids, &s);
+    if let Some(us) = pids.own {
+        let everyone: Vec<Contact> = contacts.iter().chain(siblings.iter()).cloned().collect();
+        chains.extend(crate::storage::friendship::load_bonds(&everyone, &us, &s));
+    }
+    let molecules = crate::storage::molecule::load_all_molecules(&s, false);
+    let molecule_locals = molecules.iter().filter_map(|m| crate::storage::molecule::load_molecule_local(&m.0, &s).ok().map(|l| (m.0, l))).collect();
+    let offers = crate::storage::molecule::load_all_offers(&s);
     let ms_summaries = t.elapsed().as_millis();
-    Ok(ResumeOpened { storage: s, contacts, siblings, conversations, group_heads, ms_open, ms_contacts, ms_summaries })
+    Ok(ResumeOpened { storage: s, contacts, siblings, conversations, group_heads, chains, molecules, molecule_locals, offers, ms_open, ms_contacts, ms_summaries })
 }
 
 /// The newest visible row's time in a row set: the contact list's sort key.
@@ -221,6 +238,8 @@ impl PhotonApp {
     pub(super) fn start_rows_load(&mut self, ids: Vec<ConversationId>) {
         let Some(storage) = self.core.storage.clone() else { return };
         if ids.is_empty() {
+            // No rows to wait for: the opening reads are done here (rows_all_landed, the same edge).
+            storage.walk();
             return;
         }
         let (ask_tx, ask_rx) = mpsc::channel();
@@ -500,6 +519,11 @@ impl PhotonApp {
     /// The last conversation's rows landed: the PERF line, then the sweeps that are about every row at once.
     fn rows_all_landed(&mut self) {
         let Some(load) = self.core.rows_load.take() else { return };
+        // THE OPENING READS ARE DONE: the vault's walk, held from the launch (core_init), goes from here between requests.
+        // Stepping beside them it made every read of the launch wait out a step: four seconds of a five second launch (2026-12-27; kete::hold_walks).
+        if let Some(s) = self.core.storage.as_ref() {
+            s.walk();
+        }
         let t = &load.timing;
         let ms = |d: Duration| d.as_millis();
         let read = t.catalog + t.vault + t.decode + t.build;

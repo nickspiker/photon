@@ -691,6 +691,7 @@ impl PhotonApp {
         let (tx, rx) = std::sync::mpsc::channel();
         // The worker reads the contacts and their conversations' summaries too, so the first Ready frame waits on no vault call here (rows_load.rs).
         let pids = self.core.resume_pids();
+        let wake = self.core.event_proxy.clone();
         let spawned = std::thread::Builder::new()
             .name("vault-open".into())
             .spawn(move || {
@@ -699,9 +700,16 @@ impl PhotonApp {
                 if signed_out_of(&hp) {
                     SIGNED_OUT_HELD.store(true, std::sync::atomic::Ordering::Release);
                     crate::log_err!(tx.send(Err(crate::storage::StorageError::Vault("this device signed out of this person".to_string()))), "the sign out mark to the UI thread");
+                    if let Some(w) = wake.as_ref() {
+                        super::wake_ui(w);
+                    }
                     return;
                 }
                 crate::log_err!(tx.send(super::rows_load::open_and_load_contacts(crate::storage::open_alias_vault(root, device_secret), &pids, t_boot)), "the opened vault to the UI thread");
+                // The handle is polled on a tick, and nothing else owes this screen one (driver.rs, the session's worker).
+                if let Some(w) = wake.as_ref() {
+                    super::wake_ui(w);
+                }
             })
             .is_ok();
         if spawned {

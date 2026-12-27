@@ -12,6 +12,29 @@ use std::path::PathBuf;
 // The device keypair now lives in the `fgtw` crate (`fgtw::keys::Keypair`) so every TOKEN app + the FGTW worker share one identity primitive. Re-exported here so photon's `crate::network::fgtw::Keypair` call sites are unchanged.
 pub use fgtw::keys::Keypair;
 
+/// The device's keys, derived on a thread of their own from the moment the root is named, for `core_init` to take.
+/// WHY (2026-12-27): the signing bundle's derivation is a fifth of a second, and it ran on the UI thread after the window opened, ahead of the vault's worker; beside the window's opening it costs the launch nothing.
+#[cfg(not(target_os = "android"))]
+static DEVICE_KEYS: std::sync::Mutex<Option<std::thread::JoinHandle<(Keypair, super::fleet::SigningBundle)>>> = std::sync::Mutex::new(None);
+
+/// Start deriving the device's keys; called once, after the root's selection, which the fingerprint reads.
+#[cfg(not(target_os = "android"))]
+pub fn derive_device_keys_ahead() {
+    let spawned = std::thread::Builder::new().name("device-keys".into()).spawn(|| {
+        let fingerprint = get_machine_fingerprint().expect("device-key derivation: machine fingerprint unavailable");
+        (derive_device_keypair(&fingerprint), super::fleet::SigningBundle::derive(&fingerprint))
+    });
+    if let (Ok(handle), Ok(mut g)) = (spawned, DEVICE_KEYS.lock()) {
+        *g = Some(handle);
+    }
+}
+
+/// The keys [`derive_device_keys_ahead`] started on, waited for if they are still deriving; nothing when it was never called or its thread died, and the caller derives them itself.
+#[cfg(not(target_os = "android"))]
+pub fn device_keys_ahead() -> Option<(Keypair, super::fleet::SigningBundle)> {
+    DEVICE_KEYS.lock().ok()?.take()?.join().ok()
+}
+
 /// FGTW storage paths (peer cache only - NO KEY STORAGE)
 pub struct FgtwPaths {
     /// Peer cache: per-user peer list (~/.cache/fgtw/peers.vsf)

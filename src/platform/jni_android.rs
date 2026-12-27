@@ -562,6 +562,8 @@ pub struct PhotonContext {
 impl PhotonContext {
     pub fn new(width: u32, height: u32, network: &NetworkContext) -> Self {
         // Inject the NetworkContext-derived device keypair BEFORE AndroidShell::new calls app.init — PhotonApp::init takes the keypair via `device_keypair.take()` and would panic on Android if it found `None`. The cryptographic identity for every contact / message / chain advance flows from this keypair, so the safety check is load-bearing.
+        // The vault's walk waits for this launch's reads (main.rs says the same on the desktop).
+        crate::storage::hold_vault_walk();
         let mut app = PhotonApp::new();
         app.set_device_keypair(network.keypair.clone());
         app.set_signing_bundle(network.signing_bundle.clone());
