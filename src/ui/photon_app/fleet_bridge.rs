@@ -547,7 +547,8 @@ impl super::app_core::Core {
             match made {
                 Ok((opening, hello)) => {
                     // One hello, both carriers: a Photon reads the enveloped one and a ferros device the bare one, and neither reads the other's.
-                    self.fb_send(asked.host, vec![hello.clone()]);
+                    // The enveloped one goes without the chain and the fan-out: a Photon that can answer holds its own, and carrying them cost a third of a megabyte beside the bare copy on the same path (the first run against a ferros phone, 2026-12-27: 27 s for the hello).
+                    self.fb_send(asked.host, vec![bridge::hello_uncarried(&hello).unwrap_or_else(|_| hello.clone())]);
                     let addrs = self.fb_send_plain(asked.host, vec![hello]);
                     crate::logf!("FLEET BRIDGE: opening a session with {} (the hello went in the envelope{})", crate::fp(&asked.host), if addrs.is_empty() { "" } else { " and bare to its address" });
                     self.fleet_bridge.operating.push(Operated { host: asked.host, stage: Stage::Opening(Some(opening)), plain: None, addrs, job: None, queue: std::collections::VecDeque::new() });
