@@ -162,8 +162,9 @@ fn peer_is_us(s: &std::os::unix::net::UnixStream) -> bool {
 }
 
 /// A command document is a COMPLETE VSF file (its `RÅ<` magic); the legacy `show`/`yield` handoff words never start with it.
+/// The cap is what one request may make this process hold: 2^26, because a `bridge_do` carries its verb's argument whole (a kist's capsule for `stow` is tens of megabytes) and the bridge's own ceiling for one blob is the same (fleet_bridge.rs BLOB_MOST). It was 2^20 until 2026-12-27; only this user's own processes reach the socket (`peer_is_us`).
 #[cfg(unix)]
-const COMMAND_MAX: u64 = 1 << 20;
+const COMMAND_MAX: u64 = 1 << 26;
 
 pub fn spawn_accept_thread(
     proxy: std::sync::Arc<dyn fluor::host::WakeSender<crate::ui::PhotonEvent>>,

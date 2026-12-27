@@ -8,7 +8,7 @@ use std::time::Duration;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: photon-cli <command>\n  status                      is the daemon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  messages <contact> [count]  the newest messages with a contact (default 20)\n  send <contact> <text...>    send a message\n  stop                        stop the daemon cleanly (keeps the attested session; the vault is untouched)\n  devices                     the devices of your fleet, as the running Photon knows them\n  on <device> offers          what that device lets a sibling ask of it\n  on <device> log             its log, whole, on standard output (redirect it; photonlog reads it)\n  on <device> run <command>   run a command in its shell; the output comes back when the command ends\n  on <device> reset           end its shell and whatever runs in it\n  on <device> restart         restart Photon there (a ferros device restarts itself)\n  on <device> console|facts|screen|sources   what a ferros device says of itself, each a VSF document on standard output\n  --fresh                     with on: drop the session with that device and open another (a request whose answer never came)\nEverything but status needs remote control on (Photon, Security page). Attesting and adding a contact are done in Photon's window, never here: no command takes a handle.\n<contact> is a list index or the contact's name; <device> is its name, the start of its name, or the start of its key. devices and on are answered by any running Photon, with a window or without, and need remote control on at both ends. PHOTON_DATA_DIR selects the daemon."
+        "usage: photon-cli <command>\n  status                      is the daemon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  messages <contact> [count]  the newest messages with a contact (default 20)\n  send <contact> <text...>    send a message\n  stop                        stop the daemon cleanly (keeps the attested session; the vault is untouched)\n  devices                     the devices of your fleet, as the running Photon knows them\n  on <device> offers          what that device lets a sibling ask of it\n  on <device> log             its log, whole, on standard output (redirect it; photonlog reads it)\n  on <device> run <command>   run a command in its shell; the output comes back when the command ends\n  on <device> reset           end its shell and whatever runs in it\n  on <device> restart         restart Photon there (a ferros device restarts itself)\n  on <device> console|facts|screen|sources   what a ferros device says of itself, each a VSF document on standard output\n  on <device> stow <capsule>  hand a ferros device a kist's capsule; done once its stower has stowed it\n  --fresh                     with on: drop the session with that device and open another (a request whose answer never came)\nEverything but status needs remote control on (Photon, Security page). Attesting and adding a contact are done in Photon's window, never here: no command takes a handle.\n<contact> is a list index or the contact's name; <device> is its name, the start of its name, or the start of its key. devices and on are answered by any running Photon, with a window or without, and need remote control on at both ends. PHOTON_DATA_DIR selects the daemon."
     );
     std::process::exit(2)
 }
@@ -103,6 +103,14 @@ fn bridge(args: &[&str]) -> ! {
     let (device, name, argument): (&str, &str, Option<Vec<u8>>) = match args.as_slice() {
         ["on", device, "run", command @ ..] if !command.is_empty() => (device, "shell.run", Some(command.join(" ").into_bytes())),
         ["on", device, "reset"] => (device, "shell.reset", None),
+        // A verb that takes a blob, given the file that is the blob: a kist's capsule for stow.
+        ["on", device, verb @ "stow", path] => match std::fs::read(path) {
+            Ok(bytes) => (device, verb, Some(bytes)),
+            Err(e) => {
+                eprintln!("photon-cli: could not read {path}: {e}");
+                std::process::exit(1)
+            }
+        },
         // Any other verb of the list that takes nothing is asked by its own name.
         ["on", device, verb] if bridge::verb(verb).is_some_and(|v| v.takes == bridge::Takes::Nothing) => (device, verb, None),
         _ => usage(),
