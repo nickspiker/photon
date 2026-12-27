@@ -122,3 +122,11 @@ The shell is one `bash` a session, kept between commands (the directory and the 
 
 Not built: output while a command runs, sending a file (`land`), a signal short of `reset`, Windows (no control socket), and reaching a ferros device (its carrier differs; BRIDGE.md section 5a). `restart` does nothing on a lifeline daemon, which has no re-exec path.
 Never run between two devices as of this writing.
+
+### A ferros device (2026-12-27)
+
+A ferros device answers the bridge from its identity service, with or without Photon on it, and takes the documents as they are on its own port, never in Photon's envelope (BRIDGE.md section 5a).
+So the hello goes out both ways at once: enveloped (a Photon reads it) and bare to the device's direct address (a ferros device reads it). Whichever way the welcome comes back is the carrier that session uses.
+The bare way needs a direct address for the device: a ferros device has no relay.
+`on <device> console`, `facts`, `screen` and `sources` are the verbs a ferros device answers about itself (lines of fgtw's list since 2026-12-27; a ferros build from before that date still knows them under its own domain and answers "no such verb" until it is rebuilt). `offers`, `log` and `restart` are the same verbs everywhere.
+Never run against a ferros device as of this writing: whether Photon's transport and ferros's copy of it carry these documents between them is the first thing to find out.

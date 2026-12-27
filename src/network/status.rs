@@ -772,6 +772,11 @@ pub enum StatusUpdate {
         doc: Vec<u8>,
         sender_pubkey: DevicePubkey,
     },
+    /// One document of the fleet's bridge that arrived as it is, in no envelope, from this address: how a ferros device answers (fgtw BRIDGE.md section 5a). Nothing vouches for the sender; the UI thread takes it only for a session it opened to that address, and the session's own keys decide the rest.
+    FleetBridgePlain {
+        doc: Vec<u8>,
+        from: SocketAddr,
+    },
     /// A bridge host's REPAIR ASK for a pigeon we dropped: the slot indices its spool still lacks (read off its zero-scan when it asked). The client seals and sends exactly those.
     PigeonWantReceived {
         content_hash: [u8; 32],
@@ -2720,6 +2725,9 @@ async fn run_checker(
                                             },
                                             &event_proxy_recv,
                                         );
+                                    } else if src_addr != RELAY_ADDR && fgtw::bridge::carries(&data).is_some() {
+                                        // A bridge document in no envelope (a ferros host's answer, a piece of its blob): named by its section alone, read against an open session or dropped.
+                                        send_status_update(&status_tx_recv, StatusUpdate::FleetBridgePlain { doc: data.to_vec(), from: src_addr }, &event_proxy_recv);
                                     } else if let Ok((doc, sender_pubkey)) = crate::network::fgtw::protocol::parse_fleet_bridge_vsf(&data) {
                                         // A piece of a blob, or a hello carrying the chain, outgrows one datagram.
                                         if !is_known_sender_pt(&sender_pubkey) {
@@ -3451,6 +3459,14 @@ async fn run_checker(
                                     },
                                     &event_proxy_recv,
                                 );
+                                continue;
+                            }
+                            // A bridge document in no envelope, straight from a device (a ferros host's welcome, answer or refusal): the packet-ack goes back by UDP, the only way such a frame arrives, so no device key is needed for the reply.
+                            if src_addr != RELAY_ADDR && fgtw::bridge::carries(msg_bytes).is_some() {
+                                {
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &[0u8; 32]).await;
+                                }
+                                send_status_update(&status_tx_recv, StatusUpdate::FleetBridgePlain { doc: msg_bytes.to_vec(), from: src_addr }, &event_proxy_recv);
                                 continue;
                             }
                             // A document of the fleet's bridge: a small one arrives whole, and so does every one the relay carries; same mandatory packet-ack.

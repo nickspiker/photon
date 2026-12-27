@@ -95,6 +95,10 @@ enum Stage {
 struct Operated {
     host: [u8; 32],
     stage: Stage,
+    /// Which carrier the host answered the hello on: `Some(true)` as the documents are (a ferros device), `Some(false)` in Photon's envelope. The hello goes out both ways; the welcome says which one the host reads.
+    plain: Option<bool>,
+    /// Where the unwrapped hello went: an unwrapped document is taken for this session only from one of these.
+    addrs: Vec<std::net::SocketAddr>,
     /// The one request in flight.
     job: Option<Job>,
     /// The requests behind it, oldest first.
@@ -169,6 +173,22 @@ impl super::app_core::Core {
         });
     }
 
+    /// THE SECOND CARRIER (fgtw BRIDGE.md section 5a): the same documents as they are, in no envelope, to the sibling's direct address. It is how a ferros device takes them: its identity service answers on the device's port and keys the session on the sender's address.
+    /// Returns the addresses the documents went to, which is where the answers come back from; empty when the sibling has no direct address here, and then nothing was sent (a ferros device has no relay).
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
+    fn fb_send_plain(&self, device: [u8; 32], docs: Vec<Vec<u8>>) -> Vec<std::net::SocketAddr> {
+        let Some(c) = self.contacts.iter().find(|c| c.is_sibling && c.device_key() == Some(device)) else {
+            return Vec::new();
+        };
+        let (Some((peer_addr, alt_addr)), Some(checker)) = (c.race_addrs(), self.status_checker.as_ref()) else {
+            return Vec::new();
+        };
+        for vsf_bytes in docs {
+            checker.send_history(crate::network::status::HistorySendRequest { peer_addr, alt_addr, recipient_pubkey: device, vsf_bytes, relay_to: Vec::new(), tag: None });
+        }
+        [Some(peer_addr), alt_addr].into_iter().flatten().collect()
+    }
+
     /// One document of the bridge from a device whose envelope verified. Only a sibling's is read.
     pub(super) fn on_fleet_bridge(&mut self, doc: Vec<u8>, from: [u8; 32]) {
         if !self.fb_is_sibling(&from) {
@@ -180,12 +200,10 @@ impl super::app_core::Core {
             Some(Carries::Ask) => self.fb_ask(&doc, from),
             Some(Carries::Blob) => match bridge::blob_piece(&doc) {
                 Some(piece) if piece.way == BlobWay::Argument => self.fb_argument(piece, from),
-                Some(piece) => self.fb_answer_piece(piece, from),
+                Some(_) => self.fb_operator_doc(&doc, from, false),
                 None => {}
             },
-            Some(Carries::Welcome) => self.fb_welcome(&doc, from),
-            Some(Carries::Answer) => self.fb_answer(&doc, from),
-            Some(Carries::Refused) => self.fb_refused(&doc, from),
+            Some(Carries::Welcome | Carries::Answer | Carries::Refused) => self.fb_operator_doc(&doc, from, false),
             None => crate::logf!("FLEET BRIDGE: {} sent a document that is none of the bridge's, dropped", crate::fp(&from)),
         }
     }
@@ -521,11 +539,18 @@ impl super::app_core::Core {
             let (Some(kp), Some(fleet_key), Some(chain)) = held else {
                 return reply(stream, bridge::Did::Unheld, &zero, None);
             };
-            match bridge::hello(&fleet::signer_for(&kp), &fleet_key, &chain, &asked.host) {
+            // The hello carries the chain and the fan-out when this device holds the fan-out: a ferros host with nobody at it holds neither and reads them from the hello (BRIDGE.md, a host that holds nothing).
+            let made = match fleet::held_fanout(&hp) {
+                Some((_, fanout)) => bridge::hello_carrying(&fleet::signer_for(&kp), &fleet_key, &chain, &asked.host, &fanout),
+                None => bridge::hello(&fleet::signer_for(&kp), &fleet_key, &chain, &asked.host),
+            };
+            match made {
                 Ok((opening, hello)) => {
-                    crate::logf!("FLEET BRIDGE: opening a session with {}", crate::fp(&asked.host));
-                    self.fleet_bridge.operating.push(Operated { host: asked.host, stage: Stage::Opening(Some(opening)), job: None, queue: std::collections::VecDeque::new() });
-                    self.fb_send(asked.host, vec![hello]);
+                    // One hello, both carriers: a Photon reads the enveloped one and a ferros device the bare one, and neither reads the other's.
+                    self.fb_send(asked.host, vec![hello.clone()]);
+                    let addrs = self.fb_send_plain(asked.host, vec![hello]);
+                    crate::logf!("FLEET BRIDGE: opening a session with {} (the hello went in the envelope{})", crate::fp(&asked.host), if addrs.is_empty() { "" } else { " and bare to its address" });
+                    self.fleet_bridge.operating.push(Operated { host: asked.host, stage: Stage::Opening(Some(opening)), plain: None, addrs, job: None, queue: std::collections::VecDeque::new() });
                 }
                 Err(_) => return reply(stream, bridge::Did::Unheld, &zero, None),
             }
@@ -578,13 +603,48 @@ impl super::app_core::Core {
             job.argument = None;
             crate::logf!("FLEET BRIDGE: asking {} for {}", crate::fp(host), job.verb.name);
             op.job = Some(job);
-            let host = *host;
-            return self.fb_send(host, docs);
+            let (host, plain) = (*host, op.plain == Some(true));
+            if plain {
+                self.fb_send_plain(host, docs);
+            } else {
+                self.fb_send(host, docs);
+            }
+            return;
+        }
+    }
+
+    /// An unwrapped document from an address: taken only for a session whose bare hello went to that address, as that session's host.
+    pub(super) fn on_fleet_bridge_plain(&mut self, doc: Vec<u8>, from: std::net::SocketAddr) {
+        // The socket hears IPv4 as IPv4-mapped IPv6, so the two forms of one address are compared as one.
+        let same = |a: &std::net::SocketAddr| a.port() == from.port() && a.ip().to_canonical() == from.ip().to_canonical();
+        if let Some(host) = self.fleet_bridge.operating.iter().find(|o| o.addrs.iter().any(same)).map(|o| o.host) {
+            self.fb_operator_doc(&doc, host, true);
+        }
+    }
+
+    /// A document only an operator receives, from `from`, on the carrier `plain` names. The welcome settles which carrier the session uses; after it, a document on the other carrier is not this session's.
+    fn fb_operator_doc(&mut self, doc: &[u8], from: [u8; 32], plain: bool) {
+        let Some(carrier) = self.fleet_bridge.operating.iter().find(|o| o.host == from).map(|o| o.plain) else {
+            return;
+        };
+        if carrier.is_some_and(|c| c != plain) {
+            return;
+        }
+        match bridge::carries(doc) {
+            Some(Carries::Welcome) => self.fb_welcome(doc, from, plain),
+            Some(Carries::Refused) => self.fb_refused(doc, from),
+            Some(Carries::Answer) => self.fb_answer(doc, from),
+            Some(Carries::Blob) => {
+                if let Some(piece) = bridge::blob_piece(doc).filter(|p| p.way == BlobWay::Answer) {
+                    self.fb_answer_piece(piece, from);
+                }
+            }
+            _ => {}
         }
     }
 
     /// The host's welcome: the session is open when the host is a current, unlocked member of the chain this device holds and signed this session.
-    fn fb_welcome(&mut self, welcome: &[u8], from: [u8; 32]) {
+    fn fb_welcome(&mut self, welcome: &[u8], from: [u8; 32], plain: bool) {
         let Some(hp) = self.fb_attested() else {
             return;
         };
@@ -600,7 +660,8 @@ impl super::app_core::Core {
         match opening.finish(&chain, welcome) {
             Ok(operator) => {
                 op.stage = Stage::Open(operator);
-                crate::logf!("FLEET BRIDGE: session open, this device works {}", crate::fp(&from));
+                op.plain = Some(plain);
+                crate::logf!("FLEET BRIDGE: session open, this device works {} ({})", crate::fp(&from), if plain { "bare documents to its address" } else { "in the envelope" });
                 self.fb_next(&from);
             }
             Err(r) => {
@@ -679,8 +740,6 @@ impl super::app_core::Core {
 /// Where the operator's side is not built (Android, ferros, Windows: no local door to ask from), the documents only an operator receives are dropped.
 #[cfg(not(all(unix, not(any(target_os = "android", target_os = "ferros")))))]
 impl super::app_core::Core {
-    fn fb_welcome(&mut self, _welcome: &[u8], _from: [u8; 32]) {}
-    fn fb_refused(&mut self, _refusal: &[u8], _from: [u8; 32]) {}
-    fn fb_answer(&mut self, _answer: &[u8], _from: [u8; 32]) {}
-    fn fb_answer_piece(&mut self, _piece: bridge::Piece, _from: [u8; 32]) {}
+    fn fb_operator_doc(&mut self, _doc: &[u8], _from: [u8; 32], _plain: bool) {}
+    pub(super) fn on_fleet_bridge_plain(&mut self, _doc: Vec<u8>, _from: std::net::SocketAddr) {}
 }

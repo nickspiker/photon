@@ -408,6 +408,7 @@ impl PhotonApp {
                 StatusUpdate::PigeonAckReceived { .. } => "PigeonAckReceived",
                 StatusUpdate::PigeonWantReceived { .. } => "PigeonWantReceived",
                 StatusUpdate::FleetBridgeReceived { .. } => "FleetBridgeReceived",
+                StatusUpdate::FleetBridgePlain { .. } => "FleetBridgePlain",
                 StatusUpdate::AttachReqReceived { .. } => "AttachReqReceived",
                 StatusUpdate::MessageAck { .. } => "MessageAck",
                 StatusUpdate::AvatarRequestReceived { .. } => "AvatarRequestReceived",
@@ -502,6 +503,7 @@ impl PhotonApp {
         let mut pigeon_wants_after: Vec<([u8; 32], Vec<u32>, [u8; 32])> = Vec::new();
         // The fleet bridge's documents, in the order they arrived (fleet_bridge.rs takes &mut self).
         let mut fleet_bridge_after: Vec<(Vec<u8>, [u8; 32])> = Vec::new();
+        let mut fleet_bridge_plain_after: Vec<(Vec<u8>, std::net::SocketAddr)> = Vec::new();
         let mut fleet_bridge_sent_after = false;
         // A sibling's presence VERDICT changed (first probe, or online↔offline): the computed ceremony owner may have moved — recomputed after the drain (era.rs).
         let mut owner_edge = false;
@@ -4032,6 +4034,9 @@ impl PhotonApp {
                 StatusUpdate::FleetBridgeReceived { doc, sender_pubkey } => {
                     fleet_bridge_after.push((doc, sender_pubkey.key));
                 }
+                StatusUpdate::FleetBridgePlain { doc, from } => {
+                    fleet_bridge_plain_after.push((doc, from));
+                }
                 // Throttled PT transfer progress — drives the pill progress bars.
                 StatusUpdate::AttachProgress(snap) => {
                     self.core.attach_progress = snap;
@@ -5962,6 +5967,9 @@ impl PhotonApp {
         }
         for (doc, from) in fleet_bridge_after {
             self.core.on_fleet_bridge(doc, from);
+        }
+        for (doc, from) in fleet_bridge_plain_after {
+            self.core.on_fleet_bridge_plain(doc, from);
         }
         if fleet_bridge_sent_after {
             self.core.fleet_bridge_sent();
