@@ -41,7 +41,7 @@ pub(super) type BridgeCwdMap =
 
 /// Every live descendant of `root`, breadth-first via `pgrep -P` (present on every unix host the bridge ships to). The foreground command and everything it spawned — bash itself excluded by construction.
 #[cfg(all(unix, not(target_os = "android")))]
-fn bridge_child_tree(root: i32) -> Vec<i32> {
+pub(super) fn bridge_child_tree(root: i32) -> Vec<i32> {
     let mut all: Vec<i32> = Vec::new();
     let mut frontier = vec![root];
     while let Some(p) = frontier.pop() {
@@ -191,7 +191,12 @@ pub(super) struct BridgeShell {
 impl BridgeShell {
     const MAX_OUT: usize = 12 * 1024;
 
-    fn spawn() -> std::io::Result<BridgeShell> {
+    /// The shell's process id: what a reset kills, with everything under it.
+    pub(super) fn pid(&self) -> i32 {
+        self.child.id() as i32
+    }
+
+    pub(super) fn spawn() -> std::io::Result<BridgeShell> {
         use std::io::{Read, Write};
         use std::process::{Command, Stdio};
         let mut child = Command::new("bash")
@@ -294,7 +299,7 @@ impl BridgeShell {
     }
 
     /// Feed one command as a FOREGROUND brace group — foreground because a backgrounded group is a SUBSHELL, and a subshell's `cd`/exports die with it (field 2026-08-23: every cd silently no-op'd and the operator found themselves in ~ believing they were in the repo — the persistent-shell property is the bridge's whole point). Stream every committed line to `emit` as the FULL accumulated snapshot; the closing sentinel carries exit code + cwd. Blocks until the command completes or the shell dies — no timeout by design; the interrupt path signals bash's child TREE from outside (bridge_interrupt_host), which needs no job announce at all. The tail is kept on overflow (a build's errors live at the END).
-    fn run_streaming(
+    pub(super) fn run_streaming(
         &mut self,
         cmd: &str,
         mut emit: impl FnMut(&str),

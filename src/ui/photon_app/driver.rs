@@ -3069,6 +3069,23 @@ impl FluorApp<Px> for PhotonApp {
                 EventResponse::Pass
             }
             Event::DroppedFile(path) => {
+                // Every drop is logged as it arrives, by where it fell and never by its path: a drop that left no line at all could not be told from one the window never received (owner, 2026-12-26).
+                let fell = if self.wave_screen() {
+                    "the wave screen (ignored)"
+                } else if matches!(self.state, AppState::Conversation) {
+                    if self.core.active_contact().is_some_and(|ci| self.core.contacts.get(ci).is_some_and(|c| c.is_sibling)) {
+                        "a sibling conversation (a pigeon)"
+                    } else if self.core.active_conversation.is_some() {
+                        "a conversation (an attachment)"
+                    } else {
+                        "the conversation screen with no conversation open (ignored)"
+                    }
+                } else if matches!(self.state, AppState::Ready) {
+                    "the Ready screen (an avatar)"
+                } else {
+                    "another screen"
+                };
+                crate::logf!("DROP: a file fell on {}", fell);
                 // A file dropped on an OPEN CONVERSATION = send it as an attachment. (Ready-screen drops stay the avatar pipeline below.) Not while the wave screen covers it.
                 if self.wave_screen() {
                     return EventResponse::Handled;

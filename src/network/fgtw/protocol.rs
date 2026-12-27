@@ -3173,6 +3173,38 @@ pub fn parse_pigeon_want_vsf(vsf_bytes: &[u8]) -> Result<(([u8; 32], [u8; 32], V
     Ok(((tok, hash, want), sender_pubkey))
 }
 
+/// Build a `fleet_bridge` frame: one document of the fleet's bridge (fgtw BRIDGE.md: a hello, a welcome, a request, an answer, a piece of a blob, a refusal) carried between two devices of one fleet.
+/// The envelope is this carrier's own: its signature tells the receiver which device sent the document on every path (direct, a PT transfer, the relay), which the bridge's unsigned documents do not say for themselves.
+/// It proves nothing the session does not prove again: the hello and the welcome carry their own eggs, and a request or an answer is 256 bits only the session's keys can make.
+pub fn build_fleet_bridge_vsf(doc: &[u8], device_pubkey: &[u8; 32], device_secret: &[u8; 32]) -> Result<Vec<u8>, String> {
+    use vsf::file_format::VsfSection;
+    use vsf::VsfBuilder;
+    let mut section = VsfSection::new("fleet_bridge");
+    section.add_field("doc", VsfType::v(b'r', doc.to_vec()));
+    let unsigned = VsfBuilder::new()
+        .creation_time_oscillations(vsf::eagle_time_oscillations())
+        .signed_only_eggs(VsfType::ke(device_pubkey.to_vec()), &crate::network::fgtw::fleet::envelope_slots(device_pubkey))
+        .add_section_direct(section)
+        .build()
+        .map_err(|e| format!("Failed to build fleet_bridge VSF: {}", e))?;
+    crate::network::fgtw::fleet::sign_device_envelope(unsigned, device_pubkey, device_secret)
+}
+
+/// Parse + verify a `fleet_bridge` frame → (the carried document, sender).
+pub fn parse_fleet_bridge_vsf(vsf_bytes: &[u8]) -> Result<(Vec<u8>, [u8; 32]), String> {
+    let (header, header_end) = read_frame(vsf_bytes).map_err(|e| format!("fleet_bridge verification failed: {}", e))?;
+    let sender_pubkey = vsf::verification::extract_signer_pubkey(vsf_bytes)?;
+    let (section, section_name) = parse_section_after_header(vsf_bytes, &header, header_end)?;
+    if section_name != "fleet_bridge" {
+        return Err(format!("Expected 'fleet_bridge' section, got '{}'", section_name));
+    }
+    let doc = section.fields.iter().find(|f| f.name == "doc").and_then(|f| f.values.first()).and_then(|v| match v {
+        VsfType::v(b'r', b) => Some(b.clone()),
+        _ => None,
+    });
+    Ok((doc.ok_or("fleet_bridge missing doc")?, sender_pubkey))
+}
+
 /// Build an `attach_req` frame — "send me the blob for this attachment row". Fired on tapping a pill whose blob hasn't arrived (offline race, or a fleet sibling that only holds the row). Any device holding the blob answers with an `attach_blob`.
 pub fn build_attach_req_vsf(
     conversation_token: &[u8; 32],
@@ -4806,6 +4838,26 @@ mod local_ip_absent_tests {
         let ((wtok, whash, slots), wsigner) = parse_pigeon_want_vsf(&want).expect("parse want");
         assert_eq!((wtok, whash, slots, wsigner), (tok, hash, vec![0, 3, 1382], pk));
         assert!(parse_pigeon_ack_vsf(&want).is_err() && parse_pigeon_chunk_vsf(&want).is_err());
+    }
+
+    /// A document of the fleet's bridge rides its frame unchanged, the frame names its sender, and it is no other frame: a refusal (a datagram) and a piece of a blob (a PT transfer) alike.
+    #[test]
+    fn a_fleet_bridge_frame_carries_its_document_and_names_its_sender() {
+        let kp = crate::network::fgtw::derive_device_keypair(b"fleet-bridge-test-seed");
+        let (pk, sk) = (*kp.public.as_bytes(), *kp.secret.as_bytes());
+        let refusal = fgtw::bridge::refused(fgtw::bridge::Why::RemoteOff).expect("refusal");
+        let piece = fgtw::bridge::blob_pieces(3, fgtw::bridge::BlobWay::Answer, &vec![0xA5u8; fgtw::bridge::PIECE_MOST]).expect("pieces").remove(0);
+        for doc in [refusal, piece] {
+            let frame = build_fleet_bridge_vsf(&doc, &pk, &sk).expect("build");
+            assert_eq!(parse_fleet_bridge_vsf(&frame).expect("parse"), (doc.clone(), pk));
+            assert!(fgtw::bridge::carries(&doc).is_some());
+            assert!(parse_pigeon_want_vsf(&frame).is_err() && parse_pigeon_chunk_vsf(&frame).is_err());
+            // One flipped byte of the carried document and the envelope no longer verifies.
+            let mut bent = frame.clone();
+            let at = bent.len() - 1 - (1 << 7);
+            bent[at] ^= 1;
+            assert!(parse_fleet_bridge_vsf(&bent).is_err());
+        }
     }
 }
 

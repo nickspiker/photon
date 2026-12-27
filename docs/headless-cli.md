@@ -99,3 +99,26 @@ Two live pairs on the real network (2026-12-06): alice↔bob (existing conversat
 
 - Joining an existing handle from a new device (the `KnownHandle` launch state).
 - Waiting/notification for incoming messages (poll `contacts` for the unread count).
+
+## The fleet's bridge: `devices` and `on` (2026-12-27)
+
+These two are not daemon commands: any running Photon answers them, with a window or without, and they work another device of your fleet over the fleet's bridge (fgtw BRIDGE.md, sections 5a and 5b; `src/ui/photon_app/fleet_bridge.rs`).
+The running Photon holds the attest and is the operator. photon-cli holds nothing: it names a device and a verb and prints the answer.
+
+| Command | Verb | What comes back |
+|---|---|---|
+| `devices` | none (local) | each device's key start, name, and whether Photon has heard from it |
+| `on <device> offers` | `offers` | the verbs that device lets a sibling ask |
+| `on <device> log` | `log` | its VSF log, whole, on standard output (`> file`, then `photonlog file`) |
+| `on <device> run <command>` | `shell.run` | the command's output when it ends; photon-cli exits with the command's status |
+| `on <device> reset` | `shell.reset` | ends its shell and whatever runs in it |
+| `on <device> restart` | `restart` | restarts Photon there once the answer has left |
+
+`<device>` is its name, the start of its name, or the start of its key; a word that fits two devices is refused.
+Both ends need device remote control on (Security page), someone attested, and a build that carries the bridge.
+Photon keeps one session a device and asks one request at a time; a second `on` for the same device waits its turn.
+`--fresh` drops the session with that device and opens another: use it when an answer never came. On the host a new session ends what the old one was running.
+The shell is one `bash` a session, kept between commands (the directory and the environment stay), with no terminal; the output comes back whole at the end, up to 4 MiB.
+
+Not built: output while a command runs, sending a file (`land`), a signal short of `reset`, Windows (no control socket), and reaching a ferros device (its carrier differs; BRIDGE.md section 5a). `restart` does nothing on a lifeline daemon, which has no re-exec path.
+Never run between two devices as of this writing.

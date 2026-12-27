@@ -8,7 +8,7 @@ use std::time::Duration;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: photon-cli <command>\n  status                      is the daemon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  messages <contact> [count]  the newest messages with a contact (default 20)\n  send <contact> <text...>    send a message\n  stop                        stop the daemon cleanly (keeps the attested session; the vault is untouched)\nEverything but status needs remote control on (Photon, Security page). Attesting and adding a contact are done in Photon's window, never here: no command takes a handle.\n<contact> is a list index or the contact's name. PHOTON_DATA_DIR selects the daemon."
+        "usage: photon-cli <command>\n  status                      is the daemon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  messages <contact> [count]  the newest messages with a contact (default 20)\n  send <contact> <text...>    send a message\n  stop                        stop the daemon cleanly (keeps the attested session; the vault is untouched)\n  devices                     the devices of your fleet, as the running Photon knows them\n  on <device> offers          what that device lets a sibling ask of it\n  on <device> log             its log, whole, on standard output (redirect it; photonlog reads it)\n  on <device> run <command>   run a command in its shell; the output comes back when the command ends\n  on <device> reset           end its shell and whatever runs in it\n  on <device> restart         restart Photon there\n  --fresh                     with on: drop the session with that device and open another (a request whose answer never came)\nEverything but status needs remote control on (Photon, Security page). Attesting and adding a contact are done in Photon's window, never here: no command takes a handle.\n<contact> is a list index or the contact's name; <device> is its name, the start of its name, or the start of its key. devices and on are answered by any running Photon, with a window or without, and need remote control on at both ends. PHOTON_DATA_DIR selects the daemon."
     );
     std::process::exit(2)
 }
@@ -37,10 +37,135 @@ fn stop() -> ! {
     std::process::exit(1)
 }
 
+/// Ask the Photon running for this data directory one bridge question and return its answer document.
+fn door(request: Result<Vec<u8>, fgtw::bridge::Refusal>, wait: u64) -> Vec<u8> {
+    let request = request.unwrap_or_else(|_| {
+        eprintln!("photon-cli: could not build the request");
+        std::process::exit(1)
+    });
+    let dir = photon_messenger::storage::photon_config_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    match photon_messenger::platform::control::request_command(&dir, &request, Duration::from_secs(wait)) {
+        Some(bytes) if !bytes.is_empty() => bytes,
+        _ => {
+            eprintln!("photon-cli: Photon gave no answer for {} within {wait} s (is it running, and is the device reachable?)", dir.display());
+            std::process::exit(1)
+        }
+    }
+}
+
+/// The fleet's devices, as the running Photon knows them.
+fn devices() -> Vec<fgtw::bridge::Device> {
+    match fgtw::bridge::devices_read(&door(fgtw::bridge::devices_ask(), 5)) {
+        Ok(Ok(devices)) => devices,
+        Ok(Err(why)) => {
+            eprintln!("photon-cli: {}", why.words());
+            std::process::exit(1)
+        }
+        Err(_) => {
+            eprintln!("photon-cli: Photon's answer was not a device list (is it older than this tool?)");
+            std::process::exit(1)
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The one device a word names: its name (any case), the start of its name, or the start of its key in hex. Ambiguity is refused, never guessed at.
+fn pick(devices: &[fgtw::bridge::Device], word: &str) -> fgtw::bridge::Device {
+    let lower = word.to_lowercase();
+    let exact: Vec<_> = devices.iter().filter(|d| d.name.to_lowercase() == lower).collect();
+    let found = if exact.len() == 1 { exact } else { devices.iter().filter(|d| d.name.to_lowercase().starts_with(&lower) || hex(&d.key).starts_with(&lower)).collect() };
+    match found.as_slice() {
+        [one] => (*one).clone(),
+        [] => {
+            eprintln!("photon-cli: no device of this fleet goes by \"{word}\" (see: photon-cli devices)");
+            std::process::exit(1)
+        }
+        _ => {
+            eprintln!("photon-cli: \"{word}\" fits more than one device (see: photon-cli devices)");
+            std::process::exit(1)
+        }
+    }
+}
+
+/// `devices`, and `on <device> <verb>`: the fleet's bridge (fgtw BRIDGE.md), asked of the running Photon, which holds the attest and is the operator.
+fn bridge(args: &[&str]) -> ! {
+    use fgtw::bridge::{self, Did, Verdict};
+    if args == ["devices"] {
+        for d in devices() {
+            println!("{}  {:<28} {}", hex(&d.key[..4]), d.name, if d.here { "this computer" } else if d.up { "up" } else { "not heard from" });
+        }
+        std::process::exit(0)
+    }
+    let (fresh, args): (bool, Vec<&str>) = (args.contains(&"--fresh"), args.iter().copied().filter(|a| *a != "--fresh").collect());
+    let (device, name, argument): (&str, &str, Option<Vec<u8>>) = match args.as_slice() {
+        ["on", device, "run", command @ ..] if !command.is_empty() => (device, "shell.run", Some(command.join(" ").into_bytes())),
+        ["on", device, "reset"] => (device, "shell.reset", None),
+        ["on", device, verb @ ("offers" | "restart" | "log")] => (device, verb, None),
+        _ => usage(),
+    };
+    let host = pick(&devices(), device);
+    if host.here {
+        eprintln!("photon-cli: {} is this computer; the bridge works another device", host.name);
+        std::process::exit(1)
+    }
+    let Some(verb) = bridge::verb(name) else { usage() };
+    // A command runs as long as it runs; everything else is quick or is a transfer.
+    let wait = if name == "shell.run" { 1 << 12 } else { 1 << 9 };
+    let (how, _value, blob) = bridge::did_read(&door(bridge::do_ask(&host.key, &verb.id(), argument.as_deref(), fresh), wait)).unwrap_or_else(|_| {
+        eprintln!("photon-cli: Photon's answer was not one of the bridge's (is it older than this tool?)");
+        std::process::exit(1)
+    });
+    if how != Did::Host(Verdict::Done) {
+        eprintln!("photon-cli: {}: {}", host.name, how.words());
+        std::process::exit(1)
+    }
+    let blob = blob.unwrap_or_default();
+    match name {
+        "offers" => {
+            // WHY chunks_exact: the blob is the host's; a tail that is not a whole identity names nothing and is left out.
+            for id in blob.chunks_exact(32) {
+                match bridge::VERBS.iter().find(|v| v.id() == id) {
+                    Some(v) => println!("{}", v.name),
+                    None => println!("{}  (not in this tool's list)", hex(id)),
+                }
+            }
+        }
+        "log" => {
+            // The log is the device's own VSF log, whole, on standard output: redirect it to a file and read it with photonlog.
+            use std::io::Write;
+            if std::io::stdout().write_all(&blob).is_err() {
+                std::process::exit(1)
+            }
+            eprintln!("photon-cli: {} bytes of {}'s log", blob.len(), host.name);
+        }
+        "shell.run" => {
+            let Ok(ran) = bridge::shell_ran_read(&blob) else {
+                eprintln!("photon-cli: {}'s answer was not a command's output", host.name);
+                std::process::exit(1)
+            };
+            use std::io::Write;
+            // A closed pipe downstream is the reader's choice, not a failure of the command.
+            let _ = std::io::stdout().write_all(&ran.out);
+            if ran.cut {
+                eprintln!("photon-cli: the output was cut at what {} carries back", host.name);
+            }
+            std::process::exit(ran.exit as i32)
+        }
+        _ => println!("done"),
+    }
+    std::process::exit(0)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 1 && args[0] == "stop" {
         stop();
+    }
+    if args.first().is_some_and(|a| a == "devices" || a == "on") {
+        bridge(&args.iter().map(String::as_str).collect::<Vec<_>>());
     }
     let (request, wait) = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["status"] => (build_request(verb::STATUS, None, None, None), 5),

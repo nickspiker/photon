@@ -1441,6 +1441,10 @@ impl super::app_core::Core {
         // The bridge on this computer asking for a signed hello (bridge.rs).
         #[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
         self.answer_bridge_signs();
+        // A program on this computer asking this Photon to work a sibling (fleet_bridge.rs), and whatever its workers finished since the last tick.
+        #[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
+        self.answer_fleet_bridge_doors();
+        self.drain_fleet_bridge();
         // The root helper on this computer asking for the grants of the rows now running (bridge.rs).
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.answer_bridge_roots();

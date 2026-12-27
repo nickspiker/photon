@@ -54,6 +54,7 @@ mod attachments;
 mod viewer;
 mod tuhinga;
 mod bridge;
+mod fleet_bridge;
 mod wave_ui;
 mod group_wave;
 mod wave_field;

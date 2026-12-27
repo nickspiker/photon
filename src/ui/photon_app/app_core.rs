@@ -376,6 +376,8 @@ pub struct Core {
     pub(super) bridge_int: Option<(i64, u8)>,
     /// The bridge shell's host-side switch (`bridge.shell`, DEVICE-LOCAL, default OFF — security audit UPW-027, Nick 2026-11-03): whether a sibling's commands run on THIS device. Set on this device's own Security page, never synced, so a compromised member can never widen what a host offers (docs/bridge.md Law 3, which the shell was the one verb exempt from).
     pub(super) bridge_shell: bool,
+    /// The fleet's bridge as this device carries it: the sessions it hosts and the ones it operates (fleet_bridge.rs).
+    pub(super) fleet_bridge: super::fleet_bridge::FleetBridge,
     /// Root for remote commands, the host's switch (`bridge.root`, DEVICE-LOCAL, default off; owner 2026-12-17): whether the root helper is told the grants of the rows now running.
     pub(super) bridge_root: bool,
     /// HOST side: the signed root grant each dispatched command row arrived with, by (sibling, the row's eagle_time), held until that row's final frame.
@@ -871,6 +873,7 @@ impl Core {
             bridge_locus: None,
             bridge_int: None,
             bridge_shell: false,
+            fleet_bridge: Default::default(),
             bridge_root: false,
             root_grants: Vec::new(),
             root_signed: Vec::new(),

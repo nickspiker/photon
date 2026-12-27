@@ -407,6 +407,7 @@ impl PhotonApp {
                 StatusUpdate::PigeonChunkReceived { .. } => "PigeonChunkReceived",
                 StatusUpdate::PigeonAckReceived { .. } => "PigeonAckReceived",
                 StatusUpdate::PigeonWantReceived { .. } => "PigeonWantReceived",
+                StatusUpdate::FleetBridgeReceived { .. } => "FleetBridgeReceived",
                 StatusUpdate::AttachReqReceived { .. } => "AttachReqReceived",
                 StatusUpdate::MessageAck { .. } => "MessageAck",
                 StatusUpdate::AvatarRequestReceived { .. } => "AvatarRequestReceived",
@@ -499,6 +500,9 @@ impl PhotonApp {
         // Pigeon chunks and repair asks likewise (both take &mut self: the spool, the bar, the outbound record).
         let mut pigeon_chunks_after: Vec<([u8; 32], u32, Vec<u8>, Option<u64>, Option<Vec<u8>>, [u8; 32])> = Vec::new();
         let mut pigeon_wants_after: Vec<([u8; 32], Vec<u32>, [u8; 32])> = Vec::new();
+        // The fleet bridge's documents, in the order they arrived (fleet_bridge.rs takes &mut self).
+        let mut fleet_bridge_after: Vec<(Vec<u8>, [u8; 32])> = Vec::new();
+        let mut fleet_bridge_sent_after = false;
         // A sibling's presence VERDICT changed (first probe, or online↔offline): the computed ceremony owner may have moved — recomputed after the drain (era.rs).
         let mut owner_edge = false;
         let mut chain_pull_misses_after: Vec<([u8; 32], [u8; 32])> = Vec::new();
@@ -2078,6 +2082,8 @@ impl PhotonApp {
                 // PT outbound transfer completed
                 StatusUpdate::PTSendComplete { peer_addr } => {
                     crate::logf!("PT: Outbound transfer to {} completed", peer_addr);
+                    // A restart a sibling asked for over the fleet bridge waits for this edge: its answer has left.
+                    fleet_bridge_sent_after = true;
                     // TODO: Track completion for full CLUTCH flow
                 }
 
@@ -4023,6 +4029,9 @@ impl PhotonApp {
                 StatusUpdate::PigeonWantReceived { content_hash, want, sender_pubkey } => {
                     pigeon_wants_after.push((content_hash, want, sender_pubkey.key));
                 }
+                StatusUpdate::FleetBridgeReceived { doc, sender_pubkey } => {
+                    fleet_bridge_after.push((doc, sender_pubkey.key));
+                }
                 // Throttled PT transfer progress — drives the pill progress bars.
                 StatusUpdate::AttachProgress(snap) => {
                     self.core.attach_progress = snap;
@@ -5950,6 +5959,12 @@ impl PhotonApp {
         }
         for (hash, want, from) in pigeon_wants_after {
             self.core.on_pigeon_want(hash, want, from);
+        }
+        for (doc, from) in fleet_bridge_after {
+            self.core.on_fleet_bridge(doc, from);
+        }
+        if fleet_bridge_sent_after {
+            self.core.fleet_bridge_sent();
         }
         for (token, sender_key) in chain_pull_misses_after {
             // A miss answering an era_pull means "no sibling holds a newer era" — a repair-decision input, never the wipe-debris re-key below.

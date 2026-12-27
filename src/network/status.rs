@@ -767,6 +767,11 @@ pub enum StatusUpdate {
         sealed_name: Option<Vec<u8>>,
         sender_pubkey: DevicePubkey,
     },
+    /// One document of the fleet's bridge (fgtw BRIDGE.md) from a device whose envelope verified; whether it is a sibling, and what the document is, are the UI thread's to decide (fleet_bridge.rs).
+    FleetBridgeReceived {
+        doc: Vec<u8>,
+        sender_pubkey: DevicePubkey,
+    },
     /// A bridge host's REPAIR ASK for a pigeon we dropped: the slot indices its spool still lacks (read off its zero-scan when it asked). The client seals and sends exactly those.
     PigeonWantReceived {
         content_hash: [u8; 32],
@@ -973,6 +978,7 @@ impl StatusUpdate {
             StatusUpdate::HoldingsReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::PigeonAckReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::PigeonWantReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
+            StatusUpdate::FleetBridgeReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::AttachReqReceived { sender_pubkey, .. } => Some(sender_pubkey.as_bytes()),
             StatusUpdate::AvatarRequestReceived { sender_pubkey, .. } => {
                 Some(sender_pubkey.as_bytes())
@@ -2714,6 +2720,13 @@ async fn run_checker(
                                             },
                                             &event_proxy_recv,
                                         );
+                                    } else if let Ok((doc, sender_pubkey)) = crate::network::fgtw::protocol::parse_fleet_bridge_vsf(&data) {
+                                        // A piece of a blob, or a hello carrying the chain, outgrows one datagram.
+                                        if !is_known_sender_pt(&sender_pubkey) {
+                                            crate::log("PT: fleet_bridge REJECTED - unknown sender");
+                                            continue;
+                                        }
+                                        send_status_update(&status_tx_recv, StatusUpdate::FleetBridgeReceived { doc, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                     } else if let Ok(((_tok, content_hash, want), sender_pubkey)) =
                                         crate::network::fgtw::protocol::parse_pigeon_want_vsf(&data)
                                     {
@@ -3438,6 +3451,14 @@ async fn run_checker(
                                     },
                                     &event_proxy_recv,
                                 );
+                                continue;
+                            }
+                            // A document of the fleet's bridge: a small one arrives whole, and so does every one the relay carries; same mandatory packet-ack.
+                            if let Ok((doc, sender_pubkey)) = crate::network::fgtw::protocol::parse_fleet_bridge_vsf(msg_bytes) {
+                                {
+                                    packet_ack(&socket_recv, &pt_recv, &keypair_recv, msg_bytes, src_addr, &sender_pubkey).await;
+                                }
+                                send_status_update(&status_tx_recv, StatusUpdate::FleetBridgeReceived { doc, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey) }, &event_proxy_recv);
                                 continue;
                             }
                             // A bridge host's repair ask — small, signed, same mandatory packet-ack.

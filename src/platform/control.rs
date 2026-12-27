@@ -78,6 +78,17 @@ static SIGNS: std::sync::Mutex<std::collections::VecDeque<PendingCommand>> = std
 #[cfg(unix)]
 static ROOTS: std::sync::Mutex<std::collections::VecDeque<PendingCommand>> = std::sync::Mutex::new(std::collections::VecDeque::new());
 
+/// A program on this computer asking the attest's holder to work a sibling, or which devices the fleet has (fgtw `bridge_do`, `bridge_devices`), with the connection its answer goes back on.
+/// Answered by every Photon, with a window or without, like [`SIGNS`]; the answer to a `bridge_do` may be a while coming, so its connection is held until the host has answered.
+#[cfg(unix)]
+static DOORS: std::sync::Mutex<std::collections::VecDeque<PendingCommand>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Every bridge request queued since the last call, oldest first.
+#[cfg(unix)]
+pub fn take_doors() -> Vec<PendingCommand> {
+    DOORS.lock().unwrap().drain(..).collect()
+}
+
 /// Every root request queued since the last call, oldest first.
 #[cfg(unix)]
 pub fn take_roots() -> Vec<PendingCommand> {
@@ -199,6 +210,14 @@ pub fn spawn_accept_thread(
                             // Any variant is a pure wake: the core's edges answer the request on the thread that owns the app.
                             if let Some(proxy) = CURRENT_PROXY.lock().unwrap().clone() {
                                 crate::log_err!(proxy.send(crate::ui::PhotonEvent::NetworkUpdate), "CONTROL: waking the core for a hello request");
+                            }
+                            continue;
+                        }
+                        if fgtw::bridge::devices_asked(&buf) || fgtw::bridge::do_asked(&buf).is_ok() {
+                            crate::log_err!(s.set_write_timeout(Some(std::time::Duration::from_secs(5))), "CONTROL: write deadline set");
+                            DOORS.lock().unwrap().push_back(PendingCommand { request: buf, stream: s });
+                            if let Some(proxy) = CURRENT_PROXY.lock().unwrap().clone() {
+                                crate::log_err!(proxy.send(crate::ui::PhotonEvent::NetworkUpdate), "CONTROL: waking the core for a bridge request");
                             }
                             continue;
                         }
