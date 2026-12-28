@@ -2307,7 +2307,7 @@ mod join_answer_tests {
 
 #[cfg(test)]
 mod fleet_invite_tests {
-    use super::{invite_of_row, invite_row, invites_due, join_admitted, rootless_due};
+    use super::{invite_of_row, invite_row, invited_back, invites_due, join_admitted, rootless_due};
     use crate::network::history_pages::{open_history_page, seal_history_page, HistoryPagePlain};
     use crate::storage::molecule::{park_offer_into, BondOffer, MoleculeLocal, MoleculePhase};
     use crate::types::molecule::{found_atom, join_record, vouch_record, MoleculeId, Roster};
