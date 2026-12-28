@@ -3692,6 +3692,8 @@ impl PhotonApp {
                 super::RedrawAsk::here().note(&mut self.core.redraw_why, &mut self.core.frame_why);
                 // An install changes what the vault holds — drop the sweep's remembered probes (one re-probe each, rare edge).
                 self.avatar_probe_cache.clear();
+                // And what the faces value holds of this friend (front.rs).
+                self.faces_dirty = true;
                 crate::logf!(
                     "Avatar: installed peer avatar for {}",
                     crate::fp(&contact.handle_proof)

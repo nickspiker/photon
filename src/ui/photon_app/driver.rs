@@ -769,6 +769,10 @@ impl FluorApp<Px> for PhotonApp {
         mods: fluor::event::ModifiersState,
         ctx: &mut Context,
     ) -> EventResponse {
+        // THE FRONT PAGE (front.rs) is for the eye alone: until the launch's load lands there is nothing behind the list to act on, so a release in that second does nothing.
+        if self.front.is_some() {
+            return EventResponse::Handled;
+        }
         // WAVE overlay controls are now retained Buttons (wave_action/decline/start) — their activation rides `dispatch_release` + the `take_click` poll in the Released and key paths (`dispatch_wave_button_clicks`), NOT this hit-id branch. Nothing to do here.
 
         // The pill under the Security page's handle box (an unbind or a shred asked): the typed handle's proof runs off this thread; the Depart machine decides an unbind (release_unbind in the tick), the proof matched decides a shred (security_verify_drain).
@@ -4073,6 +4077,7 @@ impl FluorApp<Px> for PhotonApp {
         }
 
         // REDRAW-STORM REPORT (2026-09-10, Nick's phone at 100% CPU on Ready with nothing on screen moving): once per five seconds, only when more than thirty dirty ticks a second went by, name the lines that asked for them (`RedrawAsk`: each a file and line).
+        self.front_keep();
         // A SLOW TICK NAMES ITSELF: the thread that draws stood still this long, and these sections are where (a section with no timer of its own shows as the remainder).
         // Until 2026-12-27 only the sections with a timer could say so, and a vault write waiting out the vault's walk in one without stopped the screen for seven seconds with no line naming it.
         let tick_ms = now.elapsed().as_secs_f32() * 1000.;
@@ -5070,6 +5075,9 @@ impl PhotonApp {
                         self.core.resume_vault_rx = Some((ahead.rx, Some(remembered), ahead.t_boot));
                         crate::log("RESUME: vault opening off the UI thread, begun at the launch");
                         self.show_opening();
+                        // The one wait of the launch: for the front page, which the worker sends the moment the vault is open, so the window's first frame is the list at its place, size and zoom and not a launch screen that moves (the owner, 2026-12-27: the settings and the list read, then fed to fluor, then drawn).
+                        // A worker that died sends nothing, and the launch screen stands as before.
+                        self.adopt_front(ahead.front_rx.recv().ok().flatten());
                         // The worker may have handed over before the wake was set: the tick after this init polls it.
                         self.core.mark_dirty();
                         return;
@@ -5139,6 +5147,8 @@ struct ResumeAhead {
     pids: super::rows_load::ResumePids,
     t_boot: std::time::Instant,
     rx: std::sync::mpsc::Receiver<Result<super::rows_load::ResumeOpened, crate::storage::StorageError>>,
+    /// The front page, sent once the moment the vault is open (None where the vault holds none, or did not open): `core_init` waits for it, so the window's first frame is the list in its place.
+    front_rx: std::sync::mpsc::Receiver<Option<super::front::FrontLoaded>>,
 }
 
 /// Start the resume's vault worker now, for the session this boot remembers; nothing when there is none (the attest screen, or the reboot capsule `core_init` opens).
@@ -5154,11 +5164,18 @@ pub fn resume_ahead(kp: &crate::network::fgtw::Keypair) {
     };
     let t_boot = std::time::Instant::now();
     let (tx, rx) = std::sync::mpsc::channel();
+    let (front_tx, front_rx) = std::sync::mpsc::channel();
     let (identity_seed, vault_seed) = (remembered.identity_seed, remembered.vault_seed);
     let spawned = std::thread::Builder::new().name("vault-open".into()).spawn(move || {
         crate::storage::blob_init_names(&identity_seed);
         let key_root = crate::storage::key_root_for(&identity_seed, &vault_seed);
-        let opened = super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(identity_seed, key_root, device_secret), &pids, t_boot);
+        let vault = crate::storage::open_session_vault(identity_seed, key_root, device_secret);
+        // THE FRONT PAGE FIRST (the owner, 2026-12-27): two values, read the moment the vault is open, and the list is drawn from them while everything below loads.
+        let front = vault.as_ref().ok().and_then(|s| super::front::load(s));
+        crate::logf!("FRONT: {} {} ms after the launch began", if front.is_some() { "in hand" } else { "none held" }, t_boot.elapsed().as_millis());
+        // The receiver is `core_init`'s, or nobody's when the session it finds is another: nothing to say either way.
+        let _ = front_tx.send(front);
+        let opened = super::rows_load::open_and_load_contacts(vault, &pids, t_boot);
         crate::log_err!(tx.send(opened), "the opened vault to the UI thread");
         if let Ok(g) = RESUME_AHEAD_WAKE.lock() {
             if let Some(wake) = g.as_ref() {
@@ -5170,7 +5187,7 @@ pub fn resume_ahead(kp: &crate::network::fgtw::Keypair) {
     });
     if spawned.is_ok() {
         if let Ok(mut g) = RESUME_AHEAD.lock() {
-            *g = Some(ResumeAhead { identity_seed, device_secret, pids, t_boot, rx });
+            *g = Some(ResumeAhead { identity_seed, device_secret, pids, t_boot, rx, front_rx });
         }
     }
 }
@@ -5205,12 +5222,15 @@ impl PhotonApp {
 
     /// The resume's back half, once the vault handle lands (or inline when no worker thread could be spawned): every load that used to sit on the UI thread behind the open — contacts, messages, chains, keypairs, settings — then Ready, the announce and the first pings.
     pub(super) fn finish_resume_load(&mut self, remembered: Option<tohu::SessionIdentity>, opened: Result<super::rows_load::ResumeOpened, crate::storage::StorageError>, t_boot: std::time::Instant) {
+        // The front page (front.rs) has done its work whichever way this goes: from here the list is the contacts', or the launch screen says why not.
+        self.drop_front();
         // The person this resume opens for: the session's on the desktop and Android, PhotonKeys' on ferros, where there is no session (PHOTON.md step 4).
         let (Some(our_hp), Some(our_root)) = (self.core.our_handle_proof(), self.core.messenger_root()) else {
             crate::log("RESUME: neither a session nor PhotonKeys; nothing to open for");
             return;
         };
         let ms_vault = t_boot.elapsed().as_millis();
+        // The list is the contacts' from here (front.rs).
         // The conversations whose stored rows load after Ready (rows_load.rs), each with the newest visible row's time it sorts by, newest first.
         let mut rows_jobs: Vec<(Option<i64>, crate::types::ConversationId)> = Vec::new();
                         match opened {

@@ -5,6 +5,7 @@ pub mod device_binding;
 pub mod drafts;
 pub mod fanout_pairs;
 pub mod fleet_settings;
+pub mod front;
 pub mod friendship;
 pub mod molecule;
 pub mod record;

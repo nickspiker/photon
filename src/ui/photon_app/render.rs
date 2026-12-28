@@ -375,6 +375,21 @@ impl PhotonApp {
             if me_lines.is_empty() {
                 me_lines.push(String::new());
             }
+            // THE FRONT PAGE's rows (front.rs), wrapped as the contacts' are: the list a launch draws before its contacts are loaded.
+            if let Some(front) = self.front.as_mut() {
+                front.lines = front
+                    .rows
+                    .iter()
+                    .map(|r| {
+                        let mut lines = wrap_text_lines(ctx.text, &r.name, &wrap_style, name_w);
+                        if lines.is_empty() {
+                            lines.push(String::new());
+                        }
+                        lines
+                    })
+                    .collect();
+            }
+            let front_h: isize = self.front.as_ref().map_or(0, |f| f.lines.iter().map(|l| contact_row_height(row_h, l.len())).sum());
             // An Invitations view with nothing left in it (the last one answered) falls back to All.
             if self.ready_filter == ReadyFilter::Invitations && !self.core.bond_offers.iter().any(|o| !o.accepted) {
                 self.ready_filter = ReadyFilter::All;
@@ -407,7 +422,8 @@ impl PhotonApp {
                     .sum::<isize>()
                 // Invitations show under All and alone under Invitations — never among the people.
                 + if self.atom_naming || !matches!(rf, ReadyFilter::All | ReadyFilter::Invitations) { 0 } else { lines_by_oi.iter().filter(|l| !l.is_empty()).map(|l| contact_row_height(row_h, l.len())).sum::<isize>() }
-                + if self.atom_naming { contact_row_height(row_h, me_lines.len()) } else { 0 };
+                + if self.atom_naming { contact_row_height(row_h, me_lines.len()) } else { 0 }
+                + front_h;
             self.contact_row_lines = lines_by_ci;
             self.molecule_row_lines = lines_by_gi;
             self.offer_row_lines = lines_by_oi;
@@ -2339,6 +2355,8 @@ impl PhotonApp {
                 )
                 // INVITATIONS (docs/conversations.md): every open offer, under All and alone under Invitations — the pre-pass sized exactly these.
                 .chain(self.offer_row_lines.iter().enumerate().filter(|(_, l)| !self.atom_naming && !l.is_empty() && matches!(rf, ReadyFilter::All | ReadyFilter::Invitations)).map(|(oi, _)| ReadyRow::Offer(oi)))
+                // THE FRONT PAGE's rows, while the launch's contacts are still loading (the lists above are empty then).
+                .chain(self.front.iter().flat_map(|f| 0..f.rows.len()).map(ReadyRow::Front))
                 .collect();
             // ORDER: unread conversations float to the top, then everyone sorts by MOST-RECENT activity (last message either way — a fresh reply or a fresh receipt lifts the contact). `matching` is the ONE place display order exists — the row loop draws from it AND stamps each row's hit id with the TRUE contact index it holds, so the tap handler resolves taps with no knowledge of the permutation. The key is (unread-first, newest-activity-first); i64::MIN for a contact with no messages sinks it below any conversation.
             let our_handle_hash = own_pid
@@ -2347,6 +2365,8 @@ impl PhotonApp {
                 let conv = match *row {
                     // Our own row heads the member picker.
                     ReadyRow::Me => return (0u8, std::cmp::Reverse(i64::MAX)),
+                    // The front page holds its rows in the order they were drawn when it was written: one group, each row ahead of the next.
+                    ReadyRow::Front(fi) => return (1u8, std::cmp::Reverse(i64::MAX - fi as i64)),
                     ReadyRow::Contact(ci) => dm_conversation(&self.core.conversations, &our_handle_hash, &self.core.contacts[ci]),
                     ReadyRow::Group(gi) => self.core.conversations.iter().find(|v| v.id().as_bytes() == &self.core.molecule_rosters[gi].0 .0),
                     // An invitation waits on us: it sits above everything, newest offer first.
@@ -2376,6 +2396,8 @@ impl PhotonApp {
                         ReadyRow::Group(gi) => contact_row_height(row_h, self.molecule_row_lines.get(gi).map_or(1, |l| l.len())), // (stale wrap cache — see above)
                         ReadyRow::Offer(oi) => contact_row_height(row_h, self.offer_row_lines.get(oi).map_or(1, |l| l.len())), // (stale wrap cache — see above)
                         ReadyRow::Me => contact_row_height(row_h, self.me_row_lines.len()),
+                        // A front row exists only while the front page does, and the layout pass above wrapped every row of it this frame.
+                        ReadyRow::Front(fi) => contact_row_height(row_h, self.front.as_ref().unwrap().lines[fi].len()),
                     })
                     .sum::<isize>();
             let block_bottom_at_zero = rows.y0 as isize + block_h;
@@ -2466,6 +2488,10 @@ impl PhotonApp {
                     ReadyRow::Group(gi) => RowView::of_group(&rctx, gi, &our_handle_hash),
                     ReadyRow::Offer(oi) => RowView::of_offer(&rctx, oi, &our_handle_hash),
                     ReadyRow::Me => RowView::of_me(&self.me_row_lines, self.core.session.as_ref().map_or([0u8; 32], |s| s.handle_proof)),
+                    ReadyRow::Front(fi) => {
+                        let front = self.front.as_ref().unwrap();
+                        RowView::of_front(&front.rows[fi], &front.lines[fi])
+                    }
                 };
                 let view = RowView { unread: view.unread && !(people_view && matches!(*row, ReadyRow::Contact(_))), ..view };
                 let name_lines: Vec<String> = view.name_lines.clone();
@@ -2482,7 +2508,7 @@ impl PhotonApp {
                 let ring_key = match *row {
                     ReadyRow::Contact(ci) => Some(RingKey::Contact(self.core.contacts[ci].id)),
                     ReadyRow::Group(gi) => Some(RingKey::Group(self.core.molecule_rosters[gi].0)),
-                    ReadyRow::Me | ReadyRow::Offer(_) => None,
+                    ReadyRow::Me | ReadyRow::Offer(_) | ReadyRow::Front(_) => None,
                 };
                 if let Some(key) = ring_key {
                     let (cy, reach) = ((row_top + rh / 2) as f32, avatar_r + ring_thickness * 2. + 1.);
@@ -2525,6 +2551,16 @@ impl PhotonApp {
                     }
                 }
 
+                // A front row's face at the row diameter, as a contact's above.
+                if let (ReadyRow::Front(fi), Some(front)) = (*row, self.front.as_mut()) {
+                    let key = front.rows[fi].face;
+                    if let Some(face) = front.faces.iter_mut().find(|f| Some(f.key) == key) {
+                        if face.scaled.is_none() || face.diameter != diam {
+                            face.scaled = Some(crate::ui::avatar_render::update_avatar_scaled(&face.pixels, crate::ui::avatar::AVATAR_SIZE, diam));
+                            face.diameter = diam;
+                        }
+                    }
+                }
                 // A group's picture at the row diameter (group_avatar.rs).
                 if let Some(h) = view.face.as_ref() {
                     super::group_avatar::scale(&mut self.group_faces, h, diam);
@@ -2558,6 +2594,9 @@ impl PhotonApp {
                             diam,
                             Some(rows_clip),
                         );
+                    }
+                    (ReadyRow::Front(fi), _) if front_face(self.front.as_ref(), fi).is_some() => {
+                        crate::ui::avatar_render::draw_avatar(&mut canvas, avatar_cx, cy, avatar_r, front_face(self.front.as_ref(), fi).unwrap(), diam, Some(rows_clip));
                     }
                     (_, Some(_)) if view.face.is_some_and(|h| super::group_avatar::face_at(&self.group_faces, &h, diam).is_some()) => {
                         // The group's own picture (group_avatar.rs).
@@ -8370,6 +8409,15 @@ enum ReadyRow {
     Me,
     /// An index into `bond_offers` — an open offer, not yet answered.
     Offer(usize),
+    /// A row of the front page (front.rs): the list a launch draws before its contacts are loaded. For the eye alone: it takes no tap and wears no presence.
+    Front(usize),
+}
+
+/// A front row's face at the row's diameter, once the row loop has scaled it.
+fn front_face(front: Option<&super::front::FrontShown>, fi: usize) -> Option<&Vec<u8>> {
+    let front = front?;
+    let key = front.rows[fi].face?;
+    front.faces.iter().find(|f| f.key == key)?.scaled.as_ref()
 }
 
 /// Whose presence ring a Ready row wears: a contact's or a group's (our own row and an invitation wear none that presence moves).
@@ -8494,6 +8542,21 @@ impl RowView {
             hit: HIT_NONE,
             pie: Some(members.iter().map(|p| proof_gradient_seed(&o.snapshot.members.get(p).map_or(*p, |m| m.handle_proof))).collect()),
             gradient_seed: proof_gradient_seed(&o.molecule_id.0),
+            face: None,
+        }
+    }
+
+    /// A FRONT ROW (front.rs): what the row drew when the front page was written, with no tap and the ring of someone not yet heard from, which is what every row wears at a launch.
+    fn of_front(row: &crate::storage::front::FrontRow, lines: &[String]) -> Self {
+        RowView {
+            name_lines: lines.to_vec(),
+            has_real_name: row.real_name,
+            colour: row.digest.map_or_else(self_colour, |d| party_colour(&d)),
+            unread: row.unread,
+            ring: *theme::RING_OFFLINE_COLOUR,
+            hit: HIT_NONE,
+            pie: row.pie.clone(),
+            gradient_seed: row.gradient_seed,
             face: None,
         }
     }

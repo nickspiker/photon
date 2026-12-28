@@ -75,6 +75,7 @@ mod join;
 mod alias;
 mod card;
 mod space;
+mod front;
 mod keep;
 mod ideas;
 mod octopus;
@@ -2558,6 +2559,14 @@ pub struct PhotonApp {
     /// The sibling pubkey whose "Lock out" pill is two-tap armed (treat-as-stolen). Cleared on page switch like every destructive arm.
     /// Has-cached-avatar probe results by party id — the avatar sweep's answer, remembered. The sweep runs every tick and its per-contact `read_addr` probe takes the VAULT MUTEX, which background persist workers hold thru whole encrypted-table writes — so the innocent per-tick read turned every writer hold into a UI stall (the 2026-08-15 400-1794ms "status pre-loop" field log). One probe per contact per session; cleared wholesale on any avatar install / pin adoption (rare edges), costing one re-probe each.
     avatar_probe_cache: crate::linear_map::SortedMap<[u8; 32], bool>,
+    /// The front page while the list is drawn from it: from the launch until the resume's load lands (front.rs).
+    front: Option<front::FrontShown>,
+    /// The front page as last handed to the writer, and the faces listed with it: what `front_keep` compares each tick's page with.
+    front_written: Option<crate::storage::front::FrontPage>,
+    faces_listed: Option<Vec<([u8; 32], [u8; 64])>>,
+    /// A friend's picture changed in the vault since the faces were last written.
+    faces_dirty: bool,
+    front_tx: Option<std::sync::mpsc::Sender<front::FrontJob>>,
     /// Egged-status probe results by sibling device key — fleet_device_rows' fanout_pairs::load answer, remembered. The Fleet page gathers rows every FRAME, so the per-sibling vault read was a per-frame librarian round trip; a pair secret changes only at ceremony completion, which invalidates its entry there. Same doctrine as avatar_probe_cache: the UI thread's steady state touches the vault zero times.
     egged_cache: crate::linear_map::SortedMap<[u8; 32], bool>,
     /// What the Fleet page last showed, per row (device, online, tier word) — logged on every change so a screen that disagrees with the presence model leaves a trace (field 2026-09-18: Leviathan's page read the Mac offline while its own log said up).
@@ -3079,6 +3088,11 @@ impl PhotonApp {
             settings_fleet_selected: None,
             fleet_release_armed: None,
             avatar_probe_cache: crate::linear_map::SortedMap::new(),
+            front: None,
+            front_written: None,
+            faces_listed: None,
+            faces_dirty: false,
+            front_tx: None,
             egged_cache: crate::linear_map::SortedMap::new(),
             fleet_rows_logged: Vec::new(),
             pending_geometry_restore: None,
