@@ -125,6 +125,12 @@ pub(super) fn rootless_due(rosters: &[(MoleculeId, Roster)], locals: &[(Molecule
         .collect()
 }
 
+/// Is an offer for a group this device already holds an invitation BACK into it: we left, and the offer is stamped after the leave we signed.
+/// A leave made on a sibling can set the phase before its record lands here; with no record to date the offer against, it is not taken for a new one.
+pub(super) fn invited_back(we_left: bool, our_leave_osc: Option<i64>, offer_osc: i64) -> bool {
+    we_left && our_leave_osc.is_some_and(|left| offer_osc > left)
+}
+
 /// The groups our fleet still owes `invitee` an offer for: invited, not standing yet, in a group we hold and have not left.
 pub(super) fn invites_due(locals: &[(MoleculeId, MoleculeLocal)], rosters: &[(MoleculeId, Roster)], invitee: &[u8; 32]) -> Vec<MoleculeId> {
     locals
@@ -310,7 +316,7 @@ impl super::app_core::Core {
         // Fold every never-friended member now, while the offer waits for its Join, so the snapshot verifies whole the moment it is merged.
         self.fetch_member_folds(&snapshot);
         if let Some(pos) = self.molecule_rosters.iter().position(|(id, _)| *id == gid) {
-            let mut changed = self.merge_snapshot_into(pos, snapshot, false);
+            let mut changed = self.merge_snapshot_into(pos, snapshot.clone(), false);
             changed |= self.sync_molecule_conversation(&gid);
             if changed {
                 self.persist_molecule(&gid);
@@ -320,6 +326,13 @@ impl super::app_core::Core {
             let fid = crate::types::FriendshipId::from_bytes(gid.0);
             let keys_held = self.friendship_chains.iter().any(|(id, c)| *id == fid && !c.awaiting_root());
             let we_left = self.molecule_locals.iter().any(|(g, l)| *g == gid && l.phase == MoleculePhase::Left);
+            // INVITED BACK (docs/molecules.md §10.1, Left: "a fresh offer → Offered"; Joshua 2026-12-27, who had left and never saw the owner's new invitation): an offer stamped after our own leave is an invitation like any other, parked below for its Join.
+            // One stamped before it is the old invitation coming round again in a sibling's page, and stays the records it was merged as above.
+            let our_leave = self.own_party_id().and_then(|us| self.molecule_rosters[pos].1.leaves.get(&us).map(|l| l.signed_osc));
+            let back = invited_back(we_left, our_leave, row_osc);
+            if back {
+                crate::logf!("MOLECULE: offer for {} from {} came after our leave: an invitation again", hex::encode(&gid.0[..4]), sponsor_fp);
+            }
             if !keys_held && !we_left {
                 if !self.bond_offers.iter().any(|o| o.molecule_id == gid) {
                     if let Some((_, roster)) = self.molecule_rosters.iter().find(|(g, _)| *g == gid) {
@@ -329,7 +342,9 @@ impl super::app_core::Core {
                 crate::logf!("MOLECULE: re-offer for {} from {} and its keys are not held here; our Join went missing, sending it again", hex::encode(&gid.0[..4]), sponsor_fp);
                 self.bind_offer(gid);
             }
-            return;
+            if !back {
+                return;
+            }
         }
         let members = snapshot.standing().len();
         let offer = BondOffer { molecule_id: gid, sponsor, row_osc, snapshot, accepted: false };
@@ -2103,7 +2118,10 @@ impl super::app_core::Core {
         // OUR LEAVE, made on a sibling: the roster carries our leave record and we no longer stand, so this device leaves too (Nick 2026-10-24: a leave stayed on the device it was made on).
         let us = self.own_party_id();
         let we_left = us.is_some_and(|us| self.molecule_rosters.iter().any(|(g, r)| *g == gid && r.leaves.contains_key(&us) && !r.is_standing(&us)));
-        if we_left {
+        // JOINING AGAIN: a Join answered to an offer that came after that leave is on its way, and until the sponsor's records land the roster still reads as the leave alone; that is not the fleet leaving a second time.
+        let our_leave = us.and_then(|us| self.molecule_rosters.iter().find(|(g, _)| *g == gid).and_then(|(_, r)| r.leaves.get(&us).map(|l| l.signed_osc)));
+        let rejoining = self.bond_offers.iter().any(|o| o.molecule_id == gid && o.accepted && invited_back(true, our_leave, o.row_osc));
+        if we_left && !rejoining {
             if !self.molecule_is_left(&gid) {
                 self.set_molecule_local(&gid, |l| l.phase = MoleculePhase::Left);
                 self.zeroize_molecule_root(gid);
@@ -2121,7 +2139,8 @@ impl super::app_core::Core {
         }
         let phase = self.molecule_locals.iter().find(|(g, _)| *g == gid).map(|(_, l)| l.phase);
         match phase {
-            None | Some(MoleculePhase::Joining) if keyed => self.set_molecule_local(&gid, |l| l.phase = MoleculePhase::Standing),
+            // Left is here only when the roster says we stand again (the leave alone returned above): a sibling joined back and its keys have landed, so this device is back in too.
+            None | Some(MoleculePhase::Joining) | Some(MoleculePhase::Left) if keyed => self.set_molecule_local(&gid, |l| l.phase = MoleculePhase::Standing),
             None => self.set_molecule_local(&gid, |l| l.phase = MoleculePhase::Joining),
             _ => {}
         }
@@ -2447,6 +2466,15 @@ mod fleet_invite_tests {
         assert!(rootless_due(&rosters, &[], |_| false, &founder, &nick).is_empty(), "we do not stand: not ours to ask");
         let left = vec![(gid, MoleculeLocal { phase: MoleculePhase::Left, ..MoleculeLocal::default() })];
         assert!(rootless_due(&rosters, &left, |_| false, &founder, &emma).is_empty(), "a group we left stays left");
+    }
+
+    /// Someone who left is invited again: the offer stamped after their leave is an invitation, the one from before it and any offer to someone who never left are not.
+    #[test]
+    fn an_offer_after_our_leave_is_an_invitation_again() {
+        assert!(invited_back(true, Some(1 << 20), (1 << 20) + 1), "left, then offered: invited back");
+        assert!(!invited_back(true, Some(1 << 20), 1 << 19), "the old invitation, from before the leave");
+        assert!(!invited_back(true, None, 1 << 21), "no leave record held to date it against");
+        assert!(!invited_back(false, None, 1 << 21), "never left: a re-offer, answered by the Join again");
     }
 
     /// Jon stands (his invite ended on his stand), then his second device sends its own Join: answered, since he stands.
