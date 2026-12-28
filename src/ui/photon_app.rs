@@ -79,6 +79,8 @@ mod keep;
 mod ideas;
 mod octopus;
 mod driver;
+#[cfg(not(any(target_os = "android", target_os = "ferros")))]
+pub use driver::resume_ahead;
 mod input;
 mod launch;
 mod manage;
@@ -2484,7 +2486,7 @@ pub struct PhotonApp {
     /// Auto-attest-on-reboot is armed — cached at construction and moved by the settings toggle, because the truth lives in a device-vault flag and the banner renders every frame (Nick 2026-08-25: a box that attests without a handle must SAY so on screen, always, or the arming gets forgotten).
     unattended_on: bool,
     /// The launch facts (bound, auto-attest armed) as the tick last saw them in storage, so their landing is an edge that owes a frame.
-    launch_facts_seen: (Option<bool>, Option<bool>),
+    launch_facts_seen: (Option<bool>, Option<bool>, Option<bool>),
     /// Desktop resident mode: close hides the window instead of exiting (`FluorApp::on_close_requested`), the process keeps serving the network, and a second launch (or a future tray click) surfaces it via the control channel. True when launched `--background` or when the autostart artifact exists; the settings toggle moves it live.
     resident_mode: bool,
     /// The tray icon exists (once per process — a re-spawn would park a second orb). Set on the resident-at-launch spawn or the first toggle-on; toggle-off leaves the icon until exit (v1 — despawn needs a service handle plumb-thru).
@@ -2667,8 +2669,8 @@ impl PhotonApp {
             if bg {
                 crate::platform::desktop_notify::set_window_visible(false);
             }
-            crate::platform::autostart::ensure_enrolled();
-            (bg, bg || crate::platform::autostart::background_desired())
+            // Whether this person wants Photon resident is the vault's to say, and its worker says it when the vault is open (adopt_launch_facts): nothing here waits for a vault.
+            (bg, bg)
         };
         #[cfg(target_os = "android")]
         let (start_in_background, resident_mode) = (false, false);
@@ -2696,7 +2698,7 @@ impl PhotonApp {
             wave_export_rx: None,
             // From the vault-open worker's read, never from the vault here: `adopt_launch_facts` moves it when the read lands.
             unattended_on: crate::storage::launch_unattended().unwrap_or(false),
-            launch_facts_seen: (None, None),
+            launch_facts_seen: (None, None, None),
             chrome: None,
             hit_counter: 0,
             zoom_saved_ru: 1.0,

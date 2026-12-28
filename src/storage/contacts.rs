@@ -1348,13 +1348,19 @@ pub fn read_message_rows(table: &[u8; 32], keys: &[RowKey], storage: &FlatStorag
     let t = std::time::Instant::now();
     let db = Db::open(storage).map_err(|e| StorageError::Vault(e.to_string()))?;
     timing.catalog += t.elapsed();
+    // The catalog is open (its log replayed), so the rows are read from the vault a page at a time: one turn of the vault's thread a page, not one a row.
+    // A row at a time, each read waited its own turn behind whatever else the vault was doing (2026-12-27: the walk a write had forced served one row a step, a tenth of a second each).
+    drop(db);
     let mut out = Vec::with_capacity(keys.len());
-    for (ts, _, pk) in keys {
+    let addrs: Vec<[u8; 32]> = keys.iter().map(|(_, _, pk)| rarangi::keys::row_addr(table, &pk.addr_bytes())).collect();
+    let mut read: Vec<Option<Vec<u8>>> = Vec::with_capacity(keys.len());
+    // Thirty-two rows a page: a page is one turn of the vault's thread, and every other reader waits out the turn in flight (pages of 128 held the thread that draws 34 to 223 ms a read while the rows loaded, 2026-12-27).
+    for page in addrs.chunks(1 << 5) {
         let t = std::time::Instant::now();
-        let bytes = db
-            .get_addr(&rarangi::keys::row_addr(table, &pk.addr_bytes()))
-            .map_err(|e| StorageError::Vault(e.to_string()))?;
+        read.extend(storage.read_addr_batch(page)?);
         timing.vault += t.elapsed();
+    }
+    for ((ts, _, pk), bytes) in keys.iter().zip(read) {
         let Some(bytes) = bytes else {
             continue;
         };

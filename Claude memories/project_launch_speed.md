@@ -1,0 +1,24 @@
+---
+name: project-launch-speed
+description: "Desktop launch 5.8 s to under 1 s (2026-12-27); what the vault's index walk costs, the warm read path, and the UI-thread vault calls that still stall a cold launch"
+metadata:
+  node_type: memory
+  type: project
+  originSessionId: 17b90e8e-8b1a-448e-8ac7-22b057e9a0d7
+  modified: 2026-12-27T23:27:16.201Z
+---
+
+Owner, 2026-12-27: with the handle in memory a launch should be "imperceptibly instant": settings and contacts (KB) read, window drawn, then avatars, then the rest; "names and avatars in under a second".
+
+Measured on the desktop (2 GiB vault, SATA SSD, btrfs): 5.8 s before, 0.96 s process start to the first frame with names and avatars, rows of 47 conversations in by 1.7 s, on a launch whose index is in the host's page cache.
+
+**Facts that cost hours to find:**
+- No vault write lands until the open's index walk ends (11.8k blocks, about 7,400 separate runs across the file, 4.3 s under O_DIRECT; reads in flight together gain nothing on this stack).
+- The page cache holds the index only until something evicts it: a cargo build does, a reboot does. A plain reload keeps it.
+- The UI thread still calls the vault in many places (`save_contact` in advance_protocol, `load_alias_list`, `core_edges`, `ckpt_tick`, the avatar probe, `refresh_reboot_capsule` reads). Each waits behind the turn in flight, and a write waits for the whole walk. On a cold launch that is seconds of a still window. This is [[feedback_render_never_touches_vault]] unmet, and [[project_core_view_split]] is its real fix.
+- A dev build is stripped: to see who waits, set `strip = "none"` in `[profile.dev]` for one build and log `Backtrace::force_capture()` from kete's `post` / `post_write` when the thread is `main`. Put it back.
+- `PERF: a tick took N ms (UI thread)` names the sections of any tick over 256 ms.
+
+**Open:** the cold launch (first after boot) needs either the index kept together on disk or the allocation state saved at commit, both manifestus design; window geometry is still restored after Ready, not before the window opens; ferros launch unmeasured; macOS has no `launch_ahead` path.
+
+**How to apply:** before touching launch order, pull `target/sl/local.log` and read the `PERF:` and `kete: vault walk finished` lines of the last launch; compare a reload with no build (warm) against one after a build (cold).

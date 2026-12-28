@@ -421,6 +421,7 @@ pub fn install_device_secret(secret: [u8; 32]) {
 /// What the screen shows about this device before anyone is attested, read from the device vault by a worker and held here so a draw never opens or waits on the vault: 0 not read yet, 1 no, 2 yes.
 static LAUNCH_BOUND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static LAUNCH_UNATTENDED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static LAUNCH_BACKGROUND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// The UI's wake for the moment the facts land; unset on Android, whose Choreographer ticks regardless.
 static LAUNCH_FACTS_WAKE: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
 
@@ -448,6 +449,12 @@ pub fn launch_unattended() -> Option<bool> {
     read_fact(&LAUNCH_UNATTENDED)
 }
 
+/// Does this person want Photon resident in the background (on unless they turned it off)? `None` until the vault's first open has read it.
+/// Until 2026-12-27 the app's constructor read it from the vault itself, so the window waited for the vault's open and its mirrors' resync: a tenth to seven tenths of a second before anything was on the screen.
+pub fn launch_background() -> Option<bool> {
+    read_fact(&LAUNCH_BACKGROUND)
+}
+
 pub(crate) fn note_launch_bound(bound: bool) {
     LAUNCH_BOUND.store(fact(bound), std::sync::atomic::Ordering::Release);
 }
@@ -462,7 +469,7 @@ pub fn on_launch_facts(wake: Box<dyn Fn() + Send>) {
     }
 }
 
-/// The app's launch holds the vault's walk until its opening reads are done (kete::hold_walks has the measurement); a tool that opens the vault never calls this and walks at once, as before.
+/// The app's launch holds the vault's walk until the resume's reads are in hand (kete::hold_walks has the measurements); a tool that opens the vault never calls this and walks at once, as before.
 pub fn hold_vault_walk() {
     #[cfg(not(target_os = "ferros"))]
     kete::hold_walks();
@@ -474,8 +481,15 @@ fn read_launch_facts() {
     let bound = device_binding::binding().is_some();
     let unattended = device_flag(UNATTENDED_FLAG);
     LAUNCH_UNATTENDED.store(fact(unattended), std::sync::atomic::Ordering::Release);
+    #[cfg(not(target_os = "android"))]
+    {
+        LAUNCH_BACKGROUND.store(fact(crate::platform::autostart::background_desired()), std::sync::atomic::Ordering::Release);
+        // The login item, written here where the vault is already open (it reads the same flag).
+        crate::platform::autostart::ensure_enrolled();
+    }
     note_launch_bound(bound);
-    // No session: nothing reads this vault until someone attests, so its walk (held by the app's launch, kete::hold_walks) goes now.
+    // No session: nothing reads this vault until someone attests, so its walk (held by the app's launch) goes now.
+    #[cfg(not(target_os = "ferros"))]
     if tohu::session().is_none() {
         if let Some(v) = device_vault_if_open() {
             v.walk();

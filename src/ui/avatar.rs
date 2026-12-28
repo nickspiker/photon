@@ -2344,6 +2344,21 @@ pub fn sync_avatar_bidirectional_from_seed(
     }
 }
 
+/// A friend's picture as this vault holds it, decoded: the plain form, else the pin-sealed one, whose name slot rides beside the pixels (the same pin).
+/// The one decode of a held copy, for the launch's worker (rows_load.rs) and the per-contact load (spawn_avatar_download_with).
+pub fn decode_held(bytes: &[u8], avatar_pin: &[u8; 64]) -> (Option<Vec<u8>>, Option<String>) {
+    if let Some((_, px)) = crate::ui::avatar_scoped::decode_avatar_plaintext(bytes) {
+        return (Some(px), None);
+    }
+    if *avatar_pin == [0u8; 64] {
+        return (None, None);
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&avatar_pin[..32]);
+    let name = avatar_name_with_key(bytes, &key);
+    (load_avatar_from_bytes_with_key(bytes, &key).map(|(_, px)| px), name)
+}
+
 /// Result of a background avatar download. `owner` = the contact's handle_proof, or `None` for our OWN device avatar (the FGTW-recovery path).
 pub struct AvatarDownloadResult {
     pub owner: Option<[u8; 32]>,

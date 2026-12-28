@@ -3215,9 +3215,22 @@ impl FluorApp<Px> for PhotonApp {
             };
         }
         let now = Instant::now();
+        // What each section had cost before this tick, for the one line a slow tick writes (below, beside the tick profile).
+        let prof_before = self.tick_prof.clone();
         let mut needs_redraw = false;
         if self.poll_resume_vault() {
-            { needs_redraw = true; self.core.note_redraw(); }
+            // THE LIST FIRST (the owner, 2026-12-27: contacts, then draw, then the rest): the resume just put the people and their faces in place, and the frame that shows them goes out before this tick's other work, which measured three tenths of a second ahead of it.
+            // The wake brings the tick that does that work.
+            self.core.note_redraw();
+            self.core.mark_dirty();
+            if let Some(w) = self.core.event_proxy.as_ref() {
+                super::wake_ui(w);
+            }
+            return true;
+        }
+        if !self.core.fleet_refresh_owed.is_empty() {
+            let hps = std::mem::take(&mut self.core.fleet_refresh_owed);
+            self.core.spawn_contact_fleet_refresh(hps);
         }
         if self.adopt_launch_facts() {
             { needs_redraw = true; self.core.note_redraw(); }
@@ -4060,6 +4073,16 @@ impl FluorApp<Px> for PhotonApp {
         }
 
         // REDRAW-STORM REPORT (2026-09-10, Nick's phone at 100% CPU on Ready with nothing on screen moving): once per five seconds, only when more than thirty dirty ticks a second went by, name the lines that asked for them (`RedrawAsk`: each a file and line).
+        // A SLOW TICK NAMES ITSELF: the thread that draws stood still this long, and these sections are where (a section with no timer of its own shows as the remainder).
+        // Until 2026-12-27 only the sections with a timer could say so, and a vault write waiting out the vault's walk in one without stopped the screen for seven seconds with no line naming it.
+        let tick_ms = now.elapsed().as_secs_f32() * 1000.;
+        if tick_ms >= (1 << 8) as f32 {
+            let parts: Vec<String> = self.tick_prof.iter().filter_map(|(l, t)| {
+                let was = prof_before.iter().find(|(b, _)| b == l).map_or(0., |(_, t)| *t);
+                (*t - was >= (1 << 4) as f32).then(|| format!("{} {:.0}", l, *t - was))
+            }).collect();
+            crate::logf!("PERF: a tick took {} ms (UI thread): {}", tick_ms as u32, parts.join(", "));
+        }
         {
             self.tick_stat_n += 1;
             if needs_redraw {
@@ -5037,6 +5060,22 @@ impl PhotonApp {
                 let device_secret = *kp.secret.as_bytes();
                 // open_session_vault = the ONE device vault via the shared registry: query_resume below spawns the attest worker, which opens this same vault — a second independent engine racing this one is how the vault corruption happened (stale engine committed over the live one's blocks → seal verification failed at every subsequent open).
                 // Phase-timed (the PERF summary below): everything in this arm runs on the UI thread BEFORE the first Ready frame, and the field measured ~1.2s of it with no line naming the eater — the timers make the next boot log ground truth.
+                // The worker the launch started ahead (resume_ahead), when it was started for exactly this session, this device and these ids: its handle is polled as the one spawned below would be.
+                #[cfg(not(any(target_os = "android", target_os = "ferros")))]
+                if let Some(ahead) = RESUME_AHEAD.lock().ok().and_then(|mut g| g.take()) {
+                    if ahead.identity_seed == remembered.identity_seed && ahead.device_secret == device_secret && ahead.pids == self.core.resume_pids() {
+                        if let (Ok(mut g), Some(w)) = (RESUME_AHEAD_WAKE.lock(), self.core.event_proxy.clone()) {
+                            *g = Some(Box::new(move || super::wake_ui(&w)));
+                        }
+                        self.core.resume_vault_rx = Some((ahead.rx, Some(remembered), ahead.t_boot));
+                        crate::log("RESUME: vault opening off the UI thread, begun at the launch");
+                        self.show_opening();
+                        // The worker may have handed over before the wake was set: the tick after this init polls it.
+                        self.core.mark_dirty();
+                        return;
+                    }
+                    crate::log("RESUME: the worker begun at the launch was for another session or device; starting one for this");
+                }
                 let t_boot = std::time::Instant::now();
                 // THE VAULT OPENS OFF THE UI THREAD (field 2026-09-12, Nick's note "persistent photon isn't responding nag": Android's input dispatcher waited 5001 ms for the focus event while the main thread sat in this open — 3.7 s of a 5.1 s resume, grown with the kept waves; nothing ever stalls to a person, the OS counts it). A worker opens the vault and sends the handle back; `poll_resume_vault` finishes the resume on the tick it lands, and the launch screen keeps consuming input meanwhile.
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -5085,6 +5124,57 @@ impl PhotonApp {
     }
 }
 
+/// THE RESUME'S VAULT WORKER, STARTED AHEAD: what `core_init` would spawn for a remembered session, begun by the launch the moment the root is named, so the vault's open and the contacts' read run beside the window's opening and the network's start.
+/// Held with what it was started for (the identity seed and the ids each conversation derives from); `core_init` takes it only when those are exactly what it would have started with, and starts its own otherwise.
+#[cfg(not(any(target_os = "android", target_os = "ferros")))]
+static RESUME_AHEAD: std::sync::Mutex<Option<ResumeAhead>> = std::sync::Mutex::new(None);
+/// How the worker started ahead wakes the screen, once `core_init` has a screen to wake.
+#[cfg(not(any(target_os = "android", target_os = "ferros")))]
+static RESUME_AHEAD_WAKE: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
+
+#[cfg(not(any(target_os = "android", target_os = "ferros")))]
+struct ResumeAhead {
+    identity_seed: [u8; 32],
+    device_secret: [u8; 32],
+    pids: super::rows_load::ResumePids,
+    t_boot: std::time::Instant,
+    rx: std::sync::mpsc::Receiver<Result<super::rows_load::ResumeOpened, crate::storage::StorageError>>,
+}
+
+/// Start the resume's vault worker now, for the session this boot remembers; nothing when there is none (the attest screen, or the reboot capsule `core_init` opens).
+/// Called by the launch with the device's keypair, from the root's selection (fingerprint.rs, launch_ahead).
+#[cfg(not(any(target_os = "android", target_os = "ferros")))]
+pub fn resume_ahead(kp: &crate::network::fgtw::Keypair) {
+    let Some(remembered) = tohu::session() else { return };
+    let device_secret = *kp.secret.as_bytes();
+    let pids = super::rows_load::ResumePids {
+        handle_proof: remembered.handle_proof,
+        own: Some(crate::crypto::clutch::identity_party_id(&remembered.identity_seed)),
+        sibling: Some(crate::crypto::clutch::sibling_party_id(kp.public.as_bytes())),
+    };
+    let t_boot = std::time::Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (identity_seed, vault_seed) = (remembered.identity_seed, remembered.vault_seed);
+    let spawned = std::thread::Builder::new().name("vault-open".into()).spawn(move || {
+        crate::storage::blob_init_names(&identity_seed);
+        let key_root = crate::storage::key_root_for(&identity_seed, &vault_seed);
+        let opened = super::rows_load::open_and_load_contacts(crate::storage::open_session_vault(identity_seed, key_root, device_secret), &pids, t_boot);
+        crate::log_err!(tx.send(opened), "the opened vault to the UI thread");
+        if let Ok(g) = RESUME_AHEAD_WAKE.lock() {
+            if let Some(wake) = g.as_ref() {
+                wake();
+            }
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        log_device_plate();
+    });
+    if spawned.is_ok() {
+        if let Ok(mut g) = RESUME_AHEAD.lock() {
+            *g = Some(ResumeAhead { identity_seed, device_secret, pids, t_boot, rx });
+        }
+    }
+}
+
 /// The TPM plate (tohu/docs/oracle-hardening.md): logged beside the machine-id root, nothing derives from it yet; a BLAKE3 prefix only.
 /// The chip takes up to a second to derive the endorsement key and answers one caller at a time, so this runs behind the vault's salt read, never beside it (2026-12-27: the launch's open waited two seconds on the chip behind this line).
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -5126,7 +5216,7 @@ impl PhotonApp {
                         match opened {
                     Ok(opened) => {
                         // The vault worker opened the vault and read the contacts, the siblings and each conversation's summary (its durable state and newest visible row) off this thread; the rows themselves load after Ready.
-                        let super::rows_load::ResumeOpened { storage: s, contacts: loaded_contacts, siblings: loaded_siblings, conversations: loaded_convs, group_heads, chains: loaded_chains, molecules: loaded_molecules, molecule_locals: mut loaded_locals, offers: loaded_offers, ms_open, ms_contacts, ms_summaries } = opened;
+                        let super::rows_load::ResumeOpened { storage: s, contacts: loaded_contacts, siblings: loaded_siblings, conversations: loaded_convs, group_heads, chains: loaded_chains, molecules: loaded_molecules, molecule_locals: mut loaded_locals, offers: loaded_offers, avatars: loaded_avatars, avatar_held, ms_open, ms_contacts, ms_summaries } = opened;
                         // The rows are in hand: the values still under an older key re-seal under the domain key from here, never ahead of the first Ready screen (2026-12-02).
                         crate::storage::spawn_domain_key_conversion(s.clone());
                         // Preserve any IN-FLIGHT ceremony round across this reload. CLUTCH keypairs/slots are ephemeral scratch, so a wholesale reload from disk wipes a live round — and a warm resume (Android foregrounds constantly) then trips the keygen sweep into minting a DIVERGENT round the peer never agreed to. That is exactly what stranded the relay ceremony: the slow relay round-trip outlived the keys, the peer's KEM came back addressed to keys we'd already discarded, and it was dropped as "old keys". Re-key must be deliberate on real failure — never a side effect of a lifecycle event. Snapshot rounds that are still FRESH by eagle time (a genuinely stale one is let go, to be re-keyed cleanly) and restore them after the reload.
@@ -5191,7 +5281,24 @@ impl PhotonApp {
                         if !loaded_siblings.is_empty() {
                             crate::logf!("SIBLING: loaded {} sibling(s) from local vault on resume", loaded_siblings.len());
                         }
+                        // THE FACES the worker decoded go to the same drain every avatar load ends in, and each friend is marked as the per-contact load would have marked it, so the sweep starts no second read of a picture already here.
+                        for a in loaded_avatars {
+                            let Some(c) = a.owner.and_then(|hp| self.core.contacts.iter().find(|c| !c.is_sibling && c.handle_proof == hp)) else { continue };
+                            let hp = c.handle_proof;
+                            if c.device_key().filter(|_| c.card_claim.is_none()).is_some() {
+                                self.core.avatar_dl_started.insert(hp);
+                            } else {
+                                self.core.avatar_local_started.insert(hp);
+                            }
+                            crate::log_err!(self.core.avatar_dl_tx.send(a), "a held avatar to the drain");
+                        }
                         self.core.contacts.extend(loaded_siblings);
+                        // Installed now, so the first frame of the list is drawn with its faces.
+                        self.drain_avatar_downloads();
+                        // After the drain, which forgets the sweep's probes at every install: what the worker saw the vault hold is the probe's answer for each contact.
+                        for (hh, held) in avatar_held {
+                            self.avatar_probe_cache.insert(hh, held);
+                        }
                         // CONTACTS FIRST (the owner 2026-11-20: "load the contacts first, then show it, then avatars, then show it", messages after): each conversation arrives with its durable state and its newest visible row, which is what the list draws and sorts by, and its stored rows load after Ready off this thread (rows_load.rs).
                         // A conversation already held and hydrated (a warm resume) keeps its RAM, which is ahead of the vault; any other waits for its rows.
                         for conv in loaded_convs {
@@ -5332,7 +5439,8 @@ impl PhotonApp {
                         }
                         hps.sort_unstable();
                         hps.dedup();
-                        self.core.spawn_contact_fleet_refresh(hps);
+                        // Owed to the next tick, after the frame that shows the list (fleet_refresh_owed).
+                        self.core.fleet_refresh_owed = hps;
                         // The members of our groups we never friended fold too: their devices live in RAM only (molecules.rs fold_molecule_members).
                         self.core.fold_molecule_members("resume load");
                         let ms_chains = t_phase.elapsed().as_millis();
@@ -5447,11 +5555,23 @@ impl PhotonApp {
 
     /// The launch facts the vault-open worker read (storage `launch_bound`, `launch_unattended`): true on the tick they land or move, when a frame is owed.
     pub(super) fn adopt_launch_facts(&mut self) -> bool {
-        let now = (crate::storage::launch_bound(), crate::storage::launch_unattended());
+        let now = (crate::storage::launch_bound(), crate::storage::launch_unattended(), crate::storage::launch_background());
         if now == self.launch_facts_seen {
             return false;
         }
         self.launch_facts_seen = now;
+        // Resident unless they turned it off; a launch told to start in the background is resident whatever the flag says, as before.
+        #[cfg(not(target_os = "android"))]
+        if let Some(on) = now.2 {
+            self.resident_mode = self.start_in_background || on;
+            // The orb parks next to the clock the moment the wish is known (init parks it only for a launch told to start in the background).
+            if self.resident_mode && !self.tray_spawned {
+                if let Some(proxy) = self.core.event_proxy.clone() {
+                    crate::platform::tray::spawn(proxy);
+                    self.tray_spawned = true;
+                }
+            }
+        }
         if let Some(on) = now.1 {
             self.unattended_on = on;
             if let Some(cb) = self.settings_unattended_check.as_mut() {
@@ -5476,6 +5596,12 @@ impl PhotonApp {
         };
         let (_, remembered, t_boot) = self.core.resume_vault_rx.take().unwrap();
         self.finish_resume_load(remembered, opened, t_boot);
+        // THE RESUME'S READS ARE IN HAND: the vault's walk, held from the launch, goes from here between requests.
+        // Beside them it made every read wait out a step, four seconds of a five second launch; no write lands until it ends, so it starts the moment the list can be drawn (2026-12-27).
+        #[cfg(not(target_os = "ferros"))]
+        if let Some(s) = self.core.storage.as_ref() {
+            s.walk();
+        }
         true
     }
 }

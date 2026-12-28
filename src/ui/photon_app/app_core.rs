@@ -527,6 +527,8 @@ pub struct Core {
     pub(super) avatar_dl_started: crate::linear_map::SortedSet<[u8; 32]>,
     /// Handles whose held copy alone was read this session (`spawn_avatar_download_with` for a contact with no device key yet): the whole fetch still runs once a device is known.
     pub(super) avatar_local_started: crate::linear_map::SortedSet<[u8; 32]>,
+    /// The fleets a resume owes a refold (every contact's, and ours on a session), held for the tick after the one that put the list on the screen: asking each contact's devices signs a frame apiece, a fifth of a second for two dozen people, and the list is drawn before it (the owner, 2026-12-27).
+    pub(super) fleet_refresh_owed: Vec<[u8; 32]>,
     /// Mutual peers we've sent a direct P2P AvatarRequest to, mapped to the eagle-time we sent it. The per-tick sweep asks each mutual peer once, then — if no AvatarResponse has installed an avatar within `AVATAR_P2P_FALLBACK_OSC` — falls back to FGTW. So a friend's avatar comes from the friend first, and FGTW only covers the case where the friend is offline or avatar-less.
     pub(super) avatar_req_pending: crate::linear_map::LinearMap<[u8; 32], i64>,
     /// Friends whose picture we asked our siblings for this session (want_avatar_from_siblings): once each.
@@ -994,6 +996,7 @@ impl Core {
             },
             avatar_dl_started: crate::linear_map::SortedSet::new(),
             avatar_local_started: crate::linear_map::SortedSet::new(),
+            fleet_refresh_owed: Vec::new(),
             avatar_req_pending: crate::linear_map::LinearMap::new(),
             avatar_want_sent: crate::linear_map::SortedSet::new(),
             era_index_seen: crate::linear_map::LinearMap::new(),

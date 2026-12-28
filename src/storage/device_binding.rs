@@ -60,6 +60,11 @@ pub fn bind(handle_proof: &[u8; 32]) {
     let mut value = [0u8; 33];
     value[0] = V1_TAG;
     value[1..].copy_from_slice(&proof_key(handle_proof));
+    // Already the marker: nothing to write. Every attest calls this, a resume's too, on the UI thread, and a write is what waits for the vault's whole walk (2026-12-27: the screen stood still six seconds after the list appeared).
+    if vault.read_device(ENTRY).ok().flatten().is_some_and(|held| held.as_slice() == value.as_slice()) {
+        crate::storage::note_launch_bound(true);
+        return;
+    }
     if let Err(e) = vault.write_device(ENTRY, &value) {
         crate::logf!("BINDING: marker write failed: {}", e);
     } else {

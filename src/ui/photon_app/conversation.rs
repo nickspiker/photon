@@ -1594,22 +1594,7 @@ impl super::app_core::Core {
                 .ok()
                 .flatten();
             // The friend's PREFERRED NAME rides the pinned VSF beside the pixels (same pin) — collected wherever we decode that form so the drain can adopt it into published_name.
-            let mut peer_name: Option<String> = None;
-            let held_px = cached.as_ref().and_then(|bytes| {
-                crate::ui::avatar_scoped::decode_avatar_plaintext(bytes)
-                    .map(|(_, px)| px)
-                    .or_else(|| {
-                        (avatar_pin != [0u8; 64])
-                            .then(|| {
-                                let mut key = [0u8; 32];
-                                key.copy_from_slice(&avatar_pin[..32]);
-                                peer_name = crate::ui::avatar::avatar_name_with_key(bytes, &key);
-                                crate::ui::avatar::load_avatar_from_bytes_with_key(bytes, &key)
-                                    .map(|(_, px)| px)
-                            })
-                            .flatten()
-                    })
-            });
+            let (held_px, mut peer_name) = cached.as_ref().map(|bytes| crate::ui::avatar::decode_held(bytes, &avatar_pin)).unwrap_or((None, None));
             // Scoped blob (docs/scoped-blobs.md): our private slot names the ciphertext and carries its key; only a signed, publisher-pinned, non-rollback object is accepted (avatar_scoped::fetch_pinned).
             let scoped = || {
                 scoped_kek
@@ -1641,7 +1626,7 @@ impl super::app_core::Core {
             crate::log_err!(tx.send(crate::ui::avatar::AvatarDownloadResult {
                 owner: Some(hp),
                 pixels,
-                name: peer_name,
+                name: peer_name.take(),
             }), "the fetched avatar to the UI thread");
             #[cfg(not(target_os = "android"))]
             if let Some(p) = proxy.as_ref() {

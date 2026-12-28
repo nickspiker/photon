@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 const ROWS_PAGE: usize = 1 << 7;
 
 /// The ids the vault worker derives each conversation from (the same derivation `conv_mut_of` uses): a friend's conversation is ours by our identity party id, a sibling's by this device's sibling party id.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct ResumePids {
     pub handle_proof: [u8; 32],
     pub own: Option<[u8; 32]>,
@@ -42,6 +42,10 @@ pub(super) struct ResumeOpened {
     /// Each group's local part, where the vault holds one that reads.
     pub molecule_locals: Vec<(crate::types::molecule::MoleculeId, crate::storage::molecule::MoleculeLocal)>,
     pub offers: Vec<crate::storage::molecule::BondOffer>,
+    /// Each friend's held picture, decoded: read in one turn of the vault beside the contacts and decoded a thread each, so the first frame of the list has its faces (the owner, 2026-12-27: names and avatars in under a second).
+    pub avatars: Vec<crate::ui::avatar::AvatarDownloadResult>,
+    /// Whether the vault holds a picture for each contact, by handle hash: what the avatar sweep's probe would read on the UI thread, one read a contact, each waiting behind the row loader's pages (34 to 223 ms apiece on 2026-12-27).
+    pub avatar_held: Vec<([u8; 32], bool)>,
     pub ms_open: u128,
     pub ms_contacts: u128,
     pub ms_summaries: u128,
@@ -56,6 +60,7 @@ pub(super) fn open_and_load_contacts(opened: Result<Arc<FlatStorage>, StorageErr
     let siblings = crate::storage::contacts::load_all_siblings(pids.handle_proof, &s);
     let ms_contacts = t.elapsed().as_millis();
     let t = Instant::now();
+    let (avatars, avatar_held) = held_avatars(&contacts, &s);
     let mut conversations: Vec<Conversation> = Vec::new();
     for c in contacts.iter().chain(siblings.iter()) {
         let Some(us) = (if c.is_sibling { pids.sibling } else { pids.own }) else {
@@ -100,7 +105,31 @@ pub(super) fn open_and_load_contacts(opened: Result<Arc<FlatStorage>, StorageErr
     let molecule_locals = molecules.iter().filter_map(|m| crate::storage::molecule::load_molecule_local(&m.0, &s).ok().map(|l| (m.0, l))).collect();
     let offers = crate::storage::molecule::load_all_offers(&s);
     let ms_summaries = t.elapsed().as_millis();
-    Ok(ResumeOpened { storage: s, contacts, siblings, conversations, group_heads, chains, molecules, molecule_locals, offers, ms_open, ms_contacts, ms_summaries })
+    Ok(ResumeOpened { storage: s, contacts, siblings, conversations, group_heads, chains, molecules, molecule_locals, offers, avatars, avatar_held, ms_open, ms_contacts, ms_summaries })
+}
+
+/// Every friend's held picture: the vault read once for all of them, then each decoded on a thread of its own (an AV1 still of 256 a side).
+/// A friend with none held, or whose copy does not decode, is left to the per-contact load, which knows where else to look.
+fn held_avatars(contacts: &[Contact], s: &FlatStorage) -> (Vec<crate::ui::avatar::AvatarDownloadResult>, Vec<([u8; 32], bool)>) {
+    let addrs: Vec<[u8; 32]> = contacts.iter().map(|c| crate::storage::vault_key("avatar", &c.handle_hash)).collect();
+    // One value that does not open fails the whole batch; then each is read alone and that one is simply not held.
+    let held = s.read_addr_batch(&addrs).unwrap_or_else(|_| addrs.iter().map(|a| s.read_addr(a).ok().flatten()).collect());
+    let presence: Vec<([u8; 32], bool)> = contacts.iter().zip(held.iter()).map(|(c, bytes)| (c.handle_hash, bytes.is_some())).collect();
+    let decoded = std::thread::scope(|scope| {
+        let jobs: Vec<_> = contacts
+            .iter()
+            .zip(held.iter())
+            .filter_map(|(c, bytes)| bytes.as_ref().map(|b| (c, b)))
+            .map(|(c, bytes)| {
+                scope.spawn(move || {
+                    let (pixels, name) = crate::ui::avatar::decode_held(bytes, &c.avatar_pin);
+                    pixels.map(|px| crate::ui::avatar::AvatarDownloadResult { owner: Some(c.handle_proof), pixels: Some(px), name })
+                })
+            })
+            .collect();
+        jobs.into_iter().filter_map(|j| j.join().ok().flatten()).collect()
+    });
+    (decoded, presence)
 }
 
 /// The newest visible row's time in a row set: the contact list's sort key.
@@ -238,8 +267,6 @@ impl PhotonApp {
     pub(super) fn start_rows_load(&mut self, ids: Vec<ConversationId>) {
         let Some(storage) = self.core.storage.clone() else { return };
         if ids.is_empty() {
-            // No rows to wait for: the opening reads are done here (rows_all_landed, the same edge).
-            storage.walk();
             return;
         }
         let (ask_tx, ask_rx) = mpsc::channel();
@@ -519,11 +546,6 @@ impl PhotonApp {
     /// The last conversation's rows landed: the PERF line, then the sweeps that are about every row at once.
     fn rows_all_landed(&mut self) {
         let Some(load) = self.core.rows_load.take() else { return };
-        // THE OPENING READS ARE DONE: the vault's walk, held from the launch (core_init), goes from here between requests.
-        // Stepping beside them it made every read of the launch wait out a step: four seconds of a five second launch (2026-12-27; kete::hold_walks).
-        if let Some(s) = self.core.storage.as_ref() {
-            s.walk();
-        }
         let t = &load.timing;
         let ms = |d: Duration| d.as_millis();
         let read = t.catalog + t.vault + t.decode + t.build;

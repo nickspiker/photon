@@ -1941,14 +1941,22 @@ impl super::app_core::Core {
     }
 
     /// Persist the chain we hold for OUR fleet to the vault (`fleet_chain`), so a device that cannot reach the seed still serves its fleet's chain after a relaunch.
+    /// OFF THE UI THREAD, AND ONLY A CHAIN THE VAULT DOES NOT HOLD (2026-12-27): every fold adopted at a launch came here and wrote the chain it had just read, and that write waited on the thread that draws for the vault's whole walk, seven seconds with the window still.
+    /// The thread reads the held chain itself, so two stores close together both leave the newest chain in the vault whichever runs last.
     pub(super) fn fleet_chain_store(&self) {
-        let (Some(storage), Some(session)) = (self.storage.as_ref(), self.session.as_ref()) else { return };
-        let Some(chain) = crate::network::fgtw::fleet::held_chain(&session.handle_proof) else { return };
-        let Ok(bytes) = chain.to_vsf_bytes() else { return };
+        let (Some(storage), Some(session)) = (self.storage.as_ref().cloned(), self.session.as_ref()) else { return };
+        let hp = session.handle_proof;
         let addr = crate::storage::vault_key("fleet_chain", &session.identity_seed);
-        if let Err(e) = storage.write_addr(&addr, &bytes) {
-            crate::logf!("FLEET: chain store failed: {}", e);
-        }
+        crate::log_err!(std::thread::Builder::new().name("fleet-chain-store".into()).spawn(move || {
+            let Some(chain) = crate::network::fgtw::fleet::held_chain(&hp) else { return };
+            let Ok(bytes) = chain.to_vsf_bytes() else { return };
+            if matches!(storage.read_addr(&addr), Ok(Some(held)) if held == bytes) {
+                return;
+            }
+            if let Err(e) = storage.write_addr(&addr, &bytes) {
+                crate::logf!("FLEET: chain store failed: {}", e);
+            }
+        }), "the fleet chain store's thread");
     }
 
     /// Load our fleet's chain from the vault into the held set (attest/resume), before the first refresh asks the seed — so the seed being down is not a dark fleet.

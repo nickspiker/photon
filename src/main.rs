@@ -242,16 +242,13 @@ fn main() {
         }
     }
 
-    // The vault's walk waits for the edge this launch's reads are done (rows_load.rs, rows_all_landed), or for the launch facts when there is no session to read for (storage, read_launch_facts); said before the root's selection, which opens the vault.
+    // The vault's walk waits for the resume's reads (driver.rs, poll_resume_vault), or for the launch facts when there is no session to read for; said before the root's selection, which starts the vault's open.
     photon_messenger::storage::hold_vault_walk();
 
     // The device root, named once the instance lock is ours and before anything derives from it (docs/lifecycle.md, "The move to papers").
     #[cfg(not(target_os = "android"))]
     photon_messenger::network::fgtw::select_desktop_root();
 
-    // The device's keys derive beside the window's opening, from the root just named.
-    #[cfg(not(target_os = "android"))]
-    photon_messenger::network::fgtw::fingerprint::derive_device_keys_ahead();
     // Hand off to fluor's host. PhotonApp::new() is parameterless: the host hands us the event-loop proxy via FluorApp::set_event_proxy and the initial viewport via FluorApp::init, so there's nothing to thread thru up-front.
     #[cfg(all(unix, not(target_os = "android")))]
     {

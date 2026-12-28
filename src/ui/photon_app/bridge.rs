@@ -1028,18 +1028,26 @@ impl PhotonApp {
         let Some(vault) = crate::storage::device_vault() else {
             return;
         };
+        // Off the UI thread, both ways: a vault write waits for the vault's walk at a launch, and this runs in the attest's result, on the thread that draws.
         if super::app_core::Core::unattended_enabled() {
-            if let Some(session) = self.core.session.as_ref() {
-                let stored = tohu::seal_reboot_capsule(session)
-                    .map_err(|e| e.to_string())
-                    .and_then(|bytes| vault.write_device(Self::REBOOT_CAPSULE_ENTRY, &bytes).map_err(|e| e.to_string()));
-                match stored {
-                    Ok(()) => crate::log("UNATTENDED: reboot capsule refreshed (device-bound; opens only on this hardware)"),
-                    Err(e) => crate::logf!("UNATTENDED: reboot capsule write failed: {}", e),
-                }
+            if let Some(session) = self.core.session {
+                let spawned = std::thread::Builder::new().name("reboot-capsule".into()).spawn(move || {
+                    let stored = tohu::seal_reboot_capsule(&session)
+                        .map_err(|e| e.to_string())
+                        .and_then(|bytes| vault.write_device(Self::REBOOT_CAPSULE_ENTRY, &bytes).map_err(|e| e.to_string()));
+                    match stored {
+                        Ok(()) => crate::log("UNATTENDED: reboot capsule refreshed (device-bound; opens only on this hardware)"),
+                        Err(e) => crate::logf!("UNATTENDED: reboot capsule write failed: {}", e),
+                    }
+                });
+                crate::log_err!(spawned.map(|_| ()), "the reboot capsule's thread");
             }
-        } else {
-            crate::log_err!(vault.delete_device(Self::REBOOT_CAPSULE_ENTRY), "the reboot capsule removal");
+        } else if vault.read_device(Self::REBOOT_CAPSULE_ENTRY).ok().flatten().is_some() {
+            // Only a capsule that is there is removed: with none held there is nothing to write.
+            let spawned = std::thread::Builder::new().name("reboot-capsule".into()).spawn(move || {
+                crate::log_err!(vault.delete_device(Self::REBOOT_CAPSULE_ENTRY), "the reboot capsule removal");
+            });
+            crate::log_err!(spawned.map(|_| ()), "the reboot capsule's thread");
         }
     }
 }

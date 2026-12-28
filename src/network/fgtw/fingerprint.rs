@@ -17,19 +17,26 @@ pub use fgtw::keys::Keypair;
 #[cfg(not(target_os = "android"))]
 static DEVICE_KEYS: std::sync::Mutex<Option<std::thread::JoinHandle<(Keypair, super::fleet::SigningBundle)>>> = std::sync::Mutex::new(None);
 
-/// Start deriving the device's keys; called once, after the root's selection, which the fingerprint reads.
+/// EVERYTHING THE LAUNCH CAN START FROM THE ROOT'S BYTES, started the moment the selection has them in hand, and the chip not asked again.
+/// On the papers each ask for the fingerprint is a round trip to the chip, a tenth of a second or more, and the chip answers one caller at a time: until 2026-12-27 the launch asked four times (the selection, the vault's secret, the device keys, the resume), two of them on the thread that opens the window.
+/// From these bytes: the device secret installed (which starts the vault's first open on its worker), the signing bundle on a thread of its own, and a remembered session's vault worker (driver.rs, resume_ahead).
 #[cfg(not(target_os = "android"))]
-pub fn derive_device_keys_ahead() {
-    let spawned = std::thread::Builder::new().name("device-keys".into()).spawn(|| {
-        let fingerprint = get_machine_fingerprint().expect("device-key derivation: machine fingerprint unavailable");
-        (derive_device_keypair(&fingerprint), super::fleet::SigningBundle::derive(&fingerprint))
+fn launch_ahead(root: &[u8]) {
+    let kp = derive_device_keypair(root);
+    crate::storage::install_device_secret(*kp.secret.as_bytes());
+    #[cfg(not(target_os = "ferros"))]
+    crate::ui::photon_app::resume_ahead(&kp);
+    let fingerprint = root.to_vec();
+    let spawned = std::thread::Builder::new().name("device-keys".into()).spawn(move || {
+        let bundle = super::fleet::SigningBundle::derive(&fingerprint);
+        (kp, bundle)
     });
     if let (Ok(handle), Ok(mut g)) = (spawned, DEVICE_KEYS.lock()) {
         *g = Some(handle);
     }
 }
 
-/// The keys [`derive_device_keys_ahead`] started on, waited for if they are still deriving; nothing when it was never called or its thread died, and the caller derives them itself.
+/// The keys [`launch_ahead`] started on, waited for if they are still deriving; nothing when it was never called or its thread died, and the caller derives them itself.
 #[cfg(not(target_os = "android"))]
 pub fn device_keys_ahead() -> Option<(Keypair, super::fleet::SigningBundle)> {
     DEVICE_KEYS.lock().ok()?.take()?.join().ok()
@@ -129,6 +136,7 @@ pub fn select_desktop_root() {
             }
             crate::logf!("ROOT: no papers on this machine ({}); the device stays on the machine identity, added by proximity only", e);
             desktop_select_root(DesktopRoot::Legacy);
+            launch_ahead(&legacy);
             return;
         }
     };
@@ -137,6 +145,8 @@ pub fn select_desktop_root() {
     // Whichever root this process runs on, the census keeps the other root's ring too: only the move discards a ring, thru kete (Leviathan, 2026-11-24: its papers vault was gone and it ran as its retired machine key; a census that kept the running root's ring alone deletes the other).
     // DESKTOP ROOT CONVERSION PIN, MIGRATION-EXPIRES: 2027-02-01.
     crate::storage::census_also_keep(tohu::device::device_secret_from(if on_legacy && !on_papers { &papers } else { &legacy }));
+    // The bytes of the root this process will run on, kept for the launch's threads before the two roots move into what is owed.
+    let running = if on_legacy && !on_papers { legacy.clone() } else { papers.clone() };
     let root = if on_legacy && !on_papers {
         crate::log("ROOT: this device's vault is under the machine identity — running as that device until the session moves it onto the papers");
         note_owed(Owed::Convert { legacy, new: papers });
@@ -152,7 +162,10 @@ pub fn select_desktop_root() {
     };
     if !desktop_select_root(root) {
         crate::log("ROOT: a root was already named in this process before the selection; the device keeps that one");
+        return;
     }
+    // The root this process runs on is in hand: the launch goes on from these bytes.
+    launch_ahead(&running);
 }
 
 /// No selection on other platforms: Android selects at service start (jni_android.rs), macOS has no papers yet.
