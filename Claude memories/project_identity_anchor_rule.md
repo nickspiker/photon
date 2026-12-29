@@ -1,6 +1,6 @@
 ---
 name: project-identity-anchor-rule
-description: DECIDED 2026-12-14: plate required to mint, an identity keeps at least one anchored member, unplated devices may join; ferros is its own kind, exempt from plate and papers; nothing built
+description: "DECIDED 2026-12-14: plate required to mint, an identity keeps at least one anchored member, unplated devices may join; ferros is its own kind, exempt from plate and papers; plate at every modify BUILT 2026-12-23 (op v5)"
 metadata:
   type: project
 ---

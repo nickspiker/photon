@@ -1,6 +1,6 @@
 ---
 name: project-fleet-key-split-2026-12-13
-description: 2026-12-13/14: the owner's identity space is sealed under fleet key f1bbedcb, which no device found so far still holds; the person key is unreachable; Pro (ferros) waits for its identity; cause of the loss not convicted
+description: "2026-12-13/14: the owner identity space was sealed under a fleet key no device held; HEALED on the desktop 12-14 by deriving the person key; likely cause noted 12-21 (not proven); MacBook RustDesk updated 12-22; Pro under ferros still to settle"
 metadata:
   type: project
 ---

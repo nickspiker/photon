@@ -1,6 +1,6 @@
 ---
 name: project-multimonitor-status
-description: "fluor multi-monitor phases A/B/C-core shipped; macOS real-test FAILED (window vanishes on cross-monitor drag, pinned); Linux black-taskbar = Muffin unredirect, gsettings workaround on dev box"
+description: "fluor multi-monitor: phases A/B/C-core shipped; macOS real test FAILED 2026-07-25 (window vanishes on cross-monitor drag, pinned); Linux screen-change fix 2026-10-22 and macOS display-change rebuild 2026-12-24 both unverified on hardware; Windows unbuilt"
 metadata: 
   node_type: memory
   type: project

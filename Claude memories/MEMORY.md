@@ -2,182 +2,151 @@
 Hooks are reminders; read the topic file before acting on one.
 
 ## Hard rules / feedback
-- [bootstrap is the last resort](feedback_bootstrap_last_resort.md) — HARD: everything from peers; fgtw.org only when no LAN broadcast AND no WAN peer answers, or a first attest
-- [no branches](feedback_no_branches.md) — HARD: every repo one straight line; land or bundle+delete, no lingering worktrees
-- [add/remove device flow](feedback_add_device_confirm_first.md) — HARD: add: handle once, "sure?" only if taken, broadcast heard only by an open Fleet page, never a UI line offering fgtw.org; remove: handle typed, unbind, fleet told at once, Photon nuked
-- [sweeps 5 stops under](feedback_sweeps_5_stops.md) — HARD: every wave sweep peaks 5 stops under full scale (overlay skips the output pad)
-- [answer, don't act](feedback_answer_dont_act.md) — a question gets an answer and a stop, never an action
+- [bootstrap is the last resort](feedback_bootstrap_last_resort.md) — HARD: everything from peers; fgtw.org only when no peer answers, or a first attest
+- [no branches](feedback_no_branches.md) — HARD: one straight line per repo; no lingering worktrees
+- [add/remove device flow](feedback_add_device_confirm_first.md) — HARD: add = handle once, never offer fgtw.org; remove = handle typed, fleet told
+- [sweeps 5 stops under](feedback_sweeps_5_stops.md) — HARD: every wave sweep peaks 5 stops under full scale
+- [answer, don't act](feedback_answer_dont_act.md) — a question gets an answer, never an action
 - [build via dev.sh](feedback_build_dev_script.md) — never bare cargo build; android = scripts/android/dev-adb.sh
-- [one build per check](feedback-one-build-per-check.md) — capture once to scratchpad, grep the capture
-- [builds off /tmp](feedback_builds_off_tmp.md) — HARD: cargo targets on /mnt/Harbor/Code, never tmpfs /tmp (EDQUOT for every session)
+- [one build per check](feedback-one-build-per-check.md) — capture once, grep the capture
+- [builds off /tmp](feedback_builds_off_tmp.md) — HARD: cargo targets on /mnt/Harbor/Code, never tmpfs /tmp
 - [test discipline](feedback_test_discipline.md) — ONE full cargo test per batch; never --lib alone
-- [fgtw client builds no_std](feedback_fgtw_client_builds_no_std.md) — after a client.rs change check `--no-default-features --features protocol`; ferros compiles it without std
+- [fgtw client builds no_std](feedback_fgtw_client_builds_no_std.md) — check `--no-default-features --features protocol`
 - [render never touches vault](feedback_render_never_touches_vault.md) — HARD: UI thread makes no vault call
-- [reload timing](feedback_reload_mid_ceremony.md) — default: reload when no round is progressing and no wave is live; a stuck round may be dropped (owner 2026-11-17, not a hard rule)
+- [reload timing](feedback_reload_mid_ceremony.md) — when no round progresses and no wave is live
 - [commit trailer](commit-trailer-built-with.md) — "Built with Claude <model>"; never Co-Authored-By
-- [quote commit ids](feedback_quote_commit_ids.md) — copy ids from git output in the same turn; never type one from memory
+- [quote commit ids](feedback_quote_commit_ids.md) — copy from git output; never from memory
 - [Nick publishes](nick-publishes.md) — Nick initiates; when asked, deploy.sh + RELEASE_NOTES.md
-- [release cadence](feedback_release_cadence.md) — owner expects one every day or two; a held release is a cost, say what holds it
-- [deploy detached](feedback_deploy_detached.md) — HARD: deploy.sh via setsid nohup + log watch, never a tool-backgrounded command (10 min cap)
-- [dev build = published](feedback_dev_build_means_published.md) — HARD: "dev build" means the dev-channel publish; a local compile is a compile check
-- [push after landing](push-after-landing.md) — memories live in 'Claude memories/'; commit+push with photon
+- [release cadence](feedback_release_cadence.md) — every day or two; say what holds one
+- [deploy detached](feedback_deploy_detached.md) — HARD: setsid nohup + log watch, never tool-backgrounded
+- [dev build = published](feedback_dev_build_means_published.md) — HARD: means the dev-channel publish, not a local compile
+- [push after landing](push-after-landing.md) — commit+push memories with photon
 - [no private handles](no-private-handles.md) — handles never in any repo; petnames · [doctrine](project_humanitys_code.md) · [never on disk](feedback_never_store_handles.md)
 - [photon + deps only](feedback_scope_photon_and_deps.md) — HARD: never edit another project
-- [FGTW out of Photon](feedback_fgtw_out_of_photon.md) — HARD: fleet/identity flows + wording live in fgtw; Photon becomes just a messenger; never add fleet logic to photon_app
+- [FGTW out of Photon](feedback_fgtw_out_of_photon.md) — HARD: fleet/identity flows live in fgtw, never photon_app
 - [stage own files](feedback_stage_only_own_files.md) — HARD: explicit paths; never git add -u/-A
 - [commit + push, always](feedback_commit_all.md) · [source map](feedback_source_map.md) — keep src/lib.rs map current
+- [two-machine git](project_two_machine_git_divergence.md) — verify local == origin; fast-forward path siblings before building
 - [no Python](feedback_no_python.md) — HARD; tools are Rust · [launcher is photon](feedback_launcher_named_photon.md)
-- [no wrapped comments](feedback_no_comment_wraps.md) — one sentence per line; comment-gate.sh
-- [never expire people](feedback_never_expire_people.md) — HARD: no person or device record dropped, hidden or skipped for its age
+- [no wrapped comments](feedback_no_comment_wraps.md) — one sentence per line
+- [never expire people](feedback_never_expire_people.md) — HARD: no person or device record dropped for its age
 - [edges, not timers](edges-not-timers.md) · [no time-based UI](feedback_no_time_based_ui.md)
 - [direct pixel only](feedback_direct_pixel_no_floaters.md) · [smoothness](feedback_smoothness_for_humans.md) — C¹+ GUI math
-- [UI scale 25-400%](feedback_ui_scale_range.md) — layouts relative to circle + ru; check both extremes, smooth not clamped
-- [avatars: one 256 square](feedback_avatars_one_256_square.md) — HARD: photo or mark, resample the 256 + crop at dest; marks kept in vault as AV1, never rendered at another size
+- [UI scale 25-400%](feedback_ui_scale_range.md) — relative to circle + ru; smooth not clamped
+- [avatars: one 256 square](feedback_avatars_one_256_square.md) — HARD: resample the 256 + crop at dest; marks kept as AV1
 - [spelling](feedback_spelling.md) — thru/altho; colour British; rest US
-- [no em dashes in UI](feedback_no_em_dashes_ui.md) — HARD: line return where it wraps, punctuation where it is one line
+- [no em dashes in UI](feedback_no_em_dashes_ui.md) — HARD: line return or punctuation
 - [photons are messages](feedback_photons_are_messages.md) · [atoms, not notes](feedback_atoms_not_notes.md) · [self is a contact](feedback_self_is_a_contact.md)
 - [wave/beam, never call](project_wave_beam_transition.md) — HARD: wave = audio, beam = video
 - [stops not dB](feedback_stops_not_db.md) · [voca camelCase](feedback_voca_camelcase.md) · [orb = settings panel](feedback_orb_settings_panel.md)
 - [any-size conversation](feedback_any_size_conversation.md) — HARD: 1, 2 or N = ONE model; friendship/molecule split is debt
 - [handles byte-precise](feedback_handles_byte_precise.md) — HARD: full Unicode, whitespace-only valid
 - [VSF readers widen](feedback_vsf_readers_width_agnostic.md) · [numbers binary at rest](feedback_numbers_binary_at_rest.md) — display Arabic, dozenal = Base setting
-- [base + language are identity prefs](feedback_base_lang_identity_prefs.md) — owner 2026-11-22: the identity's space (fgtw), not Photon fleet settings; migration BUILT 2026-12-22, field test pending
-- [delete takes its attributes](feedback_delete_takes_its_attributes.md) — TRAP: a deleted `pub mod` leaves its `#[cfg]` on the next item; cross-check Android/Windows after touching mod.rs
-- Shell traps: [sed address guard](feedback_sed_address_guard.md) · [perl UTF-8](feedback_perl_utf8_trap.md) · [perl pipe delimiter](feedback_perl_pipe_delimiter.md) · [pgrep self-match](feedback_pgrep_self_match.md)
+- [base + language are identity prefs](feedback_base_lang_identity_prefs.md) — fgtw identity space; BUILT 2026-12-22, field test pending
+- [delete takes its attributes](feedback_delete_takes_its_attributes.md) — TRAP: a deleted `pub mod` leaves its `#[cfg]` on the next item
+- Shell traps: [sed address guard](feedback_sed_address_guard.md) · [perl UTF-8](feedback_perl_utf8_trap.md)
+- Shell traps: [perl pipe delimiter](feedback_perl_pipe_delimiter.md) · [pgrep self-match](feedback_pgrep_self_match.md)
 - [fgtw deploys freely](feedback_fgtw_deploy_freely.md) · [terminal clipboard](feedback_terminal_clipboard.md) — spaces around = · [script timestamps](feedback_script_timestamps.md)
-- [census deletes parked files](feedback_census_deletes_parked_files.md) — HARD: never rename or park a file inside Photon's app dirs; MOVE it out first
+- [census deletes parked files](feedback_census_deletes_parked_files.md) — HARD: never park a file in Photon app dirs; MOVE it out
 - [no redundant disk ops](feedback_no_redundant_disk_ops.md) — reflink · [legacy first](feedback_legacy_first.md) · [persist findings early](persist-findings-early.md)
 - [epoch is fixed](feedback_epoch_fixed.md) — HARD: never move it · [no compat text hatches](feedback_no_compat_text_hatches.md) — retired readers die same day
-- [pins are dated](feedback_pins_are_dated.md) — HARD: `MIGRATION-EXPIRES: YYYY-MM-DD` in code, the build gate refuses past-due; never a version count; live pins end 2027-02-01
+- [pins are dated](feedback_pins_are_dated.md) — HARD: `MIGRATION-EXPIRES: YYYY-MM-DD`; live pins end 2027-02-01
 - [re-clutch, never store](re-clutch-never-store.md) · [discard, not shred](feedback_discard_not_shred.md) — HARD: delete = mark for discard
-- [device root never salted](feedback_device_root_never_salted.md) — HARD: one stable machine-ID root; DMV plates until PIPE; vendor-issued ok, vendor-in-the-loop no
+- [device root never salted](feedback_device_root_never_salted.md) — HARD: one stable machine-ID root
 
 ## Active / open
-- [Add device over LAN](project_add_device_lan_path.md) — WORKED 2026-11-22 (8a→Brittany); four faults behind every add avenue + the 3a fleet-key split
-- [deploy FERROS_DIR stale](project_deploy_ferros_dir_stale.md) — v156 kist froze an 11-20 ../ferros; now one copy at forge, check it before a deploy; R2 re-publish open
-- [desktop papers vault lost](project_desktop_papers_vault_lost.md) — Leviathan ran on its retired key after a reboot; census fixed + attest moves back (4c0c2eed); original deletion NOT convicted
-- [Android dark in background](project_android_headless_dark.md) — fix built, verify pending
-- [Backfill dings](project_backfill_dings.md) · [Redox dropped](project_redox_dropped.md) · [Bindreq peer-to-peer](project_bindreq_peer_to_peer.md) — BUILT 2026-10-26
-- [Fleet over the mesh](project_fleet_over_mesh.md) — BUILT 2026-10-26; attest from the held chain BUILT 2026-11-02 (seed = mirror); offline field test pending
-- [Beams](project_beams.md) — H.264 BUILT; [standing queue](project_beam_standing_queue.md) FIXED
-- [PT path pace](project_pt_shared_congestion.md) — 2026-10-29 one delay window per path; field test pending
-- [Census eats copy B](project_census_eats_copy_b.md) — RESOLVED 2026-11-01 (~/.local/lib/photon)
-- [opsin byte order](project_opsin_android_byte_order_async_loads.md) · [Chain = text + pointers](project_chain_text_and_pointers.md) — DOCTRINE
-- [HDR stack](project_hdr_stack.md) — peak metric open · [New-device history walk](project_new_device_history_walk.md)
-- [Phonebook strict anchor](project_phonebook_strict_anchor.md) — FIXED · [Removal safety](project_device_removal_safety.md) — phases 2-3 BUILT
-- [Fleet holds everything](project_fleet_holds_everything.md) — DOCTRINE · [Scroll as memmove](project_scroll_memmove.md) — BUILT
-- [Retention limits](project_retention_winnow.md) — keep.rs per-kind age+size sliders BUILT 2026-11-17; photon trim needs a digest floor
-- [Ideas page](project_ideas_gripes.md) — BUILT 2026-10-28 · [Braid salt codec](project_braid_salt_codec.md) — CONVICTED
-- [Ceremony claim-first](project_ceremony_claim_first.md) — BUILT, OPEN bits · [Consent order deadlock](project_consent_order_deadlock.md) — FIXED 2026-10-29
-- [Notification tap](project_notification_tap_unwired.md) — BUILT · [Strip selection](project_strip_selection_model.md) — manual only
-- Render: [ready first paint](project_ready_first_paint.md) · [hit wipe inside damage](project_hit_wipe_damage.md)
-- [Member relay](project_member_relay.md) · [Sibling group pages](project_sibling_group_pages.md) — FIXED · [Sticky catching up](project_sticky_catching_up.md) — FIXED v132
+- [Launch speed](project_launch_speed.md) — warm under 1 s; cold still stalls on UI-thread vault calls
+- [Woven vault migration](project_woven_vault_migration.md) — Photon stays mirrored until woven is tested on ferros; not started
 - [Old-self import removal](project_old_self_import_removal.md) — DELETE not before 2027-02-01
-- [Group waves](project_group_waves.md) — BUILT; field test pending · [Group media at any size](project_group_media_scale.md) — 1a+1b+roll BUILT; 2a next
-- [Group beam 2026-11-11](project_group_beam_2026_11_11.md) — late joiner no keyframe, ~7.5 fps sender cap, WAN seen as LAN, no Jeff-Joshua link; Jeff black screen open
-- [Jeff undelivered, relay only](project_jeff_undelivered_relay_only.md) — 2026-11-30 Jeff re-keyed (ghost 7e43f101, e365c7e0 answers via relay), never ACKs our rows; rotation + history loops FIXED our side; Jeff log needed
-- [Emma beam silent audio](project_emma_beam_silent_audio.md) — 2026-11-30 Emma opened no mic/speaker (cpal default config failed), MacBook 0 in; audio list walk + proven-path aim + held path + plaid ring gate LANDED, field test pending
-- [Brittany late delivery](project_brittany_late_delivery.md) — 2026-11-13 relay+address+ACK fixes LANDED e0953fce (unverified); era split open, needs her log
-- [Spirix lattice scheme](project_spirix_lattice_scheme.md) — SHIPPED v164 2026-12-23, both switches thrown, capsule warranted; RustDesk, Pro, stand-in sign-out open
-- [Launch speed](project_launch_speed.md) — 2026-12-27: 5.8 s to under 1 s warm; cold launch still stalls on UI-thread vault calls behind the index walk
-- [Woven vault migration](project_woven_vault_migration.md) — Photon stays mirrored until the owner has tested woven fully on ferros; passive carry sketched, not started
-- [Tuhinga](project_tuhinga.md) — BUILT 2026-12-24: vsf::tuhinga (never "page") + Markdown in, ask on a .md attach; never seen on a screen
-- [Group window wedge](project_group_window_wedge.md) — 2026-12-16 Kaitiakitanga: member behind an era never ACKs, 4 pendings park every new row; diagnosed, not fixed
-- [Group chains empty hR](project_group_chains_empty_hr.md) — 2026-11-13 group chains unreadable ("length overflows") from empty hR; writer fixed; on-disk repair + vsf hardening = owner call
-- [Address sets](project_address_sets.md) — stages 1-3 BUILT; Windows + reflexive split open
-- [Group avatars](project_group_avatars.md) — BUILT 2026-11-02; field test pending
-- [Android Widevine plate](project_android_widevine_plate.md) — 2026-11-02 KEY root = Widevine ‖ cert ‖ ANDROID_ID, PLATE = BLAKE3(Widevine ‖ cert) survives a wipe; conversion VERIFIED on the Pixel; PLATE PUBLISHED in the chain (v3 ops) + seed one-plate-one-identity gate BUILT, field test pending; pin until 2027-02-01
-- [Linux TPM plate](project_linux_tpm_plate.md) — 2026-11-02 plate + HMAC key half BUILT and VERIFIED on the AMD fTPM, logged only, nothing derives; in-app line verified after reboot; Windows TBS next
-- [Core/view split](project_core_view_split.md) — DIRECTION 2026-12-07: core never restarts, arms respawn; in-process split first; survey + stages recorded; NOT started
-- [macOS ad-hoc signature](project_macos_adhoc_signature.md) — CONVICTED + FIXED 2026-12-07: rcodesign ignored the SEC1 key, every Mac release was ad-hoc, TCC re-asked per update; apple-sign.sh reads the signature back
-- [FGTW bridge](project_fgtw_bridge.md) — CLI on the bridge BUILT 2026-12-27 (photon-cli devices / on <device>), never run between two devices; land, streams, ferros carrier OPEN
-- [pt crate](project_pt_crate.md) — 2026-12-08: Photon Transport becomes shared crate pt (no crates.io); LIFTED to Code/pt 2026-12-08 with its history; alloc-only + the ladder out of status.rs OPEN
-- [One identity, every app](project_one_identity.md) — DESIGN 2026-11-08: shared attest, Unbound screen, About/Attached/Discover; plate + papers (reset → only the owner re-adds), green is proof, contention forces BLE/NFC; FIDO2 tag
-- [Photon alias migration](project_photon_alias_migration.md) — 2026-11-13 Photon onto its own per-kist alias everywhere (PHOTON.md M0-M7); split with ferros; my part: DeviceList (pushed), readers, plumbing, speakers, M6 logs (BUILT), M5 slot; seams set_photon_keys/set_people + accessors (own_party_id, messenger_root) on main 47f8b360; fgtw main 47ed633 has binding, people, alias_devices; NEXT readers (rotation intake) then group 0 (CLUTCH on the alias)
-- [ferros UI round the circle](project_ferros_ui_circle.md) — BUILT 2026-11-18 in a desktop render; orb = face under the camera, beads, title arc; glass look pending
-- [Background noise redesign](project_background_noise.md) — 2026-11-21: one clean field + true 16-bit g2t walk generated where drawn BUILT; pane-composite model next
-- [ferros phones](project_8a_identity.md) — 8a = Brittany's identity, Pro = Nick's; each ferros Photon fills only from its own person's devices
-- [Handle rename](project_handle_rename.md) — in the spec, scoped 2026-11-03: succession + slot move, four seams, two constraints to respect before any successor record ships
-- [Octopus page](project_octopus_page.md) — 2026-11-10 admin dashboard = Photon page via "Octopus" in the Diagnostics note; worker answers 3 signed VSF ops; NO tokens/cookies/login (passless)
-- [x codebook bump](project_x_codebook_bump.md) — 2026-11-10 vsf x re-issue DECIDED: accept; ASCII pinned (e29d6ff8); common emoji unchanged; take bump in lockstep when sent
-- [Fleet vault service](project_fleet_vault_service.md) — PINNED for after the flag-day release: one replication service in fgtw, rows stay Photon's
-- [Carried small blob](project_carried_small_blob.md) — BUILT 2026-12-22 (card in the space, contacts carry the signed document); never run between two devices; four calls of mine unconfirmed
-- [Profile Pending](project_profile_pending.md) — P1 LANDED 9d7916f6 (signed revisioned name/pin records); P2 open (roster codec, want/hand-on, avatars on every device)
-- [Attest→contacts 18 s](project_attest_to_contacts_latency.md) — SHELVED until flows + Pending land, then MUST fix
-- [Security audit](project_security_audit.md) — batch 1 + LIB-01 + VSF-05..12 + NET-04/06/07 receiver half FIXED by 2026-11-03 (v139); PROVENANCE PIN until 2027-02-01; NET-04/05 wire half BUILT 2026-12-22 in the flag-day tree; NET-11 second cold key BUILT 2026-12-23 (ferros capsule check + installers still first key only)
-- [Pipe auth](project_pipe_auth.md) — 2026-11-18 relay pipes prove the device key; unsigned window OPEN; 4-step checklist before closing
-- [vault seed stretch](project_vault_seed_stretch.md) — BUILT 2026-12-01 as the domain key's root in the capsule slot
-- [ferros media latency](project_ferros_media_latency.md) — OWNER DIRECTION 2026-11-24: waves+beams on ferros, near-zero latency, no fallbacks, design up front with ferros, benchmark + iterate
-- [Fleet key split 2026-12-13](project_fleet_key_split_2026_12_13.md) — HEALED on the desktop 12-14 (person key derived); owner's fleet only; MacBook RustDesk updated 12-22; Pro under ferros still to settle
-- [Fleet where verb](project_fleet_where_verb.md) — 2026-12-14: sibling address lookup for RustDesk on the control socket, then pt riding; not built
-- [Identity anchor rule](project_identity_anchor_rule.md) — DECIDED 2026-12-14: plate to mint, one anchored member always, unplated may join; ferros its own kind; plate at every modify BUILT 2026-12-23 (op v5)
-- [ferros kist warrant](project_ferros_kist_warrant.md) — each published ferros capsule needs a warrant; send its hash to the ferros session
-- [ferros capsule deploy HOLD](project_ferros_capsule_deploy_hold.md) — Pro clear, 8a not (pre-374cb1ba); owner shipped v159 with the capsule anyway 2026-11-28; delete once the 8a is reflashed
-- [vault domain separation](project_vault_domain_separation.md) — STAGE 1 BUILT 2026-12-01 (kete domain key + atomic in-place conversion, CSTV-02 root in the capsule slot, device-scope salt); grants, shared user domain, chip salts, ferros minting OPEN; field test pending
-- [vault salt](project_vault_salt.md) — BUILT 2026-12-02 on Linux (TPM NV index) and Windows (PCP key, TBS blocks NV), wired into Photon with the one-time re-seal + shred destroys it; Android Keystore + macOS APFS volumes BUILT 2026-12-22; field tests pending
-- [Attach manifest stall](project_attach_manifest_stall.md) — 2026-11-03 FIXED: manifest-then-silence from a sibling still receiving the blob held a fetch forever; pongs now end a stalled stream and re-ask
-- [Group pigeon stuck fetch](project_group_pigeon_stuck_fetch.md) — FIXED · [Self atom on demand](project_self_atom_on_demand.md) — FIXED
-- [Wave replay + beam video](project_wave_replay.md) — BUILT unverified · [Beam settings + g2t](project_beam_settings.md) — BUILT, field test pending
-- [Emma bond era split](project_emma_bond_era_split.md) — FIXED (docs/lanes.md) · [Emma–Brittany group fork](project_emma_brittany_group_fork.md) — FIXED in code
-- [File drag-out](project_file_drag_out.md) — BUILT unverified · [One conversation model](project_conversation_convergence.md) — step E SHIPPED v132; F next
-- [molecules build](project-molecules-build.md) — phase 1 BUILT · [clutch completion rebroadcast](project_clutch_completion_rebroadcast.md) — fixed
-- [era ratchet](project_era_ratchet.md) — stages 1-4 SHIPPED; 5 consent, 6 soak next
-- [multimonitor](project_multimonitor_status.md) — macOS display-change rebuild 2026-12-24 (unverified); Windows unbuilt · [black span after resolution](project_black_span_after_resolution.md) — FIXED
-- [UI cleanup](project_ui_cleanup.md) — opsin panel done; HUD + insets + screens next
-- [notifications pinned](project_notifications_pinned.md) · [Windows dark theme bug](project_windows_dark_theme_bug.md) — PINNED
-- [doorbell](project_doorbell.md) — v1; OPEN sibling bell overwrite · [off-grid WFD](project_offgrid_wfd.md) — v1, field test pending
-- [AAudio ignores clockid](project_aaudio_clockid_ignored.md) · [media fallback rocker](project_media_fallback_rocker.md)
-- [aligner windup](project_aligner_windup.md) · [playout L/l slips](project_playout_l_slips.md) · [contact manage](project_contact_nuke_gaps.md) — v106
-- [wave route screen rule](project_wave_route_screen_rule.md) — DECIDED 2026-12-03: wired > BT > screen on = loudspeaker, off = earpiece, every start + every screen edge; Android BUILT, ferros OPEN
-- [braid v2](project_braid_v2.md) — per-strand S · [audio picker + levels](project_audio_picker_levels.md) — wave field BUILT
-- [log sweep eats fresh](project_log_sweep_eats_fresh.md) — never convicted · [arabic indexing fixits](project_arabic_indexing_fixits.md) · [zero sentinel purge](project_zero_sentinel_purge.md)
-- [rekey attack surface](project_rekey_attack_surface.md) — docs/rekey-threat-model.md · [canonical wave container](project_wave_canonical_container.md) — LOCKED
-- [recording fills](project_recording_fills.md) — next offline AEC · [fleet epoch arc](fleet-epoch-arc-design.md) — B1-B3 shipped
-- [messaging solidity A](messaging-solidity-phase-a.md) · [succession emit unwired](succession-emit-side-unwired.md) · [keyring design](project_keyring_design.md)
+- [Spirix lattice scheme](project_spirix_lattice_scheme.md) — SHIPPED v164; RustDesk, Pro, stand-in sign-out open
+- [Security audit](project_security_audit.md) — PROVENANCE PIN until 2027-02-01; NET-04/05 wire half + NET-11 BUILT
+- [Android Widevine plate](project_android_widevine_plate.md) — plate in the chain BUILT, field test pending; pin until 2027-02-01
+- [Linux TPM plate](project_linux_tpm_plate.md) — VERIFIED, logged only; Windows TBS next
+- [Identity anchor rule](project_identity_anchor_rule.md) — DECIDED; plate at every modify BUILT (op v5)
+- [One identity, every app](project_one_identity.md) — DESIGN 2026-11-08: shared attest, plate + papers
+- [Photon alias migration](project_photon_alias_migration.md) — per-kist alias (PHOTON.md M0-M7); NEXT readers, then group 0
+- [Fleet key split 2026-12-13](project_fleet_key_split_2026_12_13.md) — HEALED on the desktop; Pro still to settle
+- [vault domain separation](project_vault_domain_separation.md) — STAGE 1 BUILT; grants, ferros minting OPEN
+- [vault salt](project_vault_salt.md) — BUILT on all four platforms; field tests pending · [vault seed stretch](project_vault_seed_stretch.md) — BUILT 2026-12-01
+- [FGTW bridge](project_fgtw_bridge.md) — CLI BUILT 2026-12-27, never run between two devices · [Photon's bridge](project_bridge.md) — invariants
+- [Carried small blob](project_carried_small_blob.md) — BUILT; never run between two devices
+- [Profile Pending](project_profile_pending.md) — P1 LANDED 9d7916f6; P2 open · [Attest→contacts 18 s](project_attest_to_contacts_latency.md) — SHELVED, MUST fix
+- [Fleet vault service](project_fleet_vault_service.md) — PINNED for after the flag day · [Fleet where verb](project_fleet_where_verb.md) — not built
+- [Pipe auth](project_pipe_auth.md) — unsigned window OPEN; 4-step checklist before closing
+- [Core/view split](project_core_view_split.md) — core never restarts; NOT started
+- [pt crate](project_pt_crate.md) — lifted to Code/pt; alloc-only + ladder move OPEN · [PT path pace](project_pt_shared_congestion.md) — field test pending
+- [Tuhinga](project_tuhinga.md) — BUILT 2026-12-24 (never "page"); never seen on a screen
+- [macOS ad-hoc signature](project_macos_adhoc_signature.md) — FIXED; watch the next update for re-asked permissions
+- [x codebook bump](project_x_codebook_bump.md) — DECIDED: accept; take the bump in lockstep when sent
+- [Handle rename](project_handle_rename.md) — scoped: succession + slot move; two constraints first
+- [Octopus page](project_octopus_page.md) — admin dashboard as a Photon page; no tokens or login
+- [First-run steps](project_first_run_steps.md) — IDEA; permissions ask at use; nothing built
+- ferros: [phones](project_8a_identity.md) — 8a = Brittany's identity, Pro = Nick's · [UI round the circle](project_ferros_ui_circle.md) — glass look pending
+- ferros: [media latency](project_ferros_media_latency.md) — near-zero latency, no fallbacks · [kist warrant](project_ferros_kist_warrant.md) — each capsule needs one
+- ferros: [capsule deploy HOLD](project_ferros_capsule_deploy_hold.md) — delete once the 8a is reflashed · [deploy FERROS_DIR](project_deploy_ferros_dir_stale.md) — check ../ferros = forge
+- [Add device over LAN](project_add_device_lan_path.md) — WORKED 2026-11-22; the four faults
+- [desktop papers vault lost](project_desktop_papers_vault_lost.md) — original deletion NOT convicted
+- [Ben mirror diverged](project_ben_mirror_diverged.md) — cause NOT convicted; needs his next log
+- [Group window wedge](project_group_window_wedge.md) — diagnosed, not fixed
+- [Group chains empty hR](project_group_chains_empty_hr.md) — writer fixed; on-disk repair + vsf hardening = owner call
+- [Jeff undelivered](project_jeff_undelivered_relay_only.md) — loops FIXED our side; his log needed
+- [Brittany late delivery](project_brittany_late_delivery.md) — fixes unverified; era split open, needs her log
+- [Emma beam silent audio](project_emma_beam_silent_audio.md) — four fixes LANDED, field test pending
+- [Group beam 2026-11-11](project_group_beam_2026_11_11.md) — four faults; Jeff black screen open
+- [Group waves](project_group_waves.md) — BUILT; field test pending · [Group media at any size](project_group_media_scale.md) — 2a next
+- [Group avatars](project_group_avatars.md) — field test pending · [Member relay](project_member_relay.md) — BUILT; frames not persisted
+- [molecules build](project-molecules-build.md) — phase 1 BUILT · [One conversation model](project_conversation_convergence.md) — E SHIPPED v132; F next
+- [era ratchet](project_era_ratchet.md) — stages 1-4 SHIPPED; 5 consent, 6 soak next · [braid v2](project_braid_v2.md) — per-strand S
+- [Ceremony claim-first](project_ceremony_claim_first.md) — OPEN bits · [clutch completion](project_clutch_completion_rebroadcast.md) — rules; ghost retire OPEN
+- [Braid salt codec](project_braid_salt_codec.md) — bridge reader removal OPEN · [reserve delivery](project_reserve_delivery.md) — tip-0 open
+- [New-device history walk](project_new_device_history_walk.md) — Mac key split needs a repro · [Removal safety](project_device_removal_safety.md) — phases 4-5 open
+- [Bindreq peer-to-peer](project_bindreq_peer_to_peer.md) — BUILT; worker routes not retired · [Fleet over the mesh](project_fleet_over_mesh.md) — offline field test pending
+- [Address sets](project_address_sets.md) — Windows + reflexive split open · [traversal](project_traversal_relay_gap.md) — relay media unbuilt
+- [Beams](project_beams.md) — H.264 BUILT · [Beam settings + g2t](project_beam_settings.md) · [Wave replay + beam video](project_wave_replay.md) — field tests pending
+- [HDR stack](project_hdr_stack.md) — peak metric open · [Background noise](project_background_noise.md) — pane-composite next
+- [Retention limits](project_retention_winnow.md) — photon trim needs a digest floor · [Ideas page](project_ideas_gripes.md) — BUILT
+- Render: [ready first paint](project_ready_first_paint.md) · [hit wipe inside damage](project_hit_wipe_damage.md) · [fluor busy loop](project_fluor_busy_loop.md) — stuck flag open
+- [Scroll as memmove](project_scroll_memmove.md) — settings pane not yet · [UI cleanup](project_ui_cleanup.md) — steps 4-6 open · [contacts glow](project_contacts_glow_damage.md) — parked
+- [Strip selection](project_strip_selection_model.md) — manual only, never stolen by a new message
+- [multimonitor](project_multimonitor_status.md) — fixes unverified; Windows unbuilt · [hotplug abort](project_hotplug_abort.md) — per-release symbols wanted
+- [Notification tap](project_notification_tap_unwired.md) — macOS/Windows open · [notifications pinned](project_notifications_pinned.md)
+- [Android dark in background](project_android_headless_dark.md) — verify pending · [Windows dark theme bug](project_windows_dark_theme_bug.md) — PINNED
+- [doorbell](project_doorbell.md) — OPEN sibling bell overwrite · [off-grid WFD](project_offgrid_wfd.md) — field test pending · [File drag-out](project_file_drag_out.md) — unverified
+- [wave route screen rule](project_wave_route_screen_rule.md) — Android BUILT, ferros OPEN · [audio picker + levels](project_audio_picker_levels.md) — pickers unbuilt
+- Waves: [AAudio ignores clockid](project_aaudio_clockid_ignored.md) · [media fallback rocker](project_media_fallback_rocker.md) · [playout L/l slips](project_playout_l_slips.md)
+- Waves: [fishtank cellular](project_wave_fishtank_cellular.md) — open list · [recording fills](project_recording_fills.md) — next offline AEC · [level plan](project_level_plan_reaim.md)
+- [contact manage](project_contact_nuke_gaps.md) — unbuilt list · [opsin byte order](project_opsin_android_byte_order_async_loads.md) — packers thru theme::fmt
+- [arabic indexing fixits](project_arabic_indexing_fixits.md) — wait for go · [zero sentinel purge](project_zero_sentinel_purge.md) — remaining carriers
+- [log sweep eats fresh](project_log_sweep_eats_fresh.md) — never convicted · [succession emit unwired](succession-emit-side-unwired.md) · [Redox dropped](project_redox_dropped.md) — never re-add
 
 ## Designs / doctrine (docs/ are canonical)
+- [great cleanup rules](project_great_cleanup.md) — fleet is the backup, census absolute · [Chain = text + pointers](project_chain_text_and_pointers.md)
+- [Fleet holds everything](project_fleet_holds_everything.md) · [attachments](project_attachments.md) — blobs never in the vault · [links](project_links.md) — consent marks
 - [device sovereignty](project_device_sovereignty.md) · [bilateral removal](self-only-removal.md) · [identity never dies](project_identity_never_dies.md)
 - [lifecycle flows](project_lifecycle_flows.md) · [identity profile](project_identity_profile.md) · [device loaners = lease](project_device_loaners.md)
+- [lockout = REVOKE](project_lockout_enforcement.md) · [unattended reboot](project_unattended_reboot.md) — handle re-typed to arm AND disarm
 - [total-loss recovery](project_total_loss_recovery.md) · [fleet inbox](project_fleet_inbox.md) — NOT built · [fleet routing scale](project_fleet_routing_scale.md)
 - [presence vs online](project_presence_vs_online.md) — broadcast defaults OFF · [pairing v2](project_pairing_v2.md) · [peers are fgtw](project_peers_are_fgtw.md)
-- [fleet key redesign](project_fleet_key_redesign.md) · [braid novelty](reference_braid_novelty.md) · [ferros exec naming](project-ferros-exec-naming.md)
-- [token terminology](project_token_terminology.md) · [secret memory hygiene](project_secret_memory_hygiene.md) · [session registers](project_session_registers.md)
+- [fleet key redesign](project_fleet_key_redesign.md) · [keyring design](project_keyring_design.md) · [fleet epoch invariants](fleet-epoch-arc-design.md) — signing_bytes stable
+- [fleet braid plane](project_fleet_braid_plane.md) — one-egg plan REJECTED · [braid novelty](reference_braid_novelty.md) · [rekey attack surface](project_rekey_attack_surface.md)
+- [per-device lanes](per-device-lanes.md) — rotation heals, never a re-key · [messaging solidity laws](messaging-solidity-phase-a.md) · [UI thread snapshot+CAS](ui-thread-snapshot-cas.md)
+- CLUTCH rules: [offer deadlocks](project_clutch_offer_deadlock.md) — never torch on a mismatch · Wave rules: [no-ring class](project_call_no_ring_incident.md)
+- [token private identity](project_token_private_identity.md) — MAC-in-ACK unbuilt · [token terminology](project_token_terminology.md) · [ferros exec naming](project-ferros-exec-naming.md)
+- [secret memory hygiene](project_secret_memory_hygiene.md) · [session registers](project_session_registers.md) · [session dies with kernel](project_session_dies_with_kernel.md) — Windows untested
 - [identity storage model](project_identity_storage_model.md) · [device identity model](project_device_identity_model.md) — tohu oracle + frozen v0
-- [vault roadmap](project_vault_roadmap.md) · [retention winnow](project_retention_winnow.md) · [storage layering](project_storage_layering.md) · [rarangi messages](project_rarangi_messages_fleet.md)
+- [vault roadmap](project_vault_roadmap.md) · [storage layering](project_storage_layering.md) · [rarangi](project_rarangi_messages_fleet.md) · [custodes](project_manifestus_custodes_split.md)
 - [avatar encryption wall](project_avatar_encryption_wall.md) · [VSF canonical signing](project_vsf_canonical_signing.md) — ONE scheme · [nunc clock check](project_nunc_clock_check.md)
-- [theme Rec.2020](project_theme_rec2020.md) · [Android IME model](project_android_ime_model.md) · [level plan](project_level_plan_reaim.md) · [in-call learner](project_incall_learner.md)
+- [waves](project_waves.md) — design pointer + wave card · [canonical wave container](project_wave_canonical_container.md) — LOCKED · [echo doctrine](project_incall_learner.md)
+- [colour pipeline](project_colour_pipeline.md) — γ2, never sRGB OETF · [party colour](project_party_colour_perceptual.md) — 50% is physical · [Android IME model](project_android_ime_model.md)
 - [Eagle units](project_eagle_units_first_principles.md) · [numeral forms](project_numeral_forms.md) · [DMS age](project_dms_age.md) · [dozenal datetime](project_dozenal_datetime.md)
-- [session dies with the kernel](project_session_dies_with_kernel.md) — DOCTRINE 2026-12-03: hibernate keeps it, reboot ends it; Windows fix BUILT 2026-12-03 (tohu winboot), field test pending
 - [one button renderer](project_button_one_renderer.md) · [one textbox registry](project_textbox_one_registry.md) · [font bundle](project_font_bundle.md)
-
-## Shipped arcs
-- [great cleanup](project_great_cleanup.md) · [wave card](project_wave_card.md) · [waves](project_waves.md) · [attachments](project_attachments.md)
-- [viewer is opsin](project_viewer_is_opsin.md) · [pigeon fetch fanout](project_pigeon_fetch_fanout.md) · [links](project_links.md) · [languages](project_languages.md) — 16
-- [update flow](project_update_flow.md) · [unattended reboot](project_unattended_reboot.md) · [bridge](project_bridge.md) · [chain replication](project_chain_replication.md)
-- [per-device lanes](per-device-lanes.md) · [fleet braid plane](project_fleet_braid_plane.md) · [reserve delivery](project_reserve_delivery.md) · [history recovery](project_history_recovery.md)
-- [token private identity](project_token_private_identity.md) · [settings typed values](project_settings_typed_values.md) · [xchacha migration](project_xchacha_migration.md)
-- [lockout enforcement](project_lockout_enforcement.md) · [UI thread snapshot+CAS](ui-thread-snapshot-cas.md) · [lane rotation wedge heal](lane-rotation-wedge-heal.md)
-- [connection-flow ladder](connection-flow-revision.md) · [window geometry](project_window_geometry_shipped.md) · [wave fishtank cellular](project_wave_fishtank_cellular.md)
-- [fgtw migration](project_fgtw_migration_state.md) · [fgtw stays std](project_fgtw_nostd_deferred.md) · [manifestus/custodes split](project_manifestus_custodes_split.md)
-- [colour pipeline doctrine](project_colour_pipeline.md) — wide gamut, tag the surface, γ2 never sRGB OETF · [epoch arc closed](project_fleet_epoch_arc_closed.md) — fa3a9c0
-
-## Closed incidents
-- [address ports](project_address_ports.md) · [hotplug abort](project_hotplug_abort.md) · [pigeon fetch reach](project_pigeon_fetch_reach.md) · [early-stop blindness](project_history_early_stop_blindness.md)
-- [fluor busy loop](project_fluor_busy_loop.md) · [macOS resize cursor](project_macos_resize_cursor.md) · [party colour](project_party_colour_perceptual.md)
-- Perf: [ANR-at-launch](project_android_hang_nag.md) · [idle-CPU](project_idle_tick_cost.md) · [render lag](project_render_storm_lag.md)
-- Vault: [seal failures](project_vault_seal_failures.md) · [plow refusal](project_manifestus_plow_reloc_refusal.md) · [tombstone](project_manifestus_tombstone_bug.md)
-- CLUTCH/braid: [desync class](project_chain_advance_desync.md) · [offer deadlock](project_clutch_offer_deadlock.md) · [UI-thread hitch](project_clutch_ui_thread_hitch.md)
-- [traversal relay gap](project_traversal_relay_gap.md) — RELAY MEDIA unbuilt · [no-ring class](project_call_no_ring_incident.md) · [sibling presence flap](project_sibling_presence_flap.md) · [ping reflection](relay-asymmetry-ping-reflection.md)
-- Android: [session capsule](project_android_session_capsule.md) · [crash handler](project_crash_handler_sigchain.md) · [colour floor](project_android_color_pipeline_floor.md)
-- [token asymmetry](project_clutch_token_asymmetry.md) · [shadow conversations](split-contacts-incident.md) · [notes-row wedge](self-pair-sibling-row.md) · [self-msg vanish](project_self_message_vanish.md) · [put latency](project_vault_op_latency.md)
-- [relay pipe](project_nat_traversal_relay_gap.md) · [roster clobber](project_wiped_device_roster_clobber.md) · [FGTW key desync](project_fgtw_key_desync.md) · [glow](project_contacts_glow_damage.md) · [two-machine git](project_two_machine_git_divergence.md)
+- [languages](project_languages.md) — Msg variant first, every language answers · [update flow](project_update_flow.md) — RELEASE_NOTES as features land
 
 ## References
-- [RustDesk fleet auth](reference_rustdesk_fleet_auth.md) — the working device-egg + epoch-egg handshake, stateless host, passless client; the model for bridge/CLI verbs
-- [fluor test features](reference_fluor_test_features.md) — cargo test --features rayon,icon or chrome + golden_chrome never run
-- [log pull](reference_log_pull.md) — photonlog --pull; pull to a file first · [desktop trails spirix](project_desktop_trails_spirix.md) · [MacBook trails remote](macbook-trails-remote.md)
-- [not fmt-clean](photon-not-fmt-clean.md) · [VSF primary section](reference_vsf_primary_section.md) · [ihi primitives](reference_ihi_primitives.md) · [claude unguard](reference_claude_unguard.md)
+- [RustDesk fleet auth](reference_rustdesk_fleet_auth.md) — the model for bridge/CLI verbs
+- [fluor test features](reference_fluor_test_features.md) — the feature sets cargo test needs
+- [log pull](reference_log_pull.md) — photonlog --pull; pull to a file first · [not fmt-clean](photon-not-fmt-clean.md) · [claude unguard](reference_claude_unguard.md)
+- [VSF primary section](reference_vsf_primary_section.md) · [ihi primitives](reference_ihi_primitives.md) · [site CV PDFs](reference_site_cv_pdfs.md)
 - [aarch64 cross libs](reference_aarch64_cross_libs.md) · [Windows arm64 toolchain](reference_windows_arm64_toolchain.md) · [mingw features shim](reference_mingw_features_shim.md)
-- [site CV PDFs](reference_site_cv_pdfs.md) · [backups](reference_backups.md) · [keyring signing](reference_keyring_signing.md) — Android signing password in Code/keys
-- [First-run steps](project_first_run_steps.md) — IDEA 2026-12-08; Photon permissions DECIDED 2026-12-11: ask at use, no hard gate (no-limit re-ask + off switch are ferros asks); nothing built
-- [Ben mirror diverged](project_ben_mirror_diverged.md) — 2026-12-08 Android "storage degraded" = whole-vault mirror heal at open, twice, 15 s on the UI thread; cause + repeat NOT convicted; needs his next log
+- [backups + key custody](reference_backups.md) · [keyring signing](reference_keyring_signing.md) — Android signing password in Code/keys
+- Android: [crash handler + symbolizing](project_crash_handler_sigchain.md) · [colour floor](project_android_color_pipeline_floor.md) — don't chase the last 2%

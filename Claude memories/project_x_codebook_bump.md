@@ -1,6 +1,6 @@
 ---
 name: project_x_codebook_bump
-description: 2026-11-10 vsf `x` Huffman codebook re-issue (major bump, rare-char codewords move): Photon identity derives from x(handle) bytes and history is x text; owner decisions pending
+description: "2026-11-10 vsf `x` Huffman codebook re-issue (major bump, rare-char codewords move): owner DECIDED to accept; ASCII pinned (e29d6ff8), common emoji unchanged; take the bump in lockstep when it is sent"
 metadata:
   type: project
 ---

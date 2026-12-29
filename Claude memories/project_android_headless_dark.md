@@ -15,4 +15,4 @@ The older belief "the full Rust app lives in the foreground service" was FALSE a
 **Side findings same day:** a Nick↔Brittany era split (a fresh CLUTCH was expected to heal it), and Nick's desktop held a stale fold of her fleet (`ping from unknown device … dropped`, `ATTACH: request from unknown device — ignored`), so her photo fetch failed.
 
 **How to apply:** an Android device "offline for days while running" → check whether its log shows only doorbell pokes (no network init) before blaming transport.
-Related: [[project_doorbell]], [[project_android_session_capsule]], [[project_pigeon_fetch_reach]].
+Related: [[project_doorbell]], [[project_session_dies_with_kernel]], [[project_pigeon_fetch_reach]].

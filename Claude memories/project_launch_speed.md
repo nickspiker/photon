@@ -26,3 +26,5 @@ Measured on the desktop (2 GiB vault, SATA SSD, btrfs): 5.8 s before, 0.96 s pro
 **Open:** the cold launch (first after boot) needs either the index kept together on disk or the allocation state saved at commit, both manifestus design; ferros launch unmeasured; macOS has no `launch_ahead` path.
 
 **How to apply:** before touching launch order, pull `target/sl/local.log` and read the `PERF:` and `kete: vault walk finished` lines of the last launch; compare a reload with no build (warm) against one after a build (cold).
+
+**Launch order doctrine (owner, 2026-08-16, folded from the shipped window-geometry memory):** binary hash self-check → vault → window specifics + contacts → render → avatars and heavy work. Window placement goes thru fluor `apply_window_rect` only and is consumed before the first render; the settled gesture (`on_window_rect_changed`) is the save edge.

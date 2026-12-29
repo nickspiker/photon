@@ -9,3 +9,5 @@ metadata:
 
 **Why:** the census is the owner's rule that Photon's dirs hold exactly the vault ring and the log (Rule -1: no loose files), so it deletes anything else, renamed backups included.
 **How to apply:** to set a vault aside, MOVE it out of every Photon app dir (e.g. to ~/photon-vault-parked-<date>/) before Photon starts, or ask the owner; never rename it in place. The same goes for any file you want Photon not to touch.
+
+Approved exception already decided (2026-11-01): copy B of the resilient launcher lives at ~/.local/lib/photon/photon-messenger, outside the swept dirs, and the census stays strict. Anything else new on disk still goes to the owner.

@@ -25,7 +25,7 @@ Open, in order:
 Refs: vsf idt/output.md "Peak brightness depends on how much is lit", colour.md "Display Mapping"; vsf colour::display (display_light, display_lut_u8, g2t_peak, abl_*), colour::transfer (pq_light, hlg_light). The vsf session answers colour-side questions.
 
 **Why:** Nick 2026-10-20: UI colours are VSF RGB g2t, the start of an HDR stack; he then handed the whole stack to the photon session.
-**How to apply:** fluor is a photon dep (in scope). Device tests need Nick's phone; Android builds via scripts/android/dev-adb.sh. See [[project_theme_rec2020]], [[feedback_direct_pixel_no_floaters]].
+**How to apply:** fluor is a photon dep (in scope). Device tests need Nick's phone; Android builds via scripts/android/dev-adb.sh. See [[project_colour_pipeline]], [[feedback_direct_pixel_no_floaters]].
 
 REQUESTED HEADROOM (Nick 2026-10-20: "make sure we get our requested headroom right. I forget where 255 lands"): g2t code → light: 194 = 1×, 215 = 1.5×, 227 = 2×, 246 = 4×, 255 = 9.72× (bucket bottoms, fluor G2T_LIGHT_Q16). The request must follow the brightest light the frame USES, capped at the display's offer — never a fixed constant, never 9.7× just because the buffer can encode it.
 

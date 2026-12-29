@@ -12,4 +12,4 @@ After landing work: commit and push photon. Memories are part of photon, so a me
 **How to apply:**
 - Where the harness memory dir is a symlink into the photon checkout, `git pull` photon before acting on memory each session, and never leave memory edits uncommitted at session end.
 - Release tags v36–v54 were deleted 2026-08-23 (they pinned commits whose messages carried handles). In any clone still holding them: `git tag -d`, and never run a bare `git push --tags` from it.
-Related: [[macbook-trails-remote]], [[persist-findings-early]].
+Related: [[project_two_machine_git_divergence]], [[persist-findings-early]].

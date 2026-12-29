@@ -1,6 +1,6 @@
 ---
 name: project_fgtw_bridge
-description: 2026-12-07 the bridge moves to FGTW — fgtw BRIDGE.md + src/bridge.rs (feature `bridge`) BUILT: one verb list, a two-message session (device + epoch eggs), 256-bit requests that exist or do not; carrier, host, Photon's move and the CLI rework OPEN
+description: "The bridge moves to FGTW (2026-12-07): fgtw BRIDGE.md + src/bridge.rs BUILT, rides Photon attest; photon-cli on the bridge BUILT 2026-12-27, never run between two devices; land, streams and the ferros carrier OPEN"
 metadata:
   type: project
 ---

@@ -11,4 +11,4 @@ SHIPPED 2026-07-27 (tohu 8d66b19 + photon 23e13f5). The tohu session dies on reb
 
 **How to apply:** resume loads the capsule only if the normal session is gone; `set_unattended(on)` writes the `<config>/unattended_reboot` marker, forces autostart/background on and refreshes the capsule (off = deletes it); `refresh_reboot_capsule()` runs on every successful attest.
 THE SECURITY GATE: arming AND disarming both require re-typing the handle in a confirm modal, verified against the live identity_seed.
-Related: [[project_session_registers]], [[project_android_session_capsule]].
+Related: [[project_session_registers]], [[project_session_dies_with_kernel]].

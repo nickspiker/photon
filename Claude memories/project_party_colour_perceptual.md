@@ -10,4 +10,4 @@ Ruling (Nick 2026-10-06): 50% means PHYSICAL — half the illuminant-E power ref
 The draw is uniform BY AREA over the Y = 0.5 slice of (VSF cube ∩ Rec.2020 cube) via digest-deterministic rejection sampling, replacing a hue-ray scheme that pushed every colour to the gamut wall.
 
 **Why:** Nick: "not sure why we are clipping some to the edge and skewing away from grey".
-**How to apply:** don't reintroduce perceptual-lightness (L*) or hue-ray schemes; colour output goes thru the Rec.2020 pipeline ([[project_theme_rec2020]]).
+**How to apply:** don't reintroduce perceptual-lightness (L*) or hue-ray schemes; colour output goes thru the Rec.2020 pipeline ([[project_colour_pipeline]]).

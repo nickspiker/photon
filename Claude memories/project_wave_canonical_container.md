@@ -19,4 +19,4 @@ Nick: *"treat it like a regular conversation and order it by eagle time properâ€
 
 Built 2026-09-25: vsf Eagle + grid, TrueClock, boot-clock capture stamps, `wave/align.rs` aligner, frame numbers on every datagram (wire flag day).
 Next (per docs/lock.md): one vault object per identity at keep (PHWAVE9 still interleaves), receiver playout vs true time, DAC loop.
-Related: [[project_wave_card]], [[project_playout_l_slips]].
+Related: [[project_waves]], [[project_playout_l_slips]].

@@ -16,4 +16,6 @@ Nick's doctrine (2026-07-23, all platforms):
 - Linux (Wayland color-management / X11 _ICC_PROFILE) and Windows (UpdateLayeredWindow, no tagging): untagged, OPEN.
 - vsf::colour matrix constants are COLUMN-major (see [[project_beams]]).
 
-Related: [[project_theme_rec2020]], [[project_android_color_pipeline_floor]].
+Related: [[project_android_color_pipeline_floor]].
+
+**Theme colours (folded from the theme Rec.2020 memory):** authored in VSF RGB and routed thru fluor's `const fn vsf()` (fluor/src/theme.rs) to Rec.2020 output on every platform; any new colour is a palette entry thru `vsf()`, never a raw framebuffer constant.

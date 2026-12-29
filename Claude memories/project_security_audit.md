@@ -1,6 +1,6 @@
 ---
 name: project_security_audit
-description: "2026-11-01 security audit (security audit/, locally excluded) — batch 1 FIXED 2026-11-02 (Critical + clear Highs); design items await Nick; Mediums/Lows not started"
+description: "2026-11-01 security audit (security audit/, locally excluded): batch 1 + LIB-01 + VSF-05..12 + NET-04/06/07 receiver half FIXED by v139; PROVENANCE PIN until 2027-02-01; NET-04/05 wire half BUILT 2026-12-22, NET-11 second cold key BUILT 2026-12-23; seven Mediums standing as of 2026-12-02"
 metadata:
   node_type: memory
   type: project

@@ -1,6 +1,6 @@
 ---
 name: project_android_widevine_plate
-description: "2026-11-02 Android ROOT = Widevine deviceUniqueId ‖ APK signing cert (verified identical thru a factory reset, read in airplane mode); legacy ANDROID_ID under a CONVERSION PIN until 2027-02-01; vault/fleet conversion NOT built yet"
+description: "2026-11-02 Android KEY root = Widevine deviceUniqueId ‖ APK signing cert ‖ ANDROID_ID, PLATE = BLAKE3(Widevine ‖ cert) survives a wipe; conversion VERIFIED on the Pixel; plate published in the chain (v3 ops) + one-plate-one-identity gate BUILT, field test pending; CONVERSION PIN until 2027-02-01"
 metadata:
   node_type: memory
   type: project

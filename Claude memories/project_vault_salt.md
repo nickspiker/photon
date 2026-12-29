@@ -1,6 +1,6 @@
 ---
 name: project_vault_salt
-description: "Owner-approved 2026-11-24 kete format change: a chip-held vault salt in every identity-scope key, so shred/unbind = destroy the salt, never file deletes; NOT built yet"
+description: "Chip-held vault salt in every identity-scope key (owner-approved 2026-11-24), so shred/unbind = destroy the salt; BUILT 2026-12-02 on Linux (TPM NV) and Windows (PCP key), Android Keystore + macOS APFS volumes 2026-12-22; field tests pending"
 metadata:
   node_type: memory
   type: project

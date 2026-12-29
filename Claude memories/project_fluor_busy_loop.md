@@ -1,6 +1,6 @@
 ---
 name: project_fluor_busy_loop
-description: "OPEN since 2026-09-08: photon main thread can pin 100% CPU — PhotonApp::wake_at returns bare Instant::now() while animating, and fluor WaitUntil(past deadline) spins"
+description: "Main-thread busy loop (wake_at returning a past deadline): CONVICTED + FIXED 2026-10-21 (wake arms and the pump read the same gates; fluor Wait on None); still open: a stuck animation flag floors at 60 Hz"
 metadata:
   type: project
 ---

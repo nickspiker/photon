@@ -38,3 +38,5 @@ Three stacked causes, from both logs:
 - OPEN: beam ladder climbed Nick to 2560×1920 @ 7.4 Mbit/s in 9 s with no step-down on audio-queue congestion and no receiver ceiling (Emma decodes ~10 fps, enc cap 648×486).
 - OPEN: plaid LAN judgment differs — app is_lan_for_plaid counts our own /64, engine re-point (engine.rs ~1184) counts only fe80/fc00; Emma's side turned plaid off, Nick's kept 768 kbps raw.
 - 2026-11-01 FIXED: (1) engine.rs — the audio's slope tier-down cleared slope_buckets, so the same second's beam verdict read slope 0 = clean and the video CLIMBED into the queue; slope_dropped_sec now makes that second congested. (2) beam_session ceiling(): LAN no longer allows the whole capture — 1920 wide on LAN, 1280 off it (Emma's phone decoded ~10 fps of 2560×1920). OPEN: receiver-stated decode ceiling (wire field).
+
+- OPEN (2026-10-27, folded from the fixed standing-queue incident): the Mac's actual beam rate ran about 2× its plan (VideoToolbox overshoot or overhead in the "sent KB" count), unverified. Rule kept: a link verdict treats "no news" and "high but flat delay" as congestion.

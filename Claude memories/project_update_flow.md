@@ -21,6 +21,6 @@ Design: docs/updates.md.
 **RELEASE NOTES:** `RELEASE_NOTES.md` at repo root, top section `## Upcoming`, shipped sections `## vN` (minor only). Compiled into the Updates page (src/ui/release_notes.rs); deploy.sh renders the newest three onto the site. Write Upcoming bullets AS FEATURES LAND: one plain sentence for the installer, never the builder.
 
 Remaining: rollback-on-crash, in-flight textbox hand-off across exec.
-Related: [[nick-publishes]], [[project_android_session_capsule]].
+Related: [[nick-publishes]], [[project_session_dies_with_kernel]].
 
 **2026-10-22 deploy shape (bf6a5c0e, Nick: "I'd prefer not to have half uploads"; no resume mode):** release binaries upload to R2 `photon/v<n>/…` (REL_PATH) — never over live names; manifest URLs, both installers (patched at build, guarded) and the site's download links point there; the switch = installers + manifest uploaded last. r2_put waits out a Cloudflare outage (cf_reachable) without spending attempts; the folder 3 releases back is pruned best-effort. Fixed R2 names froze at v124; README APK link → GitHub releases/latest/download. Dev publishes (scripts/release/publish/dev-*.sh) still overwrite fixed -development names.

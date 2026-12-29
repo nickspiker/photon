@@ -1,6 +1,6 @@
 ---
 name: project-spirix-lattice-scheme
-description: "2026-12-18 scheme 3 (FN-DSA-512 signed in Spirix): fgtw verifies it for release bundles only (238aac6); ferros signs in its own tool; the fgtw signer and a fleet-wide move wait on the owner"
+description: "Scheme 3 (FN-DSA-512 signed in Spirix): SHIPPED in v164 2026-12-23, the flag-day release, both switches thrown, capsule warranted; RustDesk, the Pro and the stand-in sign-out still open"
 metadata:
   node_type: memory
   type: project

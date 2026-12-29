@@ -15,4 +15,4 @@ Phase A gave the friend plane the fleet plane's CRDT laws (single writer per lan
 - B4 (2026-08-09): HealLatch, per-key fleet.locked/released (locks commute), canonical roster merge tie-break, roster-pull backstop on the refold edge.
 
 **Why:** the friend plane wedged as serial lockstep over a lossy transport with ~14 patchwork recoveries ending in destructive re-keys; the fleet plane converged because it is a CRDT.
-**How to apply:** never reintroduce gap-streak re-keys or ACK-gated advance. B1→B3 is shipped ([[fleet-epoch-arc-design]]); later lane design: docs/lanes.md, docs/braid.md; [[lane-rotation-wedge-heal]].
+**How to apply:** never reintroduce gap-streak re-keys or ACK-gated advance. B1→B3 is shipped ([[fleet-epoch-arc-design]]); later lane design: docs/lanes.md, docs/braid.md; [[per-device-lanes]].

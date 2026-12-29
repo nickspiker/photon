@@ -16,4 +16,7 @@ metadata:
 - **Echo doctrine:** mic untouched on TX, speaker ducks pre-DAC ([[project_incall_learner]]); vendor voice DSP optional ([[project_wave_fishtank_cellular]]).
 
 Deferred v1 gaps (docs/waves.md "Explicitly deferred"): relay media, group waves, cold-wake ring via FCM, local transcription.
-Related: [[project_wave_card]], [[project_wave_canonical_container]], [[edges-not-timers]].
+Related: [[project_wave_canonical_container]], [[edges-not-timers]].
+
+**Wave card (shipped 2026-09-12/17, folded here):** one row per wave with a typed outcome; the waveform is the seek bar; keep repacks verbatim, never transcodes. A new wave outcome is a wave-row outcome, never a new text row; anything the card needs is computed at keep and stored typed, never decoded at draw time.
+**GOTCHA:** a new history-page column must be declared in `page_schema()` (network/history_pages.rs) as well as the builder and parser, or every seal is refused silently.

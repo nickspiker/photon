@@ -12,7 +12,7 @@ Output streams as DELTAS (only what's new; host spool ≤64 KB, ≤1 Hz, ONE del
 
 **Two hard-won invariants (field-burned 2026-08-22):**
 1. Ephemeral rows REQUIRE anchor-only lanes — woven strands against rows that were never persisted = "braid strand miss", frames held forever.
-2. NEVER bare-clear pending_messages — each frame links the prev hash, so a hole gap-buffers the peer forever. The sanctioned abandon is `rotate_our_lane` ([[lane-rotation-wedge-heal]]).
+2. NEVER bare-clear pending_messages — each frame links the prev hash, so a hole gap-buffers the peer forever. The sanctioned abandon is `rotate_our_lane` ([[per-device-lanes]]).
 
 **Pigeons** (drop a file on a bridge conversation → lands in the host shell's cwd): `send_bridge_pigeon`, `RefKind::BridgePigeon`, `pigeon_chunk` PT frames under the FLEET key, host `network::pigeon::PigeonReceiver` zero-bitmap spool, `land_blob` never overwrites, `BridgeCwdMap`; progress bar via signed `pigeon_ack` (thinned by `pigeon_ack_due`).
 v2 (2026-10-07, after chunks beat their announcement and were dropped): chunks self-describe (`sz` + sealed name `snm`), host repair ask `pigeon_want` on resume + stall, client keeps its copy until `pigeon_ack` got = of, spool records `from` → `rediscover()` at session start.

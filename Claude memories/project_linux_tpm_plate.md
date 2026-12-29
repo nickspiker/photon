@@ -1,6 +1,6 @@
 ---
 name: project_linux_tpm_plate
-description: "2026-11-02 Linux TPM plate BUILT (tohu device::tpm_plate, raw TPM 2.0 over /dev/tpmrm0, EK template, hashed, flushed); photon logs it; needs the user in tss; UNVERIFIED against a real chip; key half (HMAC primary) and Windows TBS next"
+description: "2026-11-02 Linux TPM plate + HMAC key half BUILT (tohu device::tpm_plate, raw TPM 2.0 over /dev/tpmrm0) and VERIFIED on the AMD fTPM; logged only, nothing derives from it; needs the user in tss; Windows TBS next"
 metadata:
   node_type: memory
   type: project

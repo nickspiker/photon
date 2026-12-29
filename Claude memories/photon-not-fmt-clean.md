@@ -14,4 +14,4 @@ Running `cargo fmt` in photon (observed 2026-08-23) reformatted ~40 files across
 
 **How to apply:** after editing, run `cargo fmt`, then `git checkout --` every file you did not edit; commit leftover fmt churn in touched files as a separate `style: cargo fmt over the files this session touched` commit. For per-ticket commits over shared files, hunk-stage with `git diff | <classifier> | git apply --cached`.
 
-Related: [[macbook-trails-remote]], [[commit-trailer-built-with]]
+Related: [[project_two_machine_git_divergence]], [[commit-trailer-built-with]]

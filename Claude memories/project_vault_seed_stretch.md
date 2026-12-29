@@ -1,6 +1,6 @@
 ---
 name: project_vault_seed_stretch
-description: "CSTV-02/LIB-10 vault half (decided 2026-11-03, NOT built): stretch the vault's value-key root thru the memory-hard proof — blocked on the fact that kete's identity is both the key input and the address scope; plan = separate key root in kete, read-both, sweep, dated pin"
+description: "CSTV-02/LIB-10 vault half: the vault value-key root stretched thru the memory-hard proof; BUILT 2026-12-01 as the domain key root in the capsule slot (ihi::handle_proof since a53c4699)"
 metadata:
   type: project
 ---

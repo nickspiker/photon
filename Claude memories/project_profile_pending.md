@@ -1,6 +1,6 @@
 ---
 name: project_profile_pending
-description: 2026-11-10 why set names/avatars show "Pending…": no owner-signed revision, last-heard wins, nobody asks; findings reported, fix = fgtw Profile record (FLOWS.md stage 7)
+description: "Why set names/avatars show \"Pending…\" (2026-11-10): no owner-signed revision, last-heard wins; P1 LANDED 9d7916f6 (signed revisioned name/pin records); P2 open (roster codec, want/hand-on, avatars on every device)"
 metadata:
   type: project
 ---

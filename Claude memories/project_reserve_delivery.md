@@ -14,4 +14,4 @@ The wedge: a row implied-delivered by a FLEET ack that one peer device never got
 - Open (2026-09-08): why a peer's pong can list no head for our own lane label (tip 0) — read the "tip 0 from <dev> — our label X vs their lane head(s)" line.
 
 **Why:** a hole the peer truthfully reports must get filled even after the pending list forgot the row.
-**How to apply:** re-serves keep original stamps and stay bounded; never let convergence re-arm on every testimony change. Related: [[lane-rotation-wedge-heal]], [[per-device-lanes]].
+**How to apply:** re-serves keep original stamps and stay bounded; never let convergence re-arm on every testimony change. Related: [[per-device-lanes]], [[per-device-lanes]].

@@ -1,6 +1,6 @@
 ---
 name: project_vault_domain_separation
-description: "OWNER DIRECTION 2026-12-01: per-domain key separation in the vault so Opsin on ferros opens its own settings and nothing else without consent; grants minted by the identity holder; lands with CSTV-02 key root + chip salt; NOT built; docs/global-vault.md rewritten"
+description: "OWNER DIRECTION 2026-12-01: per-domain key separation in the vault; STAGE 1 BUILT 2026-12-01 (kete domain key + in-place conversion, CSTV-02 root, device-scope salt); grants, shared user domain, chip salts, ferros minting OPEN; field test pending"
 metadata:
   type: project
 ---
