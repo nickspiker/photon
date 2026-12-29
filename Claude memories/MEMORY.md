@@ -80,6 +80,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [Brittany late delivery](project_brittany_late_delivery.md) — 2026-11-13 relay+address+ACK fixes LANDED e0953fce (unverified); era split open, needs her log
 - [Spirix lattice scheme](project_spirix_lattice_scheme.md) — SHIPPED v164 2026-12-23, both switches thrown, capsule warranted; RustDesk, Pro, stand-in sign-out open
 - [Launch speed](project_launch_speed.md) — 2026-12-27: 5.8 s to under 1 s warm; cold launch still stalls on UI-thread vault calls behind the index walk
+- [Woven vault migration](project_woven_vault_migration.md) — Photon stays mirrored until the owner has tested woven fully on ferros; passive carry sketched, not started
 - [Tuhinga](project_tuhinga.md) — BUILT 2026-12-24: vsf::tuhinga (never "page") + Markdown in, ask on a .md attach; never seen on a screen
 - [Group window wedge](project_group_window_wedge.md) — 2026-12-16 Kaitiakitanga: member behind an era never ACKs, 4 pendings park every new row; diagnosed, not fixed
 - [Group chains empty hR](project_group_chains_empty_hr.md) — 2026-11-13 group chains unreadable ("length overflows") from empty hR; writer fixed; on-disk repair + vsf hardening = owner call
