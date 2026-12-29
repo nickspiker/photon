@@ -488,12 +488,16 @@ fn molecule_digest(gid: &crate::types::molecule::MoleculeId, author: &[u8; 32]) 
     relationship_digest(&gid.0, author)
 }
 
-/// A conversation's list avatar: a pie of its standing members' gradients — each slice is `gradient_avatar_rgb` from that person's own seed, the gradient their own row wears — so the row reads as "these people" without an orb of its own. One member = its whole gradient; none = the conversation's `fallback`.
-fn molecule_avatar_rgb(seeds: &[u64], fallback: u64, diam: usize) -> Vec<u8> {
-    if seeds.is_empty() {
+use crate::storage::front::PieSlice;
+
+/// A conversation's list avatar: a pie of its standing members, each slice the same wedge of that person's own avatar, so the row reads as "these people" without an orb of its own. One member = their whole avatar; none = the conversation's `fallback`.
+/// A slice is the member's real picture where `face_of` holds it at this diameter (the owner, 2026-12-29: "show each participant's real avatar wedge"), and otherwise `gradient_avatar_rgb` from their seed, the gradient their own row wears.
+fn molecule_avatar_rgb<'a>(pie: &[PieSlice], face_of: impl Fn(&[u8; 32]) -> Option<&'a [u8]>, fallback: u64, diam: usize) -> Vec<u8> {
+    if pie.is_empty() {
         return gradient_avatar_rgb(fallback, diam);
     }
-    let slices: Vec<Vec<u8>> = seeds.iter().map(|s| gradient_avatar_rgb(*s, diam)).collect();
+    // WHY the length is compared: a face is handed in by its key, scaled by its holder for some diameter, and each slice below is read at this one's indices. PROOF: a face scaled for a smaller disc (a resize between its scaling and this paint) would be indexed past its end.
+    let slices: Vec<Vec<u8>> = pie.iter().map(|s| face_of(&s.who).filter(|f| f.len() == diam * diam * 3).map_or_else(|| gradient_avatar_rgb(s.seed, diam), |f| f.to_vec())).collect();
     if slices.len() == 1 {
         return slices.into_iter().next().unwrap();
     }
@@ -2567,6 +2571,8 @@ pub struct PhotonApp {
     /// A friend's picture changed in the vault since the faces were last written.
     faces_dirty: bool,
     front_tx: Option<std::sync::mpsc::Sender<front::FrontJob>>,
+    /// Members' pictures scaled for a group's pie (`molecule_avatar_rgb`): the member's party id, the diameter, the pixels. Filled as a pie is drawn (`pie_faces_ready`), emptied when any friend's picture changes.
+    pie_faces: Vec<([u8; 32], usize, Vec<u8>)>,
     /// Egged-status probe results by sibling device key — fleet_device_rows' fanout_pairs::load answer, remembered. The Fleet page gathers rows every FRAME, so the per-sibling vault read was a per-frame librarian round trip; a pair secret changes only at ceremony completion, which invalidates its entry there. Same doctrine as avatar_probe_cache: the UI thread's steady state touches the vault zero times.
     egged_cache: crate::linear_map::SortedMap<[u8; 32], bool>,
     /// What the Fleet page last showed, per row (device, online, tier word) — logged on every change so a screen that disagrees with the presence model leaves a trace (field 2026-09-18: Leviathan's page read the Mac offline while its own log said up).
@@ -3093,6 +3099,7 @@ impl PhotonApp {
             faces_listed: None,
             faces_dirty: false,
             front_tx: None,
+            pie_faces: Vec::new(),
             egged_cache: crate::linear_map::SortedMap::new(),
             fleet_rows_logged: Vec::new(),
             pending_geometry_restore: None,

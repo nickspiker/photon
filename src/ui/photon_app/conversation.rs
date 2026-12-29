@@ -3694,6 +3694,8 @@ impl PhotonApp {
                 self.avatar_probe_cache.clear();
                 // And what the faces value holds of this friend (front.rs).
                 self.faces_dirty = true;
+                // And the copies scaled for the groups' pies.
+                self.pie_faces.clear();
                 crate::logf!(
                     "Avatar: installed peer avatar for {}",
                     crate::fp(&contact.handle_proof)

@@ -2603,10 +2603,25 @@ impl PhotonApp {
                         let h = view.face.unwrap();
                         crate::ui::avatar_render::draw_avatar(&mut canvas, avatar_cx, cy, avatar_r, super::group_avatar::face_at(&self.group_faces, &h, diam).unwrap(), diam, Some(rows_clip));
                     }
-                    (_, Some(seeds)) => {
-                        // The group's avatar: a pie of its members' gradients at the row diameter.
+                    (_, Some(pie)) => {
+                        // The group's avatar: a pie of its members at the row diameter, each slice their picture where it is held (a front row's from the front page's faces, front.rs) and their gradient where it is not.
                         let gd = disk_px(avatar_r * 2.0);
-                        crate::ui::avatar_render::draw_avatar(&mut canvas, avatar_cx, cy, avatar_r, &molecule_avatar_rgb(seeds, view.gradient_seed, gd), gd, Some(rows_clip));
+                        let rgb = match (*row, self.front.as_mut()) {
+                            (ReadyRow::Front(_), Some(front)) => {
+                                for face in front.faces.iter_mut().filter(|f| pie.iter().any(|s| s.who == f.key)) {
+                                    if face.scaled.is_none() || face.diameter != gd {
+                                        face.scaled = Some(crate::ui::avatar_render::update_avatar_scaled(&face.pixels, crate::ui::avatar::AVATAR_SIZE, gd));
+                                        face.diameter = gd;
+                                    }
+                                }
+                                molecule_avatar_rgb(pie, |who| front.faces.iter().find(|f| f.key == *who).and_then(|f| f.scaled.as_deref()), view.gradient_seed, gd)
+                            }
+                            _ => {
+                                super::front::pie_faces_ready(&mut self.pie_faces, &self.core.contacts, pie, gd);
+                                molecule_avatar_rgb(pie, |who| self.pie_faces.iter().find(|(w, d, _)| w == who && *d == gd).map(|(.., px)| px.as_slice()), view.gradient_seed, gd)
+                            }
+                        };
+                        crate::ui::avatar_render::draw_avatar(&mut canvas, avatar_cx, cy, avatar_r, &rgb, gd, Some(rows_clip));
                     }
                     _ => {
                         // Default unset avatar: the deterministic gradient (a contact's public proof; a group's id).
@@ -3077,9 +3092,11 @@ impl PhotonApp {
                                 Some(scaled) => crate::ui::avatar_render::draw_avatar(&mut canvas, cx, cy, avatar_r, scaled, diam, Some(content_clip)),
                                 None => {
                                     // No picture (or not here yet): the members' pie the group's row wears.
-                                    let seeds: Vec<u64> = roster.standing().iter().filter(|p| **p != our_hh).map(|p| proof_gradient_seed(&roster.members.get(p).map_or(*p, |m| m.handle_proof))).collect();
+                                    let pie: Vec<PieSlice> = roster.standing().iter().filter(|p| **p != our_hh).map(|p| PieSlice { seed: proof_gradient_seed(&roster.members.get(p).map_or(*p, |m| m.handle_proof)), who: *p }).collect();
                                     let gd = diam.max(1); // an avatar is at least one pixel across — see `disk_px`
-                                    crate::ui::avatar_render::draw_avatar(&mut canvas, cx, cy, avatar_r, &molecule_avatar_rgb(&seeds, proof_gradient_seed(&gid.0), gd), gd, Some(content_clip));
+                                    super::front::pie_faces_ready(&mut self.pie_faces, &self.core.contacts, &pie, gd);
+                                    let rgb = molecule_avatar_rgb(&pie, |who| self.pie_faces.iter().find(|(w, d, _)| w == who && *d == gd).map(|(.., px)| px.as_slice()), proof_gradient_seed(&gid.0), gd);
+                                    crate::ui::avatar_render::draw_avatar(&mut canvas, cx, cy, avatar_r, &rgb, gd, Some(content_clip));
                                 }
                             }
                             #[cfg(not(target_os = "android"))]
@@ -8493,7 +8510,7 @@ struct RowView {
     ring: u32,
     hit: HitId,
     /// A conversation row's pie: the gradient seed of each standing member other than us — the very gradient that person's own row wears (D3, docs/conversations.md: a person looks the same in every conversation on our devices), painted at the row diameter in the loop; `None` = a contact's scaled cache or the gradient seed.
-    pie: Option<Vec<u64>>,
+    pie: Option<Vec<PieSlice>>,
     gradient_seed: u64,
     /// A group's own picture (group_avatar.rs), drawn instead of its pie once it is read and scaled.
     face: Option<[u8; 32]>,
@@ -8540,7 +8557,7 @@ impl RowView {
             unread: true,
             ring: *theme::RING_OFFLINE_COLOUR,
             hit: HIT_NONE,
-            pie: Some(members.iter().map(|p| proof_gradient_seed(&o.snapshot.members.get(p).map_or(*p, |m| m.handle_proof))).collect()),
+            pie: Some(members.iter().map(|p| PieSlice { seed: proof_gradient_seed(&o.snapshot.members.get(p).map_or(*p, |m| m.handle_proof)), who: *p }).collect()),
             gradient_seed: proof_gradient_seed(&o.molecule_id.0),
             face: None,
         }
@@ -8605,7 +8622,7 @@ impl RowView {
             unread: conv.is_some_and(|v| v.unread_count > 0),
             ring,
             hit: if gi < 64 { app.molecule_hit_base + gi as HitId } else { HIT_NONE },
-            pie: Some(members.iter().map(|p| proof_gradient_seed(&roster.members.get(p).map_or(*p, |m| m.handle_proof))).collect()),
+            pie: Some(members.iter().map(|p| PieSlice { seed: proof_gradient_seed(&roster.members.get(p).map_or(*p, |m| m.handle_proof)), who: *p }).collect()),
             gradient_seed: proof_gradient_seed(&gid.0),
             face: roster.avatar_image(),
         }

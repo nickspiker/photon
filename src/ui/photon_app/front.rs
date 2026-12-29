@@ -5,7 +5,7 @@
 //! KEPT: after every tick that drew, the page the list would draw now is compared with the one last written, and a different one goes to the writer's thread, which never runs on the thread that draws.
 
 use super::{dm_conversation, molecule_digest, proof_gradient_seed, ready_admits_contact, ready_admits_group, relationship_digest, AppState, PhotonApp, ReadyFilter};
-use crate::storage::front::{FrontPage, FrontRow};
+use crate::storage::front::{FrontPage, FrontRow, PieSlice};
 use crate::storage::molecule::MoleculePhase;
 use crate::storage::FlatStorage;
 use std::sync::Arc;
@@ -49,6 +49,26 @@ pub fn load(storage: &FlatStorage) -> Option<FrontLoaded> {
     });
     crate::logf!("FRONT: {} row(s) and {} face(s) read and decoded in {} ms", page.rows.len(), faces.len(), t.elapsed().as_millis());
     Some(FrontLoaded { page, faces })
+}
+
+/// The pictures a pie of these slices needs, scaled for `diam` and held in `PhotonApp::pie_faces` (a function of the two fields, so a paint that holds the chrome can call it): each member who is a friend with a picture here, scaled once for a diameter.
+pub(super) fn pie_faces_ready(held: &mut Vec<([u8; 32], usize, Vec<u8>)>, contacts: &[crate::types::Contact], pie: &[PieSlice], diam: usize) {
+    for slice in pie {
+        if held.iter().any(|(who, d, _)| *who == slice.who && *d == diam) {
+            continue;
+        }
+        let Some(base) = contacts.iter().find(|c| c.handle_hash == slice.who).and_then(|c| c.avatar_pixels.as_ref()) else {
+            continue;
+        };
+        let scaled = crate::ui::avatar_render::update_avatar_scaled(base, crate::ui::avatar::AVATAR_SIZE, diam);
+        // A member is drawn at two diameters at most (the list's and the panel's), and a resize walks thru many: the copies for this member at any other diameter go as the new one comes, so the cache holds what the screen shows and not every size it has been.
+        let copies = held.iter().filter(|(who, ..)| *who == slice.who).count();
+        if copies > 1 {
+            let oldest = held.iter().position(|(who, ..)| *who == slice.who).unwrap();
+            held.remove(oldest);
+        }
+        held.push((slice.who, diam, scaled));
+    }
 }
 
 impl PhotonApp {
@@ -129,10 +149,16 @@ impl PhotonApp {
                     digest: Some(molecule_digest(gid, &us)),
                     unread,
                     gradient_seed: proof_gradient_seed(&gid.0),
-                    pie: Some(roster.standing().iter().filter(|p| **p != us).map(|p| proof_gradient_seed(&roster.members.get(p).map_or(*p, |m| m.handle_proof))).collect()),
+                    pie: Some(roster.standing().iter().filter(|p| **p != us).map(|p| PieSlice { seed: proof_gradient_seed(&roster.members.get(p).map_or(*p, |m| m.handle_proof)), who: *p }).collect()),
                     face: None,
                 },
             ));
+            // A member whose picture fills a slice is in the faces value too, listed in their own row or not.
+            for c in self.core.contacts.iter().filter(|c| c.handle_hash != us && roster.is_standing(&c.handle_hash) && c.avatar_pixels.is_some()) {
+                if !listed.iter().any(|(k, _)| *k == c.handle_hash) {
+                    listed.push((c.handle_hash, c.avatar_pin));
+                }
+            }
         }
         // A stable sort, as the list's own: rows of one key keep the order they were gathered in.
         rows.sort_by_key(|(key, _)| *key);

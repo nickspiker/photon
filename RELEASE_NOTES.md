@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **A group's picture shows its people.** A group with no picture of its own wears a pie of its members. Each slice is now that member's real picture where you have it, and their colours where you do not.
 - **Invited back into a group you left.** Someone who had left a group never saw a new invitation to it: the invitation arrived and was filed away without a word. It now shows like any other, and joining brings the group back on all your devices.
 - **Mac notifications are Photon's own.** They used to arrive under Script Editor's name, and clicking one opened Script Editor. They now carry Photon's icon, and a click opens the conversation it is about. macOS asks once whether Photon may send notifications.
 - **Your devices from the command line.** `photon-cli devices` lists your fleet, and `photon-cli on <device>` asks one of your other devices for its log, runs a command in its shell, or restarts Photon there. It works only between your own devices, only while you are signed in on both, and only where Device remote control is on (Security page; off unless you turned it on).

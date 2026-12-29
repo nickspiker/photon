@@ -12,6 +12,13 @@ use vsf::file_format::VsfSection;
 use vsf::types::Tensor;
 use vsf::VsfType;
 
+/// One slice of a group's pie: a standing member's gradient seed, and the member (their party id), whose picture fills the slice where this device holds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PieSlice {
+    pub seed: u64,
+    pub who: [u8; 32],
+}
+
 /// One row of the list as it draws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrontRow {
@@ -24,8 +31,8 @@ pub struct FrontRow {
     pub unread: bool,
     /// The seed of the gradient the row wears where it has no picture.
     pub gradient_seed: u64,
-    /// A group's pie, one gradient seed a standing member; None is a person's row.
-    pub pie: Option<Vec<u64>>,
+    /// A group's pie, one slice a standing member; None is a person's row.
+    pub pie: Option<Vec<PieSlice>>,
     /// The key of this row's picture in the faces value (a friend's handle hash), where the vault holds one.
     pub face: Option<[u8; 32]>,
 }
@@ -92,7 +99,14 @@ pub fn encode_page(page: &FrontPage) -> Result<Vec<u8>, String> {
         }
         r.set_uint("gradient", row.gradient_seed);
         if let Some(pie) = &row.pie {
-            r.add_field("pie", VsfType::t_u6(Tensor::new(vec![pie.len()], pie.clone())));
+            // A group with nobody else in it has a pie of no slices, which is not a person's row: the flag says which.
+            r.add_flag("group");
+            for slice in pie {
+                let mut s = VsfSection::new("slice");
+                s.set_uint("seed", slice.seed);
+                s.add_field("who", VsfType::hb(slice.who.to_vec()));
+                r.add_nested_section(s);
+            }
         }
         if let Some(f) = row.face {
             r.add_field("face", VsfType::hb(f.to_vec()));
@@ -120,16 +134,15 @@ pub fn decode_page(doc: &[u8]) -> Result<FrontPage, String> {
         page.zoom = Some(*z);
     }
     for r in sec.nested_sections("row") {
-        let first = |n: &str| r.get_field(n).and_then(|f| f.values.first());
         page.rows.push(FrontRow {
             name: r.text("name").unwrap_or_default().to_string(),
             real_name: r.flag("real_name"),
             digest: r.bytes32("digest"),
             unread: r.flag("unread"),
             gradient_seed: r.uint("gradient").ok_or("front: a row with no gradient")?,
-            pie: match first("pie") {
-                Some(VsfType::t_u6(t)) => Some(t.data.clone()),
-                _ => None,
+            pie: match r.flag("group") {
+                true => Some(r.nested_sections("slice").map(|s| Some(PieSlice { seed: s.uint("seed")?, who: s.bytes32("who")? })).collect::<Option<Vec<_>>>().ok_or("front: a slice with no seed or no member")?),
+                false => None,
             },
             face: r.bytes32("face"),
         });
@@ -216,7 +229,7 @@ mod tests {
             zoom: Some(1.25),
             rows: vec![
                 FrontRow { name: "A friend".into(), real_name: true, digest: Some([7; 32]), unread: true, gradient_seed: u64::MAX, pie: None, face: Some([9; 32]) },
-                FrontRow { name: String::new(), real_name: false, digest: None, unread: false, gradient_seed: 0, pie: Some(vec![1, 2, 3]), face: None },
+                FrontRow { name: String::new(), real_name: false, digest: None, unread: false, gradient_seed: 0, pie: Some(vec![PieSlice { seed: 1, who: [2; 32] }, PieSlice { seed: u64::MAX, who: [3; 32] }]), face: None },
                 FrontRow { name: "An atom".into(), real_name: true, digest: Some([1; 32]), unread: false, gradient_seed: 5, pie: Some(Vec::new()), face: None },
             ],
         };
