@@ -26,6 +26,9 @@ static SCANNING: Mutex<bool> = Mutex::new(false);
 /// Everything heard this scan session, deduped by UUID. Cleared on scan start.
 static HEARD: Mutex<Vec<HeardBeacon>> = Mutex::new(Vec::new());
 
+/// The most distinct service UUIDs held per scan (security audit NET-18): there is no magic prefix to filter on, so every advertised UUID in BLE range is stored and each beacon heard costs a linear search of the list; a flood of random UUIDs made the list and that search grow without bound while the Fleet page was open. Past this the one heard longest ago makes room: a real beacon evicted is advertised again within a second or two and is then first-heard once more (its row lights as before), so the flood costs the joiner a delay and no more. 1024 is far above the devices in range of a phone in a crowd.
+const MAX_HEARD: usize = 1 << 10;
+
 /// Called when a UUID is heard for the first time this scan session, so the UI thread wakes and hands it to the add flow (no poll).
 #[allow(clippy::type_complexity)]
 static WAKER: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
@@ -102,6 +105,11 @@ pub fn on_uuid_heard(uuid: [u8; BEACON_UUID_LEN]) {
                 false
             }
             None => {
+                if heard.len() >= MAX_HEARD {
+                    if let Some(oldest) = heard.iter().enumerate().min_by_key(|(_, b)| b.last_seen).map(|(i, _)| i) {
+                        heard.swap_remove(oldest);
+                    }
+                }
                 heard.push(HeardBeacon {
                     uuid,
                     last_seen: Instant::now(),
@@ -484,4 +492,30 @@ mod imp {
     }
 
     pub(super) fn stop_scan() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flood of distinct UUIDs holds the list at MAX_HEARD, the newest are kept and the longest-unheard make room (NET-18). Set up through the statics: `start_scan` would start the platform's real scanner.
+    #[test]
+    fn a_flood_of_uuids_cannot_grow_the_heard_list_past_its_bound() {
+        *SCANNING.lock().unwrap() = true;
+        HEARD.lock().unwrap().clear();
+        let id = |n: usize| {
+            let mut u = [0u8; BEACON_UUID_LEN];
+            u[..8].copy_from_slice(&(n as u64).to_le_bytes());
+            u
+        };
+        for n in 0..MAX_HEARD + 50 {
+            on_uuid_heard(id(n));
+        }
+        let heard = heard();
+        assert_eq!(heard.len(), MAX_HEARD);
+        assert!(heard.iter().any(|b| b.uuid == id(MAX_HEARD + 49)), "the newest is kept");
+        assert!(!heard.iter().any(|b| b.uuid == id(0)), "the one heard longest ago made room");
+        *SCANNING.lock().unwrap() = false;
+        HEARD.lock().unwrap().clear();
+    }
 }
