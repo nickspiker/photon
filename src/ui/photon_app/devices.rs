@@ -1134,11 +1134,13 @@ impl super::app_core::Core {
                     relay_unless_direct_trusted(&sib, crate::network::udp::get_local_ip()),
                 ),
                 None => {
+                    // A device just added is a sibling before its row holds any address: send where it was heard on this network, which needs no internet, and by the relay beside it.
+                    let heard = self.lan_heard_addr.iter().find(|(k, _)| *k == sib_key).map(|(_, a)| *a);
                     let relays = sib.relay_device_list();
-                    if relays.is_empty() {
+                    if heard.is_none() && relays.is_empty() {
                         continue;
                     }
-                    (unspecified, None, relays)
+                    (heard.unwrap_or(unspecified), None, relays)
                 }
             };
             crate::log_err!(dispatch.send(crate::network::status::HistorySendRequest {
