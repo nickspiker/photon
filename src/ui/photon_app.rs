@@ -2690,6 +2690,8 @@ enum GatedSwitch {
     RemoteControl,
     /// Root for remote commands: a sudo in a sibling's command runs as root here.
     Root,
+    /// The remote shell: a sibling's shell commands run here, as this user.
+    Shell,
 }
 
 impl PhotonApp {

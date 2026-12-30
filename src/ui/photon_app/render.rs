@@ -6601,6 +6601,23 @@ impl PhotonApp {
                                 &tr(fgtw::text::Msg::SecRemoteHint),
                                 5, if self.core.bridge_shell { *theme::PILL_GREEN } else { *theme::PILL_GREY }, false, true);
                         }
+                        // THE REMOTE SHELL (owner 2026-12-30; fgtw BRIDGE.md section 8): a sibling's shell commands, apart from the other verbs remote control covers, because a shell hands over this user account.
+                        // It can be turned on only while remote control is on, and off at any time. While a sibling has a shell running here, a line under the switch names it.
+                        #[cfg(all(unix, not(target_os = "android")))]
+                        if let Some(target_on) = self.unattended_confirm.filter(|_| self.confirm_switch == super::GatedSwitch::Shell) {
+                            handle_gate!(
+                                tr(if target_on { fgtw::text::Msg::SecShellEnableAsk } else { fgtw::text::Msg::SecShellDisableAsk }),
+                                tr(if target_on { fgtw::text::Msg::SecEnable } else { fgtw::text::Msg::SecDisable })
+                            );
+                        } else {
+                            action(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map,
+                                &tr(fgtw::text::Msg::SecShell { on: self.core.remote_shell }),
+                                &tr(fgtw::text::Msg::SecShellHint),
+                                8, if self.core.remote_shell { *theme::PILL_GREEN } else { *theme::PILL_GREY }, false, self.core.bridge_shell || self.core.remote_shell);
+                            for name in Self::remote_shells_open(&self.core, self.bridge_fg.as_ref()) {
+                                flow.line(&mut canvas, ctx.text, &tr(fgtw::text::Msg::SecShellOpen(&name)), hspan2, *theme::SEARCH_FOUND_COLOUR, 600);
+                            }
+                        }
                         // ROOT FOR REMOTE COMMANDS (owner 2026-12-17): a sudo in a sibling's command runs as root here, each one under that device's signed grant.
                         // It can be turned on only while remote control is on, and off at any time.
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -6613,7 +6630,7 @@ impl PhotonApp {
                             action(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map,
                                 &tr(fgtw::text::Msg::SecRoot { on: self.core.bridge_root }),
                                 &tr(fgtw::text::Msg::SecRootHint),
-                                7, if self.core.bridge_root { *theme::PILL_GREEN } else { *theme::PILL_GREY }, false, self.core.bridge_shell || self.core.bridge_root);
+                                7, if self.core.bridge_root { *theme::PILL_GREEN } else { *theme::PILL_GREY }, false, self.core.shell_allowed() || self.core.bridge_root);
                         }
                         flow.gap(hspan2 * 0.4);
                         // LEAVER's pending departure (owner, 2026-11-10): it is asking the person's devices, approve on any of them. No words, and nothing about which devices answered or how they are reached. A denied request says so; asking again (Release) makes a new request.

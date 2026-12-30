@@ -68,7 +68,7 @@ A host is only useful while photon is running on it. `photon --lifeline` runs th
 
 One setting on the Security page, **device remote control**, covers both directions of control on a computer (owner, 2026-12-08: terminal access and bridge-device access are one thing):
 
-- **Taken:** this device runs the commands its siblings send (the shell of law 3).
+- **Taken:** this device answers the verbs its siblings ask (log, restart, offers), and with the remote shell's own switch on as well, runs the commands they send (the shell of law 3).
 - **Given:** this device signs a hello for the bridge program on the same computer, which then works another device of the fleet (fgtw BRIDGE.md, ferros FLEET-SESSION.md).
 
 It is off on a new device, kept on this device only and never synced. It turns on or off only behind the typed handle: the pill opens a handle box, the handle's memory-hard proof is checked against the live session, and only a match moves the switch. That is the same gate auto-attest on reboot has, and it holds in both directions, so a person who merely reached an unlocked screen can neither open the device up nor close it.
@@ -83,10 +83,21 @@ Photon answers whether it has a window or runs as the lifeline. With no Photon r
 
 A fleet lock drops the session and the fleet key's copy in RAM, so a locked device fails gate 0 from then on. Windows has no control socket yet, so the bridge cannot ride Photon there.
 
+### The remote shell
+
+A second Security switch, **remote shell** (owner, 2026-12-30; the rule is fgtw BRIDGE.md section 8, "The shell is the stated exception").
+Until then remote control alone ran a sibling's commands. A shell hands the sibling this user account, and nothing that receives a command can hold it to the command line rules by reading it, so the shell is offered by a switch of its own.
+It can be turned on only while device remote control is on, behind the same typed handle, and it is kept on this device only (`bridge.shell_verbs`).
+With it off a command row on the conversation bridge is answered with the refusal and never run, the fleet's bridge does not hold `shell.run` or `shell.reset` in its table (a request for one names nothing), and root for remote commands gives nothing.
+Turning it off, or turning remote control off, ends every shell a sibling has open here.
+Each command is in this device's log whole, with the device that sent it and the status it ended with.
+While a sibling has a shell running here the Security page names it under the switch, and the first command of a shell raises a toast that says whose it is.
+A device that had remote control on before this switch existed has the shell OFF until the person turns it on there.
+
 ### Root for remote commands
 
-A second Security switch, **root for remote commands**, on Linux and macOS (owner, 2026-12-17: "check the box, it then asks the system, you type it in and grant it and it sticks forever").
-It can be turned on only while device remote control is on, behind the same typed handle, and then the computer's own administrator prompt comes up once (`pkexec` on Linux, the system dialog on macOS).
+A third Security switch, **root for remote commands**, on Linux and macOS (owner, 2026-12-17: "check the box, it then asks the system, you type it in and grant it and it sticks forever").
+It can be turned on only while the remote shell is on, behind the same typed handle, and then the computer's own administrator prompt comes up once (`pkexec` on Linux, the system dialog on macOS).
 That prompt runs Photon's install verb as root, which puts three things in one directory only root can change (`/usr/local/libexec/photon-root` on Linux, `/Library/PrivilegedHelperTools/photon-root` on macOS) and one line in `/etc/sudoers.d/photon-root`:
 
 0. **The helper.** A copy of the Photon program as it was at that moment. Started from that path it is never Photon: it is the helper and nothing else.

@@ -443,6 +443,75 @@ impl super::app_core::Core {
     }
 }
 
+/// The device-local setting behind the remote shell's switch (see `set_remote_shell`).
+const REMOTE_SHELL_KEY: &str = "bridge.shell_verbs";
+
+impl super::app_core::Core {
+    /// The remote shell's switch (`bridge.shell_verbs`): device-local, default off, flipped from this device's own Security page behind the typed handle.
+    /// Off ends every shell a sibling has open on the fleet's bridge here; the conversation bridge's shells are ended by the app, which holds their registry (`end_remote_shells`).
+    pub(super) fn set_remote_shell(&mut self, on: bool) {
+        self.remote_shell = on;
+        if !on {
+            self.fb_end_shells();
+        }
+        let now = vsf::eagle_time_oscillations();
+        if self.ensure_fleet_settings() {
+            let fs = self.fleet_settings.as_mut().unwrap();
+            if fs.linked(REMOTE_SHELL_KEY) {
+                fs.set_link(REMOTE_SHELL_KEY, false, now);
+            }
+            if fs.set(REMOTE_SHELL_KEY, vsf::VsfType::u0(on), now) {
+                crate::logf!("SETTINGS: {} = {} (device-local)", REMOTE_SHELL_KEY, on);
+                self.persist_and_push_settings();
+            }
+        }
+    }
+
+    /// The remote shell's switch, read at session start: absent = off.
+    pub(super) fn load_remote_shell(&mut self) {
+        self.remote_shell = self
+            .fleet_settings
+            .as_ref()
+            .and_then(|fs| fs.device_local(REMOTE_SHELL_KEY))
+            .and_then(crate::storage::fleet_settings::as_bool)
+            .unwrap_or(false);
+    }
+
+    /// Whether a sibling's shell command runs here: remote control and the shell's own switch, both.
+    pub(super) fn shell_allowed(&self) -> bool {
+        self.bridge_shell && self.remote_shell
+    }
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
+impl PhotonApp {
+    /// End every shell a sibling has open here, on both bridges: run when remote control or the remote shell is switched off.
+    pub(super) fn end_remote_shells(&mut self) {
+        self.core.fb_end_shells();
+        let devs: Vec<[u8; 32]> = self.bridge_fg.as_ref().map(|fg| fg.lock().unwrap().iter().map(|(dev, _)| *dev).collect()).unwrap_or_default();
+        if let Some(tx) = self.core.bridge_cmd_tx.as_ref() {
+            for dev in devs {
+                crate::logf!("BRIDGE: the shell {} had open here is ended (switched off)", crate::fp(&dev));
+                crate::log_err!(tx.send(BridgeJob::Reset(dev)), "the bridge reset to its executor");
+            }
+        }
+    }
+
+    /// The names of the person's other devices that have a shell running on this one, for the Security page's line.
+    /// Everything read is in RAM. It takes the two fields it reads, not the app, because the page is drawn with the app's chrome borrowed.
+    pub(super) fn remote_shells_open(core: &super::app_core::Core, fg: Option<&BridgeFgMap>) -> Vec<String> {
+        let mut devs = core.fb_shell_operators();
+        if let Some(fg) = fg {
+            for (dev, pid) in fg.lock().unwrap().iter() {
+                if *pid > 0 && !devs.contains(dev) {
+                    devs.push(*dev);
+                }
+            }
+        }
+        devs.iter().map(|dev| core.fb_device_name(dev)).collect()
+    }
+}
+
 impl PhotonApp {
 
     /// HOST role, chat transport: a NEW command arrived as an ordinary chat message in the sibling `ci`'s conversation — dispatch it to the OFF-THREAD bridge executor, which runs it in that sibling's PERSISTENT shell and posts the raw output back for `drain_bridge_output` to reply with (typed RefKind::BridgeOut so it renders but never re-runs). Running the shell inline froze the host's event loop for the command's whole duration, stalling the ACK it owes the operator (field 2026-08-22). ONE shell per sibling, spawned on first command and reused after so `cd`/env/state persist like a real session; the executor thread OWNS the shells so nothing blocks the UI.
@@ -453,7 +522,13 @@ impl PhotonApp {
             return;
         };
         self.ensure_bridge_exec();
-        let job = if self.core.bridge_shell {
+        let job = if self.core.shell_allowed() {
+            // THE GLASS SHOWS IT (BRIDGE.md section 8): the first command of a shell says whose it is.
+            let fresh = self.bridge_fg.as_ref().is_none_or(|fg| fg.lock().unwrap().get(&dev).is_none_or(|pid| *pid <= 0));
+            if fresh {
+                let name = self.core.fb_device_name(&dev);
+                self.core.say(tr(fgtw::text::Msg::SecShellOpen(&name)).into_owned());
+            }
             // The row's root grant is held while the row runs, for the helper to be told of; with the root switch off it is dropped here and no sudo in the row gets anything.
             if let Some(grant) = root.filter(|_| self.core.bridge_root) {
                 crate::log("BRIDGE: this command carries a root grant");
@@ -461,7 +536,7 @@ impl PhotonApp {
             }
             BridgeJob::Run(contact, dev, cmd.to_string(), cmd_ts)
         } else {
-            crate::log("BRIDGE: a command arrived with Shell off on this host — refused, not run");
+            crate::logf!("BRIDGE: a command arrived from {} with the remote shell off on this host: refused, not run", crate::fp(&dev));
             BridgeJob::Refuse(contact, dev, cmd_ts)
         };
         if let Some(tx) = self.core.bridge_cmd_tx.as_ref() {
@@ -871,7 +946,8 @@ impl PhotonApp {
                         BridgeJob::Run(..) | BridgeJob::Refuse(..) => {
                             let (contact, dev, cmd, ts) = match job {
                                 BridgeJob::Run(contact, dev, cmd, ts) => {
-                                    crate::logf!("BRIDGE: running command from sibling: {}", cmd);
+                                    // ON THE RECORD (BRIDGE.md section 8, rule 9): which machine, and the command itself.
+                                    crate::logf!("BRIDGE: {} runs: {}", crate::fp(&dev), cmd);
                                     (contact, dev, Some(cmd), ts)
                                 }
                                 BridgeJob::Refuse(contact, dev, ts) => (contact, dev, None, ts),
@@ -1503,7 +1579,7 @@ impl super::app_core::Core {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn answer_bridge_roots(&mut self) {
         for mut ask in crate::platform::control::take_roots() {
-            let answer = (self.bridge_shell && self.bridge_root)
+            let answer = (self.shell_allowed() && self.bridge_root)
                 .then(|| self.session.as_ref().filter(|_| self.phase == super::app_core::Phase::Attested).map(|s| s.handle_proof))
                 .flatten()
                 .and_then(|hp| crate::network::fgtw::fleet::held_chain(&hp))

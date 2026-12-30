@@ -3,7 +3,7 @@
 //! One device of the fleet works another: the operator asks for a verb of the one list (`fgtw::bridge::VERBS`), the host does it and answers.
 //! Everything that decides anything is fgtw's: the session, the 256-bit request, the seal. This file is the embedding BRIDGE.md section 5 describes:
 //! - **The carrier.** Each of the bridge's documents rides one `fleet_bridge` frame to a sibling, over whatever path the sibling has (direct, a PT transfer, the relay).
-//! - **The host.** What this device does for each verb it offers, behind the one switch (device remote control, Security page, off on a new device).
+//! - **The host.** What this device does for each verb it offers, behind device remote control (Security page, off on a new device), and for the shell verbs the remote shell switch beside it.
 //! - **The local door.** A program on this computer (photon-cli) names a device and a verb on the control socket, and this Photon, which holds the attest, is the operator for it.
 //!
 //! The older bridge (bridge.rs) rides a sibling's conversation rows and stays as it is until it moves onto this one.
@@ -27,8 +27,9 @@ const DOES: [&str; 5] = ["offers", "log", "restart", "shell.run", "shell.reset"]
 const DOES: [&str; 3] = ["offers", "log", "restart"];
 
 /// The host's table: what this device offers a sibling while device remote control is on.
-fn table() -> Vec<bridge::Verb> {
-    DOES.iter().filter_map(|name| bridge::verb(name).copied()).collect()
+/// The shell verbs are lines of it only while the remote shell's own switch is on (BRIDGE.md section 8): with it off they name nothing, as any verb a host does not hold.
+fn table(shell: bool) -> Vec<bridge::Verb> {
+    DOES.iter().filter(|name| shell || !name.starts_with("shell.")).filter_map(|name| bridge::verb(name).copied()).collect()
 }
 
 /// A worker's finished verb: which session asked, the request it answers, and the answer blob (`None`: it ran and did not succeed).
@@ -143,6 +144,30 @@ impl super::app_core::Core {
     /// The handle proof of the person attested here now, or `None`.
     fn fb_attested(&self) -> Option<[u8; 32]> {
         self.session.as_ref().filter(|_| self.phase == super::app_core::Phase::Attested).map(|s| s.handle_proof)
+    }
+
+    /// End every shell a sibling has open on this device: the remote shell, or remote control, was switched off.
+    pub(super) fn fb_end_shells(&mut self) {
+        #[cfg(all(unix, not(target_os = "android")))]
+        for h in self.fleet_bridge.hosting.iter_mut() {
+            if h.shell.take().is_some() {
+                crate::logf!("FLEET BRIDGE: the shell {} had open here is ended (switched off)", crate::fp(&h.operator));
+            }
+        }
+    }
+
+    /// The siblings that have a shell running here now.
+    #[cfg(all(unix, not(target_os = "android")))]
+    pub(super) fn fb_shell_operators(&self) -> Vec<[u8; 32]> {
+        self.fleet_bridge.hosting.iter().filter(|h| h.shell.as_ref().is_some_and(|s| s.pid.load(std::sync::atomic::Ordering::Relaxed) > 0)).map(|h| h.operator).collect()
+    }
+
+    /// A device of this fleet by the name the person gave it, for a line a person reads.
+    pub(super) fn fb_device_name(&self, device: &[u8; 32]) -> String {
+        match self.session.as_ref() {
+            Some(session) => super::machine_name(device, &session.identity_seed, self.fleet_settings.as_ref()),
+            None => crate::fp(device).to_string(),
+        }
     }
 
     fn fb_is_sibling(&self, device: &[u8; 32]) -> bool {
@@ -267,7 +292,7 @@ impl super::app_core::Core {
             self.fleet_bridge.hosting.remove(i);
             return self.fb_refuse(from, if self.bridge_shell { Why::NobodyHere } else { Why::RemoteOff });
         }
-        match self.fleet_bridge.hosting[i].host.take(&table(), ask) {
+        match self.fleet_bridge.hosting[i].host.take(&table(self.remote_shell), ask) {
             Err(miss) => self.fb_send(from, vec![miss]),
             Ok(hit) if hit.argument.is_some() => {
                 self.fleet_bridge.hosting[i].waiting = Some(hit);
@@ -320,10 +345,11 @@ impl super::app_core::Core {
         let Some(serial) = self.fleet_bridge.hosting.iter().find(|h| h.operator == from).map(|h| h.serial) else {
             return;
         };
-        let offered = table();
+        let offered = table(self.remote_shell);
         let Some(verb) = offered.iter().find(|v| v.id() == hit.verb) else {
             return;
         };
+        // ON THE RECORD (BRIDGE.md section 8, rule 9): the verb and which machine asked.
         crate::logf!("FLEET BRIDGE: {} asks for {}", crate::fp(&from), verb.name);
         match verb.name {
             "offers" => self.fb_finish((serial, hit, Some(bridge::offers(&offered)))),
@@ -348,8 +374,16 @@ impl super::app_core::Core {
                 let Some(h) = self.fleet_bridge.hosting.iter_mut().find(|h| h.operator == from) else {
                     return;
                 };
-                let shell = h.shell.get_or_insert_with(|| spawn_shell(serial, tx, wake));
+                // A shell's command is on the record whole: the verb's name alone says nothing of what was done.
+                crate::logf!("FLEET BRIDGE: {} runs: {}", crate::fp(&from), command);
+                let fresh = h.shell.is_none();
+                let shell = h.shell.get_or_insert_with(|| spawn_shell(serial, from, tx, wake));
                 crate::log_err!(shell.jobs.send((hit, command)), "a command to the fleet bridge's shell");
+                // THE GLASS SHOWS IT: the first command of a shell says whose it is.
+                if fresh {
+                    let name = self.fb_device_name(&from);
+                    self.say(crate::ui::lang::tr(fgtw::text::Msg::SecShellOpen(&name)).into_owned());
+                }
             }
             #[cfg(all(unix, not(target_os = "android")))]
             "shell.reset" => {
@@ -431,7 +465,7 @@ impl super::app_core::Core {
 
 /// The shell's thread for one hosted session: it owns the `bash`, runs one command at a time, and hands back everything the command wrote.
 #[cfg(all(unix, not(target_os = "android")))]
-fn spawn_shell(serial: u64, finished: std::sync::mpsc::Sender<Finished>, wake: Option<std::sync::Arc<dyn fluor::host::WakeSender<crate::ui::PhotonEvent>>>) -> Shell {
+fn spawn_shell(serial: u64, operator: [u8; 32], finished: std::sync::mpsc::Sender<Finished>, wake: Option<std::sync::Arc<dyn fluor::host::WakeSender<crate::ui::PhotonEvent>>>) -> Shell {
     let (jobs, rx) = std::sync::mpsc::channel::<(bridge::Hit, String)>();
     let pid = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
     let pid_thread = pid.clone();
@@ -457,7 +491,10 @@ fn spawn_shell(serial: u64, finished: std::sync::mpsc::Sender<Finished>, wake: O
                     }
                 });
                 // The shell's status is 0 to 255; a status the shell did not report reads as 255.
-                ran.ok().and_then(|(exit, cwd, _)| bridge::shell_ran(&bridge::ShellRan { exit: exit as u8, cwd, out, cut }).ok())
+                ran.ok().and_then(|(exit, cwd, _)| {
+                    crate::logf!("FLEET BRIDGE: the command from {} ended with status {}", crate::fp(&operator), exit);
+                    bridge::shell_ran(&bridge::ShellRan { exit: exit as u8, cwd, out, cut }).ok()
+                })
             });
             // A command that ended with no status ended because the shell did (a reset, or it exited): the next command starts another.
             if blob.is_none() {
@@ -470,6 +507,20 @@ fn spawn_shell(serial: u64, finished: std::sync::mpsc::Sender<Finished>, wake: O
     });
     crate::log_err!(spawned, "FLEET BRIDGE: the shell's thread");
     Shell { jobs, pid }
+}
+
+#[cfg(test)]
+mod table_tests {
+    /// The shell verbs are lines of the host's table only while the remote shell's own switch is on; the other verbs are there either way (fgtw BRIDGE.md section 8).
+    #[test]
+    fn the_shell_is_offered_only_by_its_own_switch() {
+        let (off, on) = (super::table(false), super::table(true));
+        assert!(off.iter().all(|v| !v.name.starts_with("shell.")), "no shell verb with the switch off");
+        assert!(off.iter().any(|v| v.name == "log") && off.iter().any(|v| v.name == "offers") && off.iter().any(|v| v.name == "restart"));
+        assert!(on.len() >= off.len() && off.iter().all(|v| on.iter().any(|o| o.id() == v.id())), "the switch only adds");
+        #[cfg(all(unix, not(target_os = "android")))]
+        assert!(on.iter().any(|v| v.name == "shell.run") && on.iter().any(|v| v.name == "shell.reset"));
+    }
 }
 
 // ── The operator, and the local door ──

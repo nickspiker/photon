@@ -1148,6 +1148,21 @@ impl FluorApp<Px> for PhotonApp {
                             let id = tb.hit_id();
                             self.change_focus(Some(id));
                         }
+                    } else if slot == 8 {
+                        // The remote shell (owner 2026-12-30): as the switches beside it, a tap opens the handle gate and the proven handle carries the change.
+                        // It turns on only while remote control is on, and off at any time (the pill is drawn disabled otherwise; this is the same test, since a hit map can be stale by a frame).
+                        #[cfg(all(unix, not(target_os = "android")))]
+                        if self.core.bridge_shell || self.core.remote_shell {
+                            let on = !self.core.remote_shell;
+                            self.unattended_confirm = Some(on);
+                            self.confirm_switch = super::GatedSwitch::Shell;
+                            self.unattended_confirm_failed = false;
+                            if let Some(tb) = self.unattended_confirm_tb.as_mut() {
+                                tb.clear();
+                                let id = tb.hit_id();
+                                self.change_focus(Some(id));
+                            }
+                        }
                     } else if slot == 7 {
                         // Root for remote commands: as the switch above, a tap opens the handle gate and the proven handle carries the change; turning it on then puts the computer's own administrator prompt up.
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3994,8 +4009,21 @@ impl FluorApp<Px> for PhotonApp {
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         self.root_switch(target_on);
                     }
+                    super::GatedSwitch::Shell => {
+                        self.core.set_remote_shell(target_on);
+                        #[cfg(all(unix, not(target_os = "android")))]
+                        if !target_on {
+                            self.end_remote_shells();
+                        }
+                        crate::logf!("SECURITY: remote shell → {} (handle proven)", if target_on { "on" } else { "off" });
+                        self.core.say(tr(if target_on { fgtw::text::Msg::SecShellOn } else { fgtw::text::Msg::SecShellOff }).into_owned());
+                    }
                     super::GatedSwitch::RemoteControl => {
                         self.core.set_bridge_shell(target_on);
+                        #[cfg(all(unix, not(target_os = "android")))]
+                        if !target_on {
+                            self.end_remote_shells();
+                        }
                         crate::logf!("SECURITY: device remote control → {} (handle proven)", if target_on { "on" } else { "off" });
                         self.core.say(tr(if target_on { fgtw::text::Msg::SecRemoteOn } else { fgtw::text::Msg::SecRemoteOff }).into_owned());
                     }

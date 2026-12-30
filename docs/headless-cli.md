@@ -116,6 +116,8 @@ The running Photon holds the attest and is the operator. photon-cli holds nothin
 
 `<device>` is its name, the start of its name, or the start of its key; a word that fits two devices is refused.
 Both ends need device remote control on (Security page), someone attested, and a build that carries the bridge.
+`run` and `reset` also need the remote shell on at the far device (its Security page; docs/bridge.md, "The remote shell"): without it that device offers no shell verb and photon-cli says so.
+Every request a program makes of this door, and every verb a sibling asks, is a line in the device's log (fgtw BRIDGE.md section 8, rule 9).
 Photon keeps one session a device and asks one request at a time; a second `on` for the same device waits its turn.
 `--fresh` drops the session with that device and opens another: use it when an answer never came. On the host a new session ends what the old one was running.
 The shell is one `bash` a session, kept between commands (the directory and the environment stay), with no terminal; the output comes back whole at the end, up to 4 MiB.

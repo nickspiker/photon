@@ -819,6 +819,7 @@ impl PhotonApp {
         }
         self.load_ideas_ticker();
         self.core.load_bridge_shell();
+        self.core.load_remote_shell();
         self.core.load_bridge_root();
         // The remembered mic / speaker / camera picks (device-local): the next wave and beam open them.
         self.core.apply_device_picks();

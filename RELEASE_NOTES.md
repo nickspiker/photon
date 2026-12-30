@@ -18,6 +18,7 @@ One sentence per line, however long; plain language for the person who installs 
 - **Catching a device up no longer floods the relay.** A device copying history thru the relay sent every queued message at once and waited out each one that failed. It now sends one at a time per device and rests after a failure.
 - **A group member with no known address is looked for at once.** Sending to a group where one member's address is unknown asks your friends' phonebooks then, not at the next round.
 - **Many conversations no longer stall the keep-alive.** With enough conversations, the reply that keeps a path open grew past what one packet holds and stopped going out. It is now split across replies.
+- **The remote shell has its own switch.** Remote control used to include running commands from your other devices. Running commands now has a switch of its own on the Security page, beside remote control, turned on with your handle like the others. It is OFF after this update even where remote control is on, so turn it on at each device you run commands on. Every command is written to that device's log, the page names any device that has a shell open, and switching it off ends those shells.
 
 ## v165
 - **Tuhinga.** Attach a Markdown file and Photon shows it laid out, with headings, lists, tables and code, and asks whether to send it as a tuhinga (VSF's own written document) or as the file it is. A tuhinga someone sends you opens in the reader.

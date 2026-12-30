@@ -125,8 +125,23 @@ impl PhotonApp {
             Err(why) => return refuse(why),
         };
         let to = req.to;
+        // ON THE RECORD (fgtw BRIDGE.md section 8, rule 9): the verb, and that a program on this computer asked (the socket takes this user's processes only).
+        // `status` is left out: it is how a terminal polls, it changes nothing and it reads no contact.
+        let name = match req.verb {
+            Some(verb::STATUS) => None,
+            Some(verb::CONTACTS) => Some("contacts"),
+            Some(verb::MESSAGES) => Some("messages"),
+            Some(verb::SEND) => Some("send"),
+            _ => Some("a verb this Photon does not have"),
+        };
         if let Err(why) = switch_allows(req.verb, self.core.bridge_shell) {
+            if let Some(name) = name {
+                crate::logf!("HEADLESS: a program on this computer asked for {}: refused, {}", name, why);
+            }
             return refuse(why);
+        }
+        if let Some(name) = name {
+            crate::logf!("HEADLESS: a program on this computer asks for {}", name);
         }
         match req.verb {
             Some(verb::STATUS) => self.cmd_status(),
