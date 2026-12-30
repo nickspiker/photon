@@ -1650,6 +1650,32 @@ async fn run_lan_listener(
     }
 }
 
+/// Most bytes of sync records one pong carries: a UDP datagram holds 65,507, and the rest of the pong (name, profile, release claim) needs room beside them.
+const PONG_RECORD_BYTES: usize = 3 << 14;
+
+/// The sync records one pong carries: all of them when they fit. A pong over the datagram limit is not sent at all, so the peer reads us as offline; past it, each pong takes a run from `start` (random per pong), and every conversation is in some pongs. Receivers act only on the records present.
+fn records_for_pong(all: &[SyncRecord], start: usize) -> Vec<SyncRecord> {
+    // Encoded size of one record, measured 2026-12-12: 250 bytes with one lane head, 95 more per further lane.
+    let size = |r: &SyncRecord| 160 + 96 * r.lane_heads.len().max(1);
+    if all.iter().map(size).sum::<usize>() <= PONG_RECORD_BYTES {
+        return all.to_vec();
+    }
+    let mut room = PONG_RECORD_BYTES;
+    all.iter()
+        .cycle()
+        .skip(start % all.len())
+        .take(all.len())
+        .take_while(|r| {
+            let fits = size(r) <= room;
+            if fits {
+                room -= size(r);
+            }
+            fits
+        })
+        .cloned()
+        .collect()
+}
+
 /// Main checker loop running in tokio
 // `local_ip` feeds only the desktop TCP listener bind below — live on every target but Android (whose TCP fallback is cfg'd out), so the unused-variable lint is scoped there rather than renaming a genuinely-used parameter.
 #[cfg_attr(target_os = "android", allow(unused_variables))]
@@ -3882,10 +3908,7 @@ async fn run_checker(
                                         keys.get(sender_pubkey.as_bytes()).copied()
                                     };
                                     let sealed = seal_key.and_then(|key| {
-                                        let records = {
-                                            let records = sync_records_recv.lock().unwrap();
-                                            records.clone()
-                                        };
+                                        let records = records_for_pong(&sync_records_recv.lock().unwrap(), rand::random());
                                         // About only to fleet siblings (disclosure policy, not crypto — the pairwise seal already bounds readers; this bounds what we SAY to a friend).
                                         let about = is_sibling_device(sender_pubkey.as_bytes())
                                             .then(crate::about_string);
@@ -4860,7 +4883,7 @@ async fn run_checker(
                         keys.get(request.peer_pubkey.as_bytes()).copied()
                     };
                     let sealed = seal_key.and_then(|key| {
-                        let records = { sync_records_provider.lock().unwrap().clone() };
+                        let records = records_for_pong(&sync_records_provider.lock().unwrap(), rand::random());
                         let about = is_sibling_device(request.peer_pubkey.as_bytes())
                             .then(crate::about_string);
                         crate::network::fgtw::protocol::seal_pong_sensitive(
@@ -6249,5 +6272,53 @@ mod line_budget_tests {
         assert_eq!(budget.admit(start + Duration::from_millis(999)), None);
         assert_eq!(budget.admit(start + Duration::from_secs(1)), Some(2));
         assert_eq!(budget.admit(start + Duration::from_secs(1)), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod pong_record_tests {
+    use super::{records_for_pong, SyncRecord};
+    use crate::network::fgtw::protocol::{seal_pong_sensitive, PongTail};
+
+    fn records(n: usize, lanes: usize) -> Vec<SyncRecord> {
+        (0..n)
+            .map(|i| {
+                let mut token = [0u8; 32];
+                token[..8].copy_from_slice(&(i as u64).to_le_bytes());
+                SyncRecord {
+                    conversation_token: token,
+                    last_received_osc: i64::MAX / 2,
+                    row_count: u32::MAX,
+                    row_digest: [0x5C; 32],
+                    lane_heads: (0..lanes).map(|l| ([l as u8; 32], i64::MAX / 2)).collect(),
+                    era_index: u64::MAX / 2,
+                    era_tag: u32::MAX,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_set_that_fits_goes_whole_and_in_order() {
+        let all = records(100, 2);
+        assert_eq!(records_for_pong(&all, 57), all);
+    }
+
+    /// Past the limit the tail still seals under a datagram, and successive starts reach every conversation.
+    #[test]
+    fn an_oversized_set_is_sliced_to_a_sendable_tail() {
+        for lanes in [0, 1, 2, 8] {
+            let all = records(1000, lanes);
+            let first = records_for_pong(&all, 0);
+            let sealed = seal_pong_sensitive(&PongTail { sync_records: first.clone(), ..Default::default() }, &[9; 32]).unwrap();
+            assert!(sealed.len() < 56_000, "{} lanes: the sealed tail is {} bytes", lanes, sealed.len());
+            let mut seen: Vec<[u8; 32]> = Vec::new();
+            for start in (0..all.len()).step_by(first.len()) {
+                seen.extend(records_for_pong(&all, start).iter().map(|r| r.conversation_token));
+            }
+            seen.sort_unstable();
+            seen.dedup();
+            assert_eq!(seen.len(), all.len(), "{} lanes", lanes);
+        }
     }
 }
