@@ -3414,10 +3414,12 @@ impl PhotonApp {
                             }
                         }
                     }
-                    // A multicast beacon from a Photon sibling of ours with no proven path is answered with ours, every time: a session-start beacon reaches only the devices up at that moment, so two Photons that started apart (the desktop reloading while the Pro's Photon beaconed, 2026-11-17) would otherwise never meet. Only that sender, only while its path is unproven, and never a unicast beacon, which is itself an answer: answering answers made the desktop and the Pro ping-pong beacons every 100 ms (2026-11-17).
+                    // A multicast beacon from a Photon sibling of ours with no proven path (or a friend not yet keyed, below) is answered with ours, every time: a session-start beacon reaches only the devices up at that moment, so two Photons that started apart (the desktop reloading while the Pro's Photon beaconed, 2026-11-17) would otherwise never meet. Only that sender, only while its path is unproven, and never a unicast beacon, which is itself an answer: answering answers made the desktop and the Pro ping-pong beacons every 100 ms (2026-11-17).
                     if via_multicast
-                        && Some(handle_proof) == self.core.our_handle_proof()
-                        && device_pubkey.is_some_and(|dk| self.core.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(dk) && !c.locked_out && c.validated_path.is_none() && !self.core.sibling_awaits_list(c)))
+                        && ((Some(handle_proof) == self.core.our_handle_proof()
+                            && device_pubkey.is_some_and(|dk| self.core.contacts.iter().any(|c| c.is_sibling && c.device_key() == Some(dk) && !c.locked_out && c.validated_path.is_none() && !self.core.sibling_awaits_list(c))))
+                            // A friend we added and have not keyed with: their add may have started after ours found them, when the one direct reply went unheard. Their beacon on arming is multicast, so it is answered.
+                            || self.core.contacts.iter().any(|c| !c.is_sibling && c.handle_proof == handle_proof && !c.is_mutual()))
                     {
                         let to = lan_addr;
                         if !joiner_beacon_reply.contains(&to) {
