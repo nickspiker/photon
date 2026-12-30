@@ -153,8 +153,18 @@ fn url_host_is(url: &str, gateway: Ipv4Addr) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or("");
-    let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+    // The authority ends at the first '/', '?' or '#' (RFC 3986): `http://192.168.1.1?@evil.example/` has the host 192.168.1.1 and no userinfo.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Userinfo ("user@host") is how `http://192.168.1.1:80@evil.example/` names evil.example as the host while a split at the last ':' reads 192.168.1.1: no gateway's URL carries any, so any '@' is refused (security audit NET-08).
+    if authority.contains('@') {
+        return false;
+    }
+    // A port is decimal digits after the one ':' and nothing else ("192.168.1.1:80x" is no gateway's address either).
+    let host = match authority.split_once(':') {
+        Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
+        Some(_) => return false,
+        None => authority,
+    };
     host.parse::<Ipv4Addr>().ok() == Some(gateway)
 }
 
@@ -342,6 +352,17 @@ mod tests {
         assert!(!url_host_is("http://169.254.169.254/latest/meta-data/", gw));
         assert!(!url_host_is("https://192.168.1.1/", gw));
         assert!(!url_host_is("http://router.local/", gw));
+        // Userinfo, a trailing junk port, a lookalike host and a query or fragment standing in for the path (NET-08).
+        assert!(!url_host_is("http://192.168.1.1:80@evil.example/", gw));
+        assert!(!url_host_is("http://192.168.1.1@evil.example/", gw));
+        assert!(!url_host_is("http://evil.example@192.168.1.1/", gw), "no gateway URL carries userinfo");
+        assert!(!url_host_is("http://192.168.1.1:80x/", gw));
+        assert!(!url_host_is("http://192.168.1.1:/", gw));
+        assert!(!url_host_is("http://192.168.1.1.evil.example/", gw));
+        assert!(!url_host_is("http://[::ffff:192.168.1.1]/", gw));
+        assert!(url_host_is("http://192.168.1.1?x=1", gw), "a query ends the authority");
+        assert!(url_host_is("http://192.168.1.1:5000#frag", gw), "a fragment ends the authority");
+        assert!(!url_host_is("http://evil.example?192.168.1.1/", gw));
         assert!(!url_host_is("/relative", gw));
     }
 
