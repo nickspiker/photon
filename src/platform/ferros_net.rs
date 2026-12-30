@@ -467,6 +467,15 @@ impl UdpSocket {
         }
     }
 
+    /// The next datagram already waiting, without waiting for one: `WouldBlock` when there is none.
+    pub fn try_recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        let got = match self.ring.as_ref() {
+            Some(ring) => ring.recv(buf)?,
+            None => recv_once(self.port, watch_id(), buf, 0)?,
+        };
+        got.ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "no datagram"))
+    }
+
     pub async fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
         self.recv_from(buf).await.map(|(n, _)| n)
     }

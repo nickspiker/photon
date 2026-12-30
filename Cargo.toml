@@ -315,6 +315,8 @@ opt-level = 3
 # The time service: TLS over TCP to the time servers (rustls, tokio-rustls, and so tokio's net); ferros takes its clock from the kernel.
 nunc-time = { path = "../nunc" }
 tokio = { version = "1", features = ["full"] }
+# The beacon sockets' receive buffer (network/status.rs grow_beacon_buffer); tokio brings the same version.
+socket2 = "0.6"
 tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 reqwest = { version = "0.12.24", default-features = false, features = ["rustls-tls", "blocking"] }
 opus = "0.3.1"

@@ -1540,6 +1540,117 @@ fn send_status_update(
     crate::platform::jni_android::request_service_tick();
 }
 
+/// Datagrams a beacon listener takes per wake before it gives the worker thread back.
+const LAN_DRAIN_BUDGET: usize = 1 << 8;
+/// Kernel receive buffer asked for on each beacon socket.
+#[cfg(not(target_os = "ferros"))]
+const LAN_RECV_BUFFER: usize = 1 << 22;
+/// Log lines about beacon traffic said per second; the rest are counted, and the count is said with the next one.
+const LAN_LOG_PER_SECOND: u32 = 1 << 4;
+
+/// A per-second allowance of log lines, rolled over by the next line that asks (no timer).
+struct LineBudget {
+    window: Option<std::time::Instant>,
+    said: u32,
+    held: u64,
+}
+
+impl LineBudget {
+    const fn new() -> Self {
+        Self { window: None, said: 0, held: 0 }
+    }
+
+    /// `Some(n)`: say the line, `n` lines having been held since the last one said. `None`: hold it.
+    fn admit(&mut self, now: std::time::Instant) -> Option<u64> {
+        if self.window.is_none_or(|w| now.duration_since(w) >= std::time::Duration::from_secs(1)) {
+            self.window = Some(now);
+            self.said = 0;
+        }
+        if self.said == LAN_LOG_PER_SECOND {
+            self.held += 1;
+            return None;
+        }
+        self.said += 1;
+        Some(std::mem::take(&mut self.held))
+    }
+}
+
+static LAN_LOG_BUDGET: Mutex<LineBudget> = Mutex::new(LineBudget::new());
+
+/// Whether a line about beacon traffic may be said now. Every record costs more than parsing the beacon it names (6 µs against 1 µs, measured 2026-12-12), and a busy LAN's records push everything else out of the 16 MiB log.
+fn admit_lan_line() -> bool {
+    let Ok(mut budget) = LAN_LOG_BUDGET.lock() else { return true };
+    let Some(held) = budget.admit(std::time::Instant::now()) else { return false };
+    drop(budget);
+    if held > 0 {
+        crate::logf!("LAN: {} beacon lines held back (over {} a second)", held, LAN_LOG_PER_SECOND);
+    }
+    true
+}
+
+/// Ask the kernel for room to hold a burst of beacons. Best effort, and a cap is said: Linux holds the request to `net.core.rmem_max` and still answers success.
+#[cfg(not(target_os = "ferros"))]
+fn grow_beacon_buffer(socket: &std::net::UdpSocket) {
+    let socket = socket2::SockRef::from(socket);
+    if let Err(e) = socket.set_recv_buffer_size(LAN_RECV_BUFFER) {
+        crate::logf!("LAN: could not grow a beacon socket's receive buffer: {}", e);
+        return;
+    }
+    match socket.recv_buffer_size() {
+        Ok(got) if got < LAN_RECV_BUFFER => crate::logf!("LAN: a beacon socket's receive buffer is {} bytes of the {} asked (the system's limit)", got, LAN_RECV_BUFFER),
+        Ok(_) => {}
+        Err(e) => crate::logf!("LAN: could not read a beacon socket's receive buffer size: {}", e),
+    }
+}
+
+/// One datagram from a beacon socket: a discovery beacon, or a `fleet_req`.
+fn handle_lan_datagram(
+    packet: &[u8],
+    src_addr: SocketAddr,
+    our_device_pk: &[u8; 32],
+    status_tx: &SyncSender<StatusUpdate>,
+    event_proxy: &OptionalEventProxy,
+) {
+    if let Some(update) = parse_lan_discovery(packet, src_addr, our_device_pk, true) {
+        send_status_update(status_tx, update, event_proxy);
+    } else if let Ok((handle_proof, sender_pubkey)) = crate::network::fgtw::protocol::parse_fleet_req_vsf(packet) {
+        // DEVICES FIRST (ferros, 2026-11-10): a fleet_req broadcast on the beacon port by a device on this link looking for its identity's devices; the UI answers it (LanFleetAsked).
+        send_status_update(status_tx, StatusUpdate::LanFleetAsked { handle_proof, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey), src: src_addr }, event_proxy);
+    } else if udp::parse_lan_discovery(packet, src_addr).is_none() && admit_lan_line() {
+        crate::logf!("LAN: {} bytes from {} are neither a beacon nor a fleet ask", packet.len(), src_addr);
+    }
+}
+
+/// The receive loop of a beacon socket, IPv4 and IPv6 alike. Everything already queued is taken before the task awaits again: at one datagram a wake the kernel's buffer filled during a burst and the rest were dropped.
+async fn run_lan_listener(
+    socket: crate::network::udp::UdpSocket,
+    our_device_pk: [u8; 32],
+    status_tx: SyncSender<StatusUpdate>,
+    event_proxy: OptionalEventProxy,
+) {
+    // 64 KiB so a sync-record-laden datagram is never silently truncated (a short recv drops the tail → parse error → one-way presence).
+    let mut buf = [0u8; 65536];
+    loop {
+        match socket.recv_from(&mut buf).await {
+            Ok((len, src_addr)) => {
+                handle_lan_datagram(&buf[..len], src_addr, &our_device_pk, &status_tx, &event_proxy);
+                for _ in 0..LAN_DRAIN_BUDGET {
+                    // WouldBlock is the queue drained; a real error comes back from the await above.
+                    let Ok((len, src_addr)) = socket.try_recv_from(&mut buf) else { break };
+                    handle_lan_datagram(&buf[..len], src_addr, &our_device_pk, &status_tx, &event_proxy);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+            }
+            Err(e) => {
+                crate::logf!("LAN: beacon socket recv error: {}", e);
+                tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+            }
+        }
+    }
+}
+
 /// Main checker loop running in tokio
 // `local_ip` feeds only the desktop TCP listener bind below — live on every target but Android (whose TCP fallback is cfg'd out), so the unused-variable lint is scoped there rather than renaming a genuinely-used parameter.
 #[cfg_attr(target_os = "android", allow(unused_variables))]
@@ -1696,6 +1807,8 @@ async fn run_checker(
 
             // Enable broadcast receive (for subnet broadcast fallback)
             crate::log_err!(socket.set_broadcast(true), "LAN: enable broadcast receive");
+            #[cfg(not(target_os = "ferros"))]
+            grow_beacon_buffer(&socket);
 
             // Join the group on the default interface AND on every IPv4 interface by its own address: the default alone is the route's choice, which on Windows is often a virtual adapter (Hyper-V, WSL, a VPN), so a beacon on the real network was never heard (2026-11-28).
             // A join that fails is said and the listener stays: the socket still hears subnet broadcasts, and returning here left a phone on mobile data deaf to the LAN for the whole session (the same day: "No such device").
@@ -1737,34 +1850,7 @@ async fn run_checker(
                 multicast_port
             );
 
-            // 64 KiB so a sync-record-laden datagram is never silently truncated (a short recv drops the tail → parse error → one-way presence).
-            let mut buf = [0u8; 65536];
-            loop {
-                match socket.recv_from(&mut buf).await {
-                    Ok((len, src_addr)) => {
-                        crate::logf!("LAN: Multicast RX {} bytes from {}", len, src_addr);
-                        let packet = &buf[..len];
-                        // Only process pt_disc packets (LAN discovery)
-                        if let Some(lan_update) =
-                            parse_lan_discovery(packet, src_addr, &our_device_pk, true)
-                        {
-                            crate::logf!("LAN: Discovered peer via multicast: {}", src_addr);
-                            send_status_update(&status_tx_mcast, lan_update, &event_proxy_mcast);
-                        } else if let Ok((handle_proof, sender_pubkey)) = crate::network::fgtw::protocol::parse_fleet_req_vsf(packet) {
-                            // DEVICES FIRST (ferros, 2026-11-10): a fleet_req broadcast on the beacon port by a device on this link looking for its identity's devices; the UI answers it (LanFleetAsked).
-                            send_status_update(&status_tx_mcast, StatusUpdate::LanFleetAsked { handle_proof, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey), src: src_addr }, &event_proxy_mcast);
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        // No data available, just continue
-                        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-                    }
-                    Err(e) => {
-                        crate::logf!("LAN: Multicast recv error: {}", e);
-                        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-                    }
-                }
-            }
+            run_lan_listener(socket, our_device_pk, status_tx_mcast, event_proxy_mcast).await;
         });
     }
 
@@ -1862,6 +1948,9 @@ async fn run_checker(
                 }
             };
 
+            #[cfg(not(target_os = "ferros"))]
+            grow_beacon_buffer(&socket);
+
             // The link-local group is per interface: joined on every interface that carries IPv6 (one join on interface 0 reached one interface, 2026-11-29), the default interface alone when none is listed.
             let mut joined = 0usize;
             for index in udp::interface_indices() {
@@ -1898,31 +1987,7 @@ async fn run_checker(
                 multicast_port
             );
 
-            // 64 KiB so a sync-record-laden datagram is never silently truncated.
-            let mut buf = [0u8; 65536];
-            loop {
-                match socket.recv_from(&mut buf).await {
-                    Ok((len, src_addr)) => {
-                        crate::logf!("LAN: IPv6 Multicast RX {} bytes from {}", len, src_addr);
-                        let packet = &buf[..len];
-                        if let Some(lan_update) =
-                            parse_lan_discovery(packet, src_addr, &our_device_pk, true)
-                        {
-                            crate::logf!("LAN: Discovered peer via IPv6 multicast: {}", src_addr);
-                            send_status_update(&status_tx_mcast6, lan_update, &event_proxy_mcast6);
-                        } else if let Ok((handle_proof, sender_pubkey)) = crate::network::fgtw::protocol::parse_fleet_req_vsf(packet) {
-                            send_status_update(&status_tx_mcast6, StatusUpdate::LanFleetAsked { handle_proof, sender_pubkey: DevicePubkey::from_bytes(sender_pubkey), src: src_addr }, &event_proxy_mcast6);
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-                    }
-                    Err(e) => {
-                        crate::logf!("LAN: IPv6 multicast recv error: {}", e);
-                        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-                    }
-                }
-            }
+            run_lan_listener(socket, our_device_pk, status_tx_mcast6, event_proxy_mcast6).await;
         });
     }
 
@@ -6003,12 +6068,14 @@ fn parse_lan_discovery(
         None if matches!(lan_addr.ip(), std::net::IpAddr::V4(v4) if udp::get_local_ip() == Some(v4)) || udp::own_interface_addrs().iter().any(|a| a.ip == lan_addr.ip()) => return None,
         _ => {}
     }
-    crate::logf!(
-        "LAN: Received discovery from {} (handle_proof: {}..., port: {})",
-        src_addr,
-        hex::encode(&handle_proof[..4]),
-        port
-    );
+    if admit_lan_line() {
+        crate::logf!(
+            "LAN: Received discovery from {} (handle_proof: {}..., port: {})",
+            src_addr,
+            hex::encode(&handle_proof[..4]),
+            port
+        );
+    }
     if let Some(d) = beacon_device {
         note_lan_handle(handle_proof, d);
     }
@@ -6178,5 +6245,25 @@ mod lan_look_tests {
         note_lan_handle(hp, dev);
         assert_eq!(lan_fleet_heard(&hp, &me, since, Instant::now() + Duration::from_secs(1)), Some(dev));
         assert_eq!(lan_fleet_heard(&hp, &me, Instant::now() + Duration::from_millis(1), Instant::now() + Duration::from_millis(1 << 2)), None, "a beacon before the ask began is not its answer");
+    }
+}
+
+#[cfg(test)]
+mod line_budget_tests {
+    use super::{LineBudget, LAN_LOG_PER_SECOND};
+    use std::time::{Duration, Instant};
+
+    /// The allowance is said, the excess is held and counted, and the next second says the count once.
+    #[test]
+    fn a_flood_is_counted_not_logged() {
+        let mut budget = LineBudget::new();
+        let start = Instant::now();
+        for _ in 0..LAN_LOG_PER_SECOND {
+            assert_eq!(budget.admit(start), Some(0));
+        }
+        assert_eq!(budget.admit(start), None);
+        assert_eq!(budget.admit(start + Duration::from_millis(999)), None);
+        assert_eq!(budget.admit(start + Duration::from_secs(1)), Some(2));
+        assert_eq!(budget.admit(start + Duration::from_secs(1)), Some(0));
     }
 }

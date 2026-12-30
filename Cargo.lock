@@ -5300,6 +5300,7 @@ dependencies = [
  "rodio 0.20.1",
  "sha2 0.10.9",
  "sha3 0.11.0-rc.8",
+ "socket2",
  "softbuffer",
  "spirix 0.3.0",
  "subtle",
