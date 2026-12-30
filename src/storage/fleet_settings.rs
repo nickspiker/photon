@@ -108,7 +108,8 @@ impl FleetSettings {
         self.devices
             .iter()
             .find(|d| d.device_pubkey == self.our_device)
-            .and_then(|d| d.entries.iter().find(|e| e.key == key))
+            // A removed key (an entry-level tombstone, which another app on this device may have written) reads as never set.
+            .and_then(|d| d.entries.iter().find(|e| e.key == key && !e.tombstone))
     }
 
     fn global_entry(&self, key: &str) -> Option<&SettingEntry> {
@@ -153,7 +154,7 @@ impl FleetSettings {
         self.devices
             .iter()
             .find(|d| d.device_pubkey == self.our_device)
-            .map(|d| d.entries.iter().filter_map(|e| e.key.strip_prefix(prefix).map(|rest| (rest.to_string(), e.value.clone()))).collect())
+            .map(|d| d.entries.iter().filter(|e| !e.tombstone).filter_map(|e| e.key.strip_prefix(prefix).map(|rest| (rest.to_string(), e.value.clone()))).collect())
             .unwrap_or_default()
     }
 
@@ -180,6 +181,7 @@ impl FleetSettings {
                     value: value.clone(),
                     updated: now,
                     linked: false,
+                    tombstone: false,
                 },
                 now,
             );
@@ -204,6 +206,7 @@ impl FleetSettings {
                 value: snapshot.clone(),
                 updated: now,
                 linked,
+                tombstone: false,
             },
             now,
         );
@@ -238,6 +241,8 @@ impl FleetSettings {
             Some(e) => {
                 mutate(e);
                 e.updated = now;
+                // A write of a removed key is the key back.
+                e.tombstone = false;
             }
             None => map.entries.push(insert),
         }
@@ -277,7 +282,7 @@ impl FleetSettings {
         out
     }
 
-    /// Fold a pulled remote state in (global LWW + device newest-copy-wins). Returns true if our cached state changed (caller persists + re-applies live values).
+    /// Fold a pulled remote state in (global LWW + device maps entry by entry). Returns true if our cached state changed (caller persists + re-applies live values).
     pub fn merge_from(
         &mut self,
         remote_global: Vec<SettingEntry>,
@@ -371,6 +376,7 @@ mod tests {
                 value: sibling_zoom.clone(),
                 updated: 500,
                 linked: false,
+                tombstone: false,
             }],
         }];
         fs.merge_from(Vec::new(), remote);
