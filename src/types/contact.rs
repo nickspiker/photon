@@ -1218,6 +1218,12 @@ impl Contact {
         self.clutch_state == ClutchState::Complete
     }
 
+    /// Is an offer carrying `their_hqc_public` a late copy of the one this friendship was already completed with: we are `Complete` and its HQC key starts with the prefix saved at completion.
+    /// `Complete` is reached only on the peer's own verified proof, so that peer has completed too and holds our KEM response; a repeat of the key we completed with is the old offer arriving again (a 573 KB transfer held up for minutes on a busy machine did exactly this), never a peer asking to be keyed again. A peer that lost its chains makes fresh keys, which start differently.
+    pub fn offer_repeats_completed_key(&self, their_hqc_public: &[u8]) -> bool {
+        self.clutch_state == ClutchState::Complete && self.completed_their_hqc_prefix.is_some_and(|done| their_hqc_public[..8] == done)
+    }
+
     /// Whether an owner-signed record is held for `field`: while one is, nothing unsigned (a bare pong field, the roster, the avatar blob's name slot) overwrites the value it shows.
     pub fn holds_record(&self, field: fgtw::profile::Field) -> bool {
         fgtw::profile::current(&self.profile_records, &self.handle_proof, field).is_some()
@@ -1964,5 +1970,31 @@ mod profile_record_tests {
         assert_eq!(c.published_name, "Flower");
         assert_eq!(c.avatar_pin, [0x20; 64]);
         assert!(!c.avatar_pin_dirty);
+    }
+}
+
+#[cfg(test)]
+mod late_offer_tests {
+    use super::*;
+
+    fn completed(prefix: Option<[u8; 8]>) -> Contact {
+        let mut c = Contact::new(HandleText::new("bloom"), [0x44; 32], DevicePubkey::from_bytes([7; 32]));
+        c.clutch_state = ClutchState::Complete;
+        c.completed_their_hqc_prefix = prefix;
+        c
+    }
+
+    /// A finished friendship takes a repeat of the key it finished with for the old offer arriving late; a different key, a friendship that is not finished, and one that saved no prefix are not.
+    #[test]
+    fn a_repeat_of_the_completed_key_is_a_late_copy_and_a_new_key_is_not() {
+        let mut offer = vec![0u8; 32];
+        offer[..8].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let same = Some([1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(completed(same).offer_repeats_completed_key(&offer), "the key we completed with, again");
+        assert!(!completed(Some([9; 8])).offer_repeats_completed_key(&offer), "fresh keys: a re-key");
+        assert!(!completed(None).offer_repeats_completed_key(&offer), "no prefix saved: nothing to compare");
+        let mut pending = completed(same);
+        pending.clutch_state = ClutchState::Pending;
+        assert!(!pending.offer_repeats_completed_key(&offer), "not complete: the offer is part of the ceremony");
     }
 }

@@ -2701,6 +2701,11 @@ impl PhotonApp {
                                 } else {
                                     // No keypairs - need to respond (whether Complete or not) If Complete: peer lost their chains, accept re-key If not Complete: restart mid-ceremony or fresh re-key
                                     if contact.clutch_state == ClutchState::Complete {
+                                        // A LATE COPY, NOT A RE-KEY. Completion needs the peer's own verified proof, so the peer has the keys; its original offer arriving again (found by the local --group-wave under load: a 573 KB offer reached us 28 s after we completed, long past the cooldown below) is the same key we completed with. Taking it for a re-key reset a finished friendship to Pending, both sides restarted at once, and the history gate then refused the friend as not mutual. The branch above, where we still hold key pairs, has always ignored it.
+                                        if contact.offer_repeats_completed_key(&their_offer.hqc256_public) {
+                                            crate::logf!("CLUTCH: Ignoring offer from {} — matches the key we already completed with (a late copy, no re-key)", crate::fp(&contact.handle_proof));
+                                            continue;
+                                        }
                                         // POST-WEAVE RE-KEY COOLDOWN. Completion zeroizes our ephemeral keypairs (is_none here), so a peer's offer that was in flight just before they saw our completion lands right after we weave and would trip the re-key path below — a SPURIOUS re-key that, when both sides do it near-simultaneously, storms into divergent ceremonies (observed: two devices stuck at 5/8 and 7/8 forever). Within the cooldown, ignore the stray offer: a crossed leftover stops within ~1s (the peer completes too). A GENUINE reset peer keeps sending and re-keys once the window passes.
                                         const REKEY_COOLDOWN: std::time::Duration =
                                             std::time::Duration::from_secs(10);
