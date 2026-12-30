@@ -1473,7 +1473,6 @@ impl<T: DeviceKeyBytes> DeviceKeyBytes for &T {
 /// The packet ACK every reliable small frame earns, back the way the frame came: UDP to a direct source, the relay to the sender's device for a frame injected off the pipe (`relay_reply`).
 /// Until 2026-12-02 every small-frame arm sent it to the frame's source by UDP, and a relayed frame's source is the RELAY_ADDR sentinel: the desktop log counted `UDP send to [::ffff:0.0.0.0]:0 failed` 256 times in five hours, and the relayed sender's stop-and-wait head waited out its direct leg for an ACK that never left.
 async fn packet_ack(socket: &crate::network::udp::UdpSocket, pt: &Arc<Mutex<PTManager>>, keypair: &crate::network::fgtw::Keypair, msg_bytes: &[u8], src_addr: SocketAddr, sender: impl DeviceKeyBytes) {
-    crate::logf!("DBG ack sent {} len {} to {}", hex::encode(&blake3::hash(msg_bytes).as_bytes()[..4]), msg_bytes.len(), src_addr);
     let ack = pt.lock().unwrap().build_packet_ack(msg_bytes);
     relay_reply(socket, keypair, src_addr, &sender.key_bytes(), &ack).await;
 }
