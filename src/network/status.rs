@@ -1478,6 +1478,58 @@ async fn packet_ack(socket: &crate::network::udp::UdpSocket, pt: &Arc<Mutex<PTMa
     relay_reply(socket, keypair, src_addr, &sender.key_bytes(), &ack).await;
 }
 
+/// How long a history relay post that FAILED keeps its device's slot: the relay client's own timeout (relay.rs), so a dead or unreachable relay is tried once per timeout per device, not once per queued frame.
+const HISTORY_RELAY_COOLOFF: Duration = Duration::from_secs(10);
+
+/// The relay copy of a history frame is a lifeline, not a retransmit path (TICKETS "History relay storm": a phone on a bad cellular link made 4,056 timed-out posts in 28 minutes, 2,167 in one minute, because every queued frame spawned its own post toward its sibling). One post in flight per device; after a post that failed the device waits out [`HISTORY_RELAY_COOLOFF`]; after one that succeeded the next goes at once. A frame the budget refuses is dropped, which the requester's rid-dedup and expiry-refetch already tolerate, and which the direct path (PT) does not depend on.
+#[derive(Default)]
+struct HistoryRelayBudget {
+    /// Devices holding the slot: `None` while a post is in flight, `Some(t)` once it failed, until `t`.
+    held: Vec<([u8; 32], Option<Instant>)>,
+}
+
+impl HistoryRelayBudget {
+    /// May a post to `device` start now? Takes the slot when it may.
+    fn begin(&mut self, device: [u8; 32], now: Instant) -> bool {
+        self.held.retain(|(_, until)| until.map_or(true, |t| now < t));
+        if self.held.iter().any(|(d, _)| *d == device) {
+            return false;
+        }
+        self.held.push((device, None));
+        true
+    }
+
+    /// The post to `device` ended: freed at once when it succeeded, held for the cool-off when it failed.
+    fn end(&mut self, device: [u8; 32], ok: bool, now: Instant) {
+        self.held.retain(|(d, _)| *d != device);
+        if !ok {
+            self.held.push((device, Some(now + HISTORY_RELAY_COOLOFF)));
+        }
+    }
+}
+
+/// The slot a started post holds. Dropped without [`HistoryRelaySlot::finish`] (the task was cancelled or panicked) it counts as a failure, so a device can never be left holding a slot nobody will free.
+struct HistoryRelaySlot {
+    budget: Arc<Mutex<HistoryRelayBudget>>,
+    device: [u8; 32],
+    done: bool,
+}
+
+impl HistoryRelaySlot {
+    fn finish(mut self, ok: bool) {
+        self.done = true;
+        self.budget.lock().unwrap().end(self.device, ok, Instant::now());
+    }
+}
+
+impl Drop for HistoryRelaySlot {
+    fn drop(&mut self) {
+        if !self.done {
+            self.budget.lock().unwrap().end(self.device, false, Instant::now());
+        }
+    }
+}
+
 /// A direct send PT refused (every address it names stopped answering, `PTManager::refuses`) goes over the relay to the device it was for: a send never goes nowhere.
 /// Direct stays first; this is the fallback the refusal used to skip, because the caller's own relay fan-out is empty while a direct path is held (Brittany 2026-11-12, a photon sent only to a dead address and nowhere else for 25 minutes).
 /// When the fan-out already names the device, it carries the frame and nothing more is sent.
@@ -4827,6 +4879,9 @@ async fn run_checker(
     let mut last_progress_push = std::time::Instant::now();
     let mut last_progress_snap: Vec<crate::network::pt::TransferProgress> = Vec::new();
 
+    // The history relay copy's budget (one post in flight per device, a cool-off after a failed one).
+    let history_relay_budget = Arc::new(Mutex::new(HistoryRelayBudget::default()));
+
     // Main event loop
     loop {
         match ping_rx.try_recv() {
@@ -5181,12 +5236,17 @@ async fn run_checker(
             for dev in &request.relay_to {
                 let kp = keypair.clone();
                 let dev = *dev;
+                // One history post in flight per device: a frame that finds the slot taken or cooling off goes by the direct path alone (the requester re-asks what never arrives).
+                if !history_relay_budget.lock().unwrap().begin(dev, Instant::now()) {
+                    continue;
+                }
+                let slot = HistoryRelaySlot { budget: history_relay_budget.clone(), device: dev, done: false };
                 let bytes = request.vsf_bytes.clone();
                 let (tx, proxy) = (status_tx.clone(), event_proxy.clone());
                 tokio::spawn(async move {
-                    if let Err(e) =
-                        crate::network::fgtw::relay::send_via_relay(&kp, &dev, &bytes).await
-                    {
+                    let sent = crate::network::fgtw::relay::send_via_relay(&kp, &dev, &bytes).await;
+                    slot.finish(sent.is_ok());
+                    if let Err(e) = sent {
                         crate::logf!("RELAY: history to {} failed: {}", hex::encode(&dev[..4]), e);
                         // The relay's word is authoritative: a waiting ask aimed at this device moves on.
                         if e.contains("recipient offline") {
@@ -6323,5 +6383,39 @@ mod pong_record_tests {
             seen.dedup();
             assert_eq!(seen.len(), all.len(), "{} lanes", lanes);
         }
+    }
+}
+
+#[cfg(test)]
+mod history_relay_budget_tests {
+    use super::*;
+
+    /// One post in flight per device; a failure holds the slot for the cool-off, a success frees it at once; devices do not share slots.
+    #[test]
+    fn one_post_in_flight_per_device_and_a_cool_off_after_a_failure() {
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        let t0 = Instant::now();
+        let mut budget = HistoryRelayBudget::default();
+        assert!(budget.begin(a, t0), "the first post starts");
+        assert!(!budget.begin(a, t0), "a second one waits while the first is in flight");
+        assert!(budget.begin(b, t0), "another device has its own slot");
+        budget.end(a, true, t0);
+        assert!(budget.begin(a, t0), "a post that succeeded frees the slot at once");
+        budget.end(a, false, t0);
+        assert!(!budget.begin(a, t0), "a post that failed holds the slot");
+        assert!(!budget.begin(a, t0 + HISTORY_RELAY_COOLOFF - Duration::from_millis(1)), "...until the cool-off is over");
+        assert!(budget.begin(a, t0 + HISTORY_RELAY_COOLOFF), "...and then the next goes");
+    }
+
+    /// A slot dropped without finishing (a cancelled task) counts as a failure, not as a slot held forever.
+    #[test]
+    fn a_dropped_slot_is_a_failure() {
+        let a = [3u8; 32];
+        let budget = Arc::new(Mutex::new(HistoryRelayBudget::default()));
+        assert!(budget.lock().unwrap().begin(a, Instant::now()));
+        drop(HistoryRelaySlot { budget: budget.clone(), device: a, done: false });
+        let now = Instant::now();
+        assert!(!budget.lock().unwrap().begin(a, now), "cooling off");
+        assert!(budget.lock().unwrap().begin(a, now + HISTORY_RELAY_COOLOFF), "and free after it");
     }
 }
