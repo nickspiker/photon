@@ -73,7 +73,6 @@ x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 rand = "0.8"
 rand_core = "0.9.3"  # For FrodoKEM compatibility (separate from rand 0.8's rand_core 0.6)
 rand_chacha = "0.3"  # ChaCha20Rng for PRNG salt generation
-rand_pcg = "0.3"     # Pcg64 for dual PRNG diversity
 zeroize = { version = "1.7", features = ["derive"] }
 subtle = "2.6"  # Constant-time comparisons
 
@@ -93,10 +92,6 @@ p256 = { version = "0.14.0-rc.1", features = ["ecdh"] }
 p521 = { version = "0.14.0", features = ["ecdh"] }
 k256 = { version = "0.14.0-rc.1", features = ["ecdh"] }
 
-# Post-quantum signatures
-pqc_dilithium = "0.2.0"
-falcon-rust = "0.1.2"
-
 # Network
 
 # Utilities
@@ -104,9 +99,7 @@ thiserror = "2.0.17"
 anyhow = "1.0"
 log = "0.4"
 hex = "0.4.3"
-bincode = "2.0.1"
 # winit specified per-platform below
-pollster = "0.4.0"
 # The house image codec, every target: rav1d spells its types through libc, which has a ferros arm (scripts/ferros-cargo.toml).
 rav1e = { version = "0.7", default-features = false }
 rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8"] }
