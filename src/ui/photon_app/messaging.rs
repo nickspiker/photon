@@ -920,6 +920,34 @@ impl super::app_core::Core {
         self.members_of(id).iter().filter(|p| *p != us).filter_map(|p| self.route_for_member(p)).collect()
     }
 
+    /// A member of a group we hold whose route has no address (`RELAY_ADDR`: a member who is no friend of ours has an address only once a record of its device reaches our peer store): ask the friends we can reach for their phonebooks, now, and not at the next timer.
+    /// The records a friend holds ride its answer (signed, verified on merge), so the next pass of the retransmit sweep finds the member's address. Peers first, as the stalled-contact pulse does (protocol.rs): no fgtw.org here. Without this a row to such a member went to nowhere until the phonebook exchange's own timer (about two minutes) came round, while its eight attempts take about ninety seconds (local --group-wave: bob's row to carol, 2 of 8 runs).
+    /// At most once per `MEMBER_BOOK_ASK_EVERY`: each ask is a handful of small datagrams, one per address held for a friend.
+    pub(super) fn ask_peers_for_member_addresses(&mut self, routes: &[Route]) {
+        let now = std::time::Instant::now();
+        if !any_route_without_address(routes) || !member_book_ask_due(self.member_book_asked_at, now) {
+            return;
+        }
+        let mut targets: Vec<std::net::SocketAddr> = Vec::new();
+        for c in self.contacts.iter().filter(|c| self.has_remote(c)) {
+            let Some((addr, alt)) = c.race_addrs() else { continue };
+            for a in std::iter::once(addr).chain(alt) {
+                if !targets.contains(&a) {
+                    targets.push(a);
+                }
+            }
+        }
+        let Some(checker) = self.status_checker.as_ref() else { return };
+        if targets.is_empty() {
+            return;
+        }
+        self.member_book_asked_at = Some(now);
+        crate::logf!("MOLECULE: a member has no address — asking {} friend address(es) for their phonebooks", targets.len());
+        for addr in targets {
+            checker.send_phonebook_request(addr);
+        }
+    }
+
     /// THE ONE TRANSMIT, any size (docs/conversations.md Phase 2): the conversation's own chains, every member's route, one braid encrypt on our lane. What still differs by kind is only the key policy: a minted group sends once its phase allows and its root is held, and its frames carry their author (`MoleculeWire.from`) and stay anchor-only until the strand pull; a derived conversation sends once its chains are keyed (or the old pair shape, CLUTCH Complete), and weaves — except our own fleet's, which is anchor-only.
     pub(super) fn conversation_transmit(
         &mut self,
@@ -949,6 +977,7 @@ impl super::app_core::Core {
                 return false;
             };
             let routes = self.routes_for_conversation(id, &our_pid);
+            self.ask_peers_for_member_addresses(&routes);
             // BETWEEN A MINT AND ITS CUTOVER (Petunia 2026-10-27: a row sent 0.4 s before the cutover reached the joiner on the era from before it joined, which it can never open, and held it forever): a member the pending era was made for waits for the cutover — its missing ACK re-sends the row on the fresh lane.
             // A WRAP never waits: the cutover itself waits for our wraps to leave, so holding one would hold the cutover forever.
             let wrap_row = matches!(control, Some(crate::types::RowControl::Molecule(crate::types::molecule::MoleculeSignal::Wrap)));
@@ -1446,4 +1475,43 @@ pub(super) fn weave_fingerprints(times: &[i64], strands: &[Vec<u8>]) -> String {
     sorted.sort_unstable();
     let parts: Vec<String> = sorted.iter().zip(strands.iter()).map(|(t, s)| format!("{} #{}", t, hex::encode(&blake3::hash(s).as_bytes()[..4]))).collect();
     format!("[{}]", parts.join(", "))
+}
+
+
+/// How often a send that finds a group member with no address asks the friends' phonebooks for it.
+const MEMBER_BOOK_ASK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Does any of these routes have nowhere to send but the relay (no address held for its member)?
+fn any_route_without_address(routes: &[Route]) -> bool {
+    routes.iter().any(|r| r.peer_addr == crate::network::status::RELAY_ADDR)
+}
+
+/// Is a phonebook ask for a member's address due: never asked, or the last ask `MEMBER_BOOK_ASK_EVERY` ago?
+fn member_book_ask_due(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_none_or(|t| now.duration_since(t) >= MEMBER_BOOK_ASK_EVERY)
+}
+
+#[cfg(test)]
+mod member_address_ask_tests {
+    use super::*;
+
+    fn route(addr: std::net::SocketAddr) -> Route {
+        Route { peer_addr: addr, alt_addr: None, recipient_pubkey: [7; 32], relay_to: Vec::new(), party: None }
+    }
+
+    #[test]
+    fn a_route_with_only_the_relay_sentinel_is_a_member_without_an_address() {
+        let known: std::net::SocketAddr = "10.77.0.14:4383".parse().unwrap();
+        assert!(!any_route_without_address(&[]), "no routes: nothing to ask for");
+        assert!(!any_route_without_address(&[route(known)]));
+        assert!(any_route_without_address(&[route(known), route(crate::network::status::RELAY_ADDR)]));
+    }
+
+    #[test]
+    fn the_ask_goes_at_once_and_then_not_more_than_every_five_seconds() {
+        let t0 = std::time::Instant::now();
+        assert!(member_book_ask_due(None, t0), "the first ask is not held back");
+        assert!(!member_book_ask_due(Some(t0), t0 + MEMBER_BOOK_ASK_EVERY - std::time::Duration::from_millis(1)));
+        assert!(member_book_ask_due(Some(t0), t0 + MEMBER_BOOK_ASK_EVERY));
+    }
 }

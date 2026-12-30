@@ -90,6 +90,8 @@ pub struct Core {
     pub(super) last_fleet_refold: Option<Instant>,
     /// Last time we pulsed a background resume to re-fetch a stalled contact's address. Address discovery (`contact.ip`) only refreshes on attest echo / roster / search — there is no periodic re-fetch — so a contact whose initial fetch failed (flaky cellular fgtw) is stuck with no address: its CLUTCH offer can't send, name/avatar (which ride the pong) never arrive, and it loops keygen forever. While any contact is blocked this way we pulse a lightweight background resume on a fast cadence; one success learns the address and fire-on-learn punches + the offer sends. `None` until the first pulse. (Stopgap for the peer-gossip fix, TICKETS T0.)
     pub(super) last_stalled_refetch: Option<Instant>,
+    /// Last time friends' phonebooks were asked for a group member's address (`ask_peers_for_member_addresses`), so a send that finds a member unreachable asks at once but not on every retransmit pass.
+    pub(super) member_book_asked_at: Option<Instant>,
     /// Consecutive stalled-address refetch cycles that learned nothing — the 15s base interval doubles per streak (capped ~32min). The 2026-09-02 battery log ran the full registry-resolve + multi-address punch cycle every 15s for 3.6 HOURS against a Pending contact that can never resolve (era-split debris) — a huge share of the 50%-in-4h drain. Reset on any learned address (the loop's success edge).
     pub(super) stalled_refetch_streak: u32,
     /// The last stalled-address pulse asked the peers for their phonebooks; the next one, if no gossiped record has cleared this, asks fgtw.org instead (peers first, the seed only when they do not answer).
@@ -740,6 +742,7 @@ impl Core {
             last_presence_ping: None,
             last_fleet_refold: None,
             last_stalled_refetch: None,
+            member_book_asked_at: None,
             stalled_refetch_streak: 0,
             stalled_gossip_asked: false,
             sync_records: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),

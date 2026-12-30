@@ -892,6 +892,8 @@ impl super::app_core::Core {
                 routes.push((bfid, vec![r]));
             }
         }
+        // The routes of groups with a pending row, kept for the one question asked after the loop: is a member without an address (`ask_peers_for_member_addresses`).
+        let mut group_routes: Vec<super::Route> = Vec::new();
         if let Some(us) = self.own_party_id() {
             for (g, _) in &self.molecule_rosters {
                 let fid = crate::types::FriendshipId::from_bytes(g.0);
@@ -899,9 +901,11 @@ impl super::app_core::Core {
                     continue;
                 }
                 let rs: Vec<super::Route> = self.routes_for_conversation(fid, &us).into_iter().filter_map(|r| fix(r, &hex::encode(&g.0[..4]))).collect();
+                group_routes.extend(rs.iter().cloned());
                 routes.push((fid, rs));
             }
         }
+        self.ask_peers_for_member_addresses(&group_routes);
         if routes.is_empty() {
             return;
         }
