@@ -352,6 +352,8 @@ impl PhotonApp {
                 // The proof's fingerprint, never the handle: a handle typed here went into the log, and logs are filed (found 2026-12-14 reading a contributor's patch that touched the next line).
                 crate::logf!("add-friend: proof derived for the off-grid add of {}", crate::fp(&hp));
                 self.pending_woods_add = Some((handle, hp));
+                // Only a beacon heard from now on can match, and a network both sides already joined has none left to send: beacon again, which the other side answers.
+                self.core.last_lan_beacon = None;
                 self.woods_add_rx = None;
             }
         }
