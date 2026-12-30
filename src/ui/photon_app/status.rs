@@ -5781,6 +5781,11 @@ impl PhotonApp {
         }
         for fid in rotated_flush {
             self.core.persist_chains_async(&fid);
+            // A MOLECULE has no contact to hold its friendship id: its held rows and parked posts go thru the group's own cutover edge, which a member's first frame on the new era reaches only here (a wrap acknowledged over a friendship never does).
+            if self.core.conversations.iter().any(|v| v.id() == fid && v.is_molecule()) {
+                self.after_molecule_cutover(crate::types::molecule::MoleculeId(fid.0));
+                continue;
+            }
             if let Some(ci) = self
                 .core
                 .contacts
