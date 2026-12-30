@@ -1058,7 +1058,6 @@ pub fn hard_logs_active() -> bool {
 
 // Size cap for the VSF log: once the file passes 16 MiB, drop enough of the OLDEST whole records to bring it back to ~8 MiB.
 // Trimming cuts only on record boundaries (the file is a stream of complete VSF records), so the result stays fully decodable by photonlog.
-#[cfg(feature = "logging")]
 const LOG_CAP_BYTES: u64 = 16 << 20;
 #[cfg(feature = "logging")]
 const LOG_TRIM_TO_BYTES: u64 = 8 << 20;
@@ -1091,6 +1090,10 @@ pub fn set_android_log_dir(dir: String) {
 }
 
 /// Directory the VSF log file lives in. Android prefers the JNI-set external dir (pullable); everything else uses `photon_config_dir`.
+#[cfg(not(feature = "logging"))]
+pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
+    None // a silent build has no log and no crash sidecar
+}
 #[cfg(feature = "logging")]
 pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
     // Under `cargo test` the unit-test binary logs into a per-process scratch dir, never the live desktop sink: the loopback PT traffic and the failures a test provokes on purpose ("PIGEON: reassembled bytes do not match the announced hash") read exactly like field failures in the desktop day (2026-10-06/07).
@@ -1138,12 +1141,11 @@ pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
 }
 
 /// The log files' mode: owner-only, but group-readable on Android (see [`private_file`]).
-#[cfg(all(feature = "logging", unix))]
+#[cfg(unix)]
 const LOG_FILE_MODE: u32 = if cfg!(target_os = "android") { 0o660 } else { 0o600 };
 
 /// The log's files open owner-only (0600 when created) and never thru a symlink (CSTV-07): the log, its trim and the crash sidecar.
 /// Android is the one exception, 0660: the files live in the app's external dir, which scoped storage already closes to every other app, and its group (ext_data_rw) is how adb reads the log of a phone that cannot submit one (a device mid-join, 2026-11-22: owner-only left the 8a's log unreadable).
-#[cfg(feature = "logging")]
 fn private_file(opts: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
     #[cfg(unix)]
     {
@@ -1235,8 +1237,6 @@ fn trim_log_if_due(guard: &mut Option<std::fs::File>) {
     }
 }
 
-/// Drain the soft-mode RAM batch to disk — THE edge reaction (panic, app background, submission, threshold, hard-toggle). No-op when nothing is buffered.
-#[cfg(feature = "logging")]
 /// Write a panic verbatim to `photon.crash.txt`, touching NO shared lock. The panic hook cannot report thru the normal sink when the panic came from INSIDE it: `log::error!` takes LOG_PENDING and `flush_log_buffer` takes LOG_FILE, both non-reentrant, so the same thread re-locking them deadlocks — the process then dies to the OS watchdog with an empty log, which is exactly the signature of the 2026-08-07 phone death (hook installed, zero PHOTON PANIC lines). A fresh handle on its own path always writes.
 pub fn write_crash_sidecar(text: &str) {
     use std::io::Write;
@@ -1300,6 +1300,8 @@ pub fn arm_crash_reporting() {
     platform::crash_native::install();
 }
 
+/// Drain the soft-mode RAM batch to disk — THE edge reaction (panic, app background, submission, threshold, hard-toggle). No-op when nothing is buffered.
+#[cfg(feature = "logging")]
 pub fn flush_log_buffer() {
     use std::io::Write;
     let Ok(mut guard) = LOG_FILE.lock() else {
