@@ -2289,7 +2289,9 @@ impl PhotonApp {
             need_sync = true;
 
             // A duplicate-stamp re-encrypt ends HERE: the chain state followed the sender (the snapshot above carries the adopted head, and the gap drain just released any successors that were wedged on it), and the re-ACK carries THIS copy's plaintext hash so it matches the sender's fresh pending. No row insert, no bubble, no bridge execution — we hold the content already.
-            if is_dup_frame {
+            // ... but only a row we HOLD is "already held". A stamp at or below the lane's high-water mark also describes a row that waited for an era cutover and went out behind newer-stamped control rows (the group's wrap and records): it links the head all the same, and was dropped here although it was never stored, so the receiver never showed it while the sender saw it delivered (local --group-wave, alice's first row to bob). With no incoming row at that stamp the frame is a new row: it goes on to the normal path below, and the high-water mark still does not move backwards (mark_received above is skipped for it).
+            let row_held = self.core.conversations[conv_pos].messages.iter().any(|m| m.timestamp == timestamp && !m.is_outgoing);
+            if is_dup_frame && row_held {
                 let recipient_pubkey = ack_recipient;
                 let relay_to = ack_relay.clone();
                 ack_enqueue = Some((
