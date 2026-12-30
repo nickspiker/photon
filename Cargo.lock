@@ -7902,14 +7902,12 @@ name = "vsf"
 version = "0.11.4"
 dependencies = [
  "aes-gcm 0.10.3",
- "bitvec",
  "blake3",
  "chacha20poly1305 0.10.1",
  "chrono",
  "colored",
  "ed25519-dalek",
  "hex",
- "i256",
  "libm",
  "num-complex",
  "num-traits",
