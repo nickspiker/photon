@@ -68,6 +68,19 @@ fn devices() -> Vec<fgtw::bridge::Device> {
     }
 }
 
+/// Text from another person or device, made safe for a terminal: every control character (ESC, the rest of C0 and C1, DEL, and the newline that would start a forged `me ✓:` row) and every Unicode direction override is shown as its escape (`\u{1b}`, `\n`) and not sent raw (security audit NEW-2). A contact's name or message otherwise rewrites earlier lines, sets the window title or, on terminals that allow it, writes the clipboard (OSC 52).
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -95,7 +108,7 @@ fn bridge(args: &[&str]) -> ! {
     use fgtw::bridge::{self, Did, Verdict};
     if args == ["devices"] {
         for d in devices() {
-            println!("{}  {:<28} {}", hex(&d.key[..4]), d.name, if d.here { "this computer" } else if d.up { "up" } else { "not heard from" });
+            println!("{}  {:<28} {}", hex(&d.key[..4]), plain(&d.name), if d.here { "this computer" } else if d.up { "up" } else { "not heard from" });
         }
         std::process::exit(0)
     }
@@ -204,11 +217,11 @@ fn main() {
         }
     };
     if !reply.ok {
-        eprintln!("photon-cli: {}", reply.msg);
+        eprintln!("photon-cli: {}", plain(&reply.msg));
         std::process::exit(1)
     }
     if !reply.msg.is_empty() {
-        println!("{}", reply.msg);
+        println!("{}", plain(&reply.msg));
     }
     for item in &reply.items {
         let r = Rec(item);
@@ -222,7 +235,7 @@ fn main() {
                 println!(
                     "{:>3}  {:<24} {:<15} {}{}{}",
                     r.uint("index").unwrap_or(0),
-                    r.text("name").unwrap_or_default(),
+                    plain(&r.text("name").unwrap_or_default()),
                     clutch,
                     if r.uint("online") == Some(1) { "online" } else { "offline" },
                     if r.uint("sibling") == Some(1) { "  (your device)" } else { "" },
@@ -235,9 +248,27 @@ fn main() {
             ROW_SECTION => {
                 let who = if r.uint("out") == Some(1) { "me" } else { "them" };
                 let mark = if r.uint("out") == Some(1) && r.uint("delivered") == Some(1) { " ✓" } else { "" };
-                println!("{who}{mark}: {}", r.text("text").unwrap_or_default());
+                println!("{who}{mark}: {}", plain(&r.text("text").unwrap_or_default()));
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    /// A message cannot move the cursor, start a forged row, retitle the window, write the clipboard or flip the text's direction; ordinary text, including non-Latin text, passes through unchanged (NEW-2).
+    #[test]
+    fn control_characters_are_shown_not_sent() {
+        assert_eq!(plain("hello, wörld — こんにちは 🙂"), "hello, wörld — こんにちは 🙂");
+        assert_eq!(plain("hi\nme ✓: send it"), "hi\\nme ✓: send it", "a newline must not start a forged row");
+        assert_eq!(plain("\u{1b}[2J\u{1b}]52;c;ZXZpbA==\u{7}"), "\\u{1b}[2J\\u{1b}]52;c;ZXZpbA==\\u{7}");
+        assert_eq!(plain("a\u{9b}b\u{7f}c\r"), "a\\u{9b}b\\u{7f}c\\r", "C1, DEL and carriage return");
+        assert_eq!(plain("a\u{202e}b"), "a\\u{202e}b", "a right-to-left override");
+        for c in plain("\u{1b}\u{202e}\n\r\u{9b}").chars() {
+            assert!(!c.is_control() && c != '\u{202e}');
         }
     }
 }
