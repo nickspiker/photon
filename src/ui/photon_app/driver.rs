@@ -1946,7 +1946,8 @@ impl FluorApp<Px> for PhotonApp {
                     // Toggle: same message deselects; another message moves the strip. The NEWEST row shows its strip unasked, so a tap on it while nothing is selected CLOSES it (remembered by key until a newer row arrives). Event-shown, interaction-cleared — no timers.
                     let newest = self.core.conv_by_id(id).and_then(|v| {
                         let raw: &[crate::types::ChatMessage] = &v.messages;
-                        raw.iter().rev().find(|m| chat_row_visible(raw, m, self.conv_filter)).map(|m| (m.timestamp, m.is_outgoing))
+                        let targets = RowTargets::of(raw);
+                        raw.iter().rev().find(|m| chat_row_visible(&targets, m, self.conv_filter)).map(|m| (m.timestamp, m.is_outgoing))
                     });
                     let auto_open = self.selected_msg.is_none() && newest == Some((ts, out)) && self.strip_dismissed != Some(key);
                     let was = self.selected_msg;

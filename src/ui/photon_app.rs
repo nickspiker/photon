@@ -1106,8 +1106,30 @@ fn display_content(msg: &crate::types::ChatMessage) -> String {
     }
 }
 
+/// What [`chat_row_visible`] asks about OTHER rows, gathered once per walk. Searching the conversation for each recording, envelope and edit row made every frame quadratic in it.
+struct RowTargets {
+    /// Stamps of the live wave rows, ascending.
+    waves: Vec<i64>,
+    /// Stamps of the rows an edit can supersede (neither a control row nor itself an edit), ascending.
+    editable: Vec<i64>,
+}
+
+impl RowTargets {
+    fn of(raw: &[crate::types::ChatMessage]) -> Self {
+        let mut waves: Vec<i64> = raw.iter().filter(|x| x.wave.is_some() && !x.deleted).map(|x| x.timestamp).collect();
+        let mut editable: Vec<i64> = raw
+            .iter()
+            .filter(|x| !x.is_control() && !matches!(x.reference, Some((crate::types::RefKind::Edit, _))))
+            .map(|x| x.timestamp)
+            .collect();
+        waves.sort_unstable();
+        editable.sort_unstable();
+        Self { waves, editable }
+    }
+}
+
 /// Is this row a BUBBLE in the stream? One source of truth for the renderer's visible-list filter AND the tap-to-jump scroll walk — the two must count identically or a jump lands off-target. Control rows and tombstones never draw; reaction rows resolve onto their target; an edit row hides while its target exists (renders standalone only when the target never synced).
-fn chat_row_visible(raw: &[crate::types::ChatMessage], m: &crate::types::ChatMessage, filter: ChatFilter) -> bool {
+fn chat_row_visible(targets: &RowTargets, m: &crate::types::ChatMessage, filter: ChatFilter) -> bool {
     // Control rows — a group offer included (it is an invitation row on the Ready screen now, docs/conversations.md) — and tombstones never draw.
     if m.is_control() || m.deleted {
         return false;
@@ -1115,7 +1137,7 @@ fn chat_row_visible(raw: &[crate::types::ChatMessage], m: &crate::types::ChatMes
     // A kept recording FOLDS into its wave row's card (RefKind::Wave → offer_osc+1); it draws standalone only when the wave row never reached this device.
     let is_recording = m.is_wave_recording();
     if let Some((crate::types::RefKind::Wave, t)) = m.reference {
-        if raw.iter().any(|x| x.timestamp == t && x.wave.is_some() && !x.deleted) {
+        if targets.waves.binary_search(&t).is_ok() {
             return false;
         }
     }
@@ -1142,11 +1164,7 @@ fn chat_row_visible(raw: &[crate::types::ChatMessage], m: &crate::types::ChatMes
         return false;
     }
     if let Some((crate::types::RefKind::Edit, t)) = m.reference {
-        return !raw.iter().any(|x| {
-            x.timestamp == t
-                && !x.is_control()
-                && !matches!(x.reference, Some((crate::types::RefKind::Edit, _)))
-        });
+        return targets.editable.binary_search(&t).is_err();
     }
     true
 }
@@ -5347,5 +5365,35 @@ mod relay_trust_tests {
         assert_eq!(super::relay_unless_direct_trusted(&c, None), vec![dev], "the confirmation was for another address");
         c.validated_path = None;
         assert_eq!(super::relay_unless_direct_trusted(&c, None), vec![dev]);
+    }
+}
+
+#[cfg(test)]
+mod row_visibility_tests {
+    use super::{chat_row_visible, ChatFilter, RowTargets};
+    use crate::types::{ChatMessage, RefKind};
+
+    fn row(ts: i64, reference: Option<(RefKind, i64)>) -> ChatMessage {
+        let mut m = ChatMessage::new_with_timestamp(format!("row {ts}"), false, ts);
+        m.reference = reference;
+        m
+    }
+
+    /// A recording folds into its live wave row and an edit into the row it edits; each draws on its own only when that row is not here. Rows are given out of order: the index must not lean on the list's order.
+    #[test]
+    fn rows_fold_into_their_targets_and_only_when_present() {
+        let mut wave = row(30, None);
+        wave.wave = Some(crate::types::WaveInfo { outcome: crate::types::WaveOutcome::Answered, secs: 1, beam: false });
+        let raw = [
+            row(40, Some((RefKind::Edit, 10))),
+            wave,
+            row(50, Some((RefKind::Wave, 30))),
+            row(10, None),
+            row(60, Some((RefKind::Wave, 31))),
+            row(70, Some((RefKind::Edit, 11))),
+        ];
+        let targets = RowTargets::of(&raw);
+        let shown: Vec<i64> = raw.iter().filter(|m| chat_row_visible(&targets, m, ChatFilter::All)).map(|m| m.timestamp).collect();
+        assert_eq!(shown, [30, 10, 60, 70]);
     }
 }

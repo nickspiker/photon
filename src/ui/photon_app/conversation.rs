@@ -1308,8 +1308,9 @@ impl PhotonApp {
             return;
         };
         let raw: &[crate::types::ChatMessage] = &conv.messages;
+        let targets = RowTargets::of(raw);
         let visible: Vec<&crate::types::ChatMessage> =
-            raw.iter().filter(|m| chat_row_visible(raw, m, self.conv_filter)).collect();
+            raw.iter().filter(|m| chat_row_visible(&targets, m, self.conv_filter)).collect();
         let Some((_, wrap_lines, _)) = self.msg_wrap.as_ref() else {
             return;
         };
@@ -1466,7 +1467,8 @@ impl PhotonApp {
         }
         let id = self.core.active_conversation?;
         let raw: &[crate::types::ChatMessage] = &self.core.conv_by_id(id)?.messages;
-        let newest = raw.iter().rev().find(|m| chat_row_visible(raw, m, self.conv_filter)).map(|m| (id, m.timestamp, m.is_outgoing))?;
+        let targets = RowTargets::of(raw);
+        let newest = raw.iter().rev().find(|m| chat_row_visible(&targets, m, self.conv_filter)).map(|m| (id, m.timestamp, m.is_outgoing))?;
         if self.strip_dismissed == Some(newest) {
             return None;
         }

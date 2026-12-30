@@ -2361,7 +2361,8 @@ impl PhotonApp {
             // ORDER: unread conversations float to the top, then everyone sorts by MOST-RECENT activity (last message either way — a fresh reply or a fresh receipt lifts the contact). `matching` is the ONE place display order exists — the row loop draws from it AND stamps each row's hit id with the TRUE contact index it holds, so the tap handler resolves taps with no knowledge of the permutation. The key is (unread-first, newest-activity-first); i64::MIN for a contact with no messages sinks it below any conversation.
             let our_handle_hash = own_pid
                 .unwrap_or([0u8; 32]);
-            matching.sort_by_key(|row| {
+            // Cached: the key walks the row's whole history, and an uncached sort asks for it at every comparison.
+            matching.sort_by_cached_key(|row| {
                 let conv = match *row {
                     // Our own row heads the member picker.
                     ReadyRow::Me => return (0u8, std::cmp::Reverse(i64::MAX)),
@@ -3849,9 +3850,10 @@ impl PhotonApp {
                             display_row(m)
                         };
                         let conv_filter = self.conv_filter;
+                        let row_targets = RowTargets::of(raw_msgs);
                         let visible: Vec<&crate::types::ChatMessage> = raw_msgs
                             .iter()
-                            .filter(|m| chat_row_visible(raw_msgs, m, conv_filter))
+                            .filter(|m| chat_row_visible(&row_targets, m, conv_filter))
                             .collect();
                         let n = visible.len();
                         // The recording that folds into each wave row's card: wave row ts → the live wave.audio row referencing it (RefKind::Wave). TWO recordings for one wave (field 2026-09-17: the phone minted a second keep of the same wave 75 s after the first) fold to the one HELD here, then the larger — never "the last row the walk met", which read "fetch" on the very device that made the wave.
