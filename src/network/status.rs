@@ -1542,9 +1542,9 @@ fn send_status_update(
 
 /// Datagrams a beacon listener takes per wake before it gives the worker thread back.
 const LAN_DRAIN_BUDGET: usize = 1 << 8;
-/// Kernel receive buffer asked for on each beacon socket.
+/// Kernel receive buffer asked for on the main socket and each beacon socket.
 #[cfg(not(target_os = "ferros"))]
-const LAN_RECV_BUFFER: usize = 1 << 22;
+const RECV_BUFFER: usize = 1 << 22;
 /// Log lines about beacon traffic said per second; the rest are counted, and the count is said with the next one.
 const LAN_LOG_PER_SECOND: u32 = 1 << 4;
 
@@ -1588,18 +1588,17 @@ fn admit_lan_line() -> bool {
     true
 }
 
-/// Ask the kernel for room to hold a burst of beacons. Best effort, and a cap is said: Linux holds the request to `net.core.rmem_max` and still answers success.
+/// Ask the kernel for room to hold a burst, and say what it granted: it caps the request at its own limit (`net.core.rmem_max` on Linux) and still answers success.
 #[cfg(not(target_os = "ferros"))]
-fn grow_beacon_buffer(socket: &std::net::UdpSocket) {
+fn grow_recv_buffer(socket: &std::net::UdpSocket, what: &str) {
     let socket = socket2::SockRef::from(socket);
-    if let Err(e) = socket.set_recv_buffer_size(LAN_RECV_BUFFER) {
-        crate::logf!("LAN: could not grow a beacon socket's receive buffer: {}", e);
+    if let Err(e) = socket.set_recv_buffer_size(RECV_BUFFER) {
+        crate::logf!("Status: {}'s receive buffer request refused: {}", what, e);
         return;
     }
     match socket.recv_buffer_size() {
-        Ok(got) if got < LAN_RECV_BUFFER => crate::logf!("LAN: a beacon socket's receive buffer is {} bytes of the {} asked (the system's limit)", got, LAN_RECV_BUFFER),
-        Ok(_) => {}
-        Err(e) => crate::logf!("LAN: could not read a beacon socket's receive buffer size: {}", e),
+        Ok(got) => crate::logf!("Status: {}'s receive buffer {} KB (asked {} KB)", what, got / 1024, RECV_BUFFER / 1024),
+        Err(e) => crate::logf!("Status: could not read {}'s receive buffer size: {}", what, e),
     }
 }
 
@@ -1686,24 +1685,9 @@ async fn run_checker(
     // Raw device pubkey for the LAN-discovery paths: stamped into our outgoing beacon and compared against incoming ones, so a device never learns its own looped-back beacon as a peer address ([u8; 32] is Copy — each spawned listener grabs its own).
     let our_device_pk: [u8; 32] = keypair.public.to_bytes();
 
-    // THE RECEIVE BUFFER (2026-10-02): the kernel's default (a few hundred KB on Android) holds under a second of plaid media; a receive-loop stall past that is dropped frames. Ask for 4 MiB and log what the kernel granted (it caps at its own limit, which is still well past the default).
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        let fd = std_socket.as_raw_fd();
-        let want: libc::c_int = 4 << 20;
-        // SAFETY: a plain setsockopt/getsockopt on a socket this process owns, with the integer option values the API defines.
-        unsafe {
-            if libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, &want as *const _ as *const libc::c_void, std::mem::size_of::<libc::c_int>() as libc::socklen_t) != 0 {
-                crate::logf!("Status: socket receive buffer request refused: {}", std::io::Error::last_os_error());
-            }
-            let mut got: libc::c_int = 0;
-            let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-            if libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, &mut got as *mut _ as *mut libc::c_void, &mut len) == 0 {
-                crate::logf!("Status: socket receive buffer {} KB (asked {} KB)", got / 1024, want / 1024);
-            }
-        }
-    }
+    // THE RECEIVE BUFFER (2026-10-02): the kernel's default (a few hundred KB on Android) holds under a second of plaid media; a receive-loop stall past that is dropped frames.
+    #[cfg(not(target_os = "ferros"))]
+    grow_recv_buffer(&std_socket, "the main socket");
     let cloned = match std_socket.try_clone() {
         Ok(s) => s,
         Err(e) => {
@@ -1808,7 +1792,7 @@ async fn run_checker(
             // Enable broadcast receive (for subnet broadcast fallback)
             crate::log_err!(socket.set_broadcast(true), "LAN: enable broadcast receive");
             #[cfg(not(target_os = "ferros"))]
-            grow_beacon_buffer(&socket);
+            grow_recv_buffer(&socket, "a beacon socket");
 
             // Join the group on the default interface AND on every IPv4 interface by its own address: the default alone is the route's choice, which on Windows is often a virtual adapter (Hyper-V, WSL, a VPN), so a beacon on the real network was never heard (2026-11-28).
             // A join that fails is said and the listener stays: the socket still hears subnet broadcasts, and returning here left a phone on mobile data deaf to the LAN for the whole session (the same day: "No such device").
@@ -1949,7 +1933,7 @@ async fn run_checker(
             };
 
             #[cfg(not(target_os = "ferros"))]
-            grow_beacon_buffer(&socket);
+            grow_recv_buffer(&socket, "a beacon socket");
 
             // The link-local group is per interface: joined on every interface that carries IPv6 (one join on interface 0 reached one interface, 2026-11-29), the default interface alone when none is listed.
             let mut joined = 0usize;
