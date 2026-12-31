@@ -6,6 +6,8 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+
+## v166
 - **A tuhinga you send can be opened.** A Markdown file sent as a tuhinga arrived as a row with no preview and nothing to tap. It is now a tile showing its first words, and a tap opens it in the reader.
 - **The command line reads and sends from the Photon you have open.** `photon-cli` used to need a second, windowless Photon. The one you are looking at now answers it. `photon-cli conversations` lists every conversation, groups included, `photon-cli photons --today` shows today's photons across all of them with who wrote each and when, and `photon-cli send` reaches a group as well as a person, with words or with a file (`--file`). `--yesterday` and `--days N` pick a time range. It comes with Photon on Linux and macOS as `photon-cli` (or `photon cli` on an install that only updated), and it is off on every machine until device remote control is switched on there (Security page).
 - **On ferros, Photon opens before it has the network.** A first start on a ferros phone, before the network permission was switched on at Photon's card, used to end in a crash. Photon now opens, says the permission is missing, and waits for it.
@@ -22,6 +24,8 @@ One sentence per line, however long; plain language for the person who installs 
 - **A group member with no known address is looked for at once.** Sending to a group where one member's address is unknown asks your friends' phonebooks then, not at the next round.
 - **Many conversations no longer stall the keep-alive.** With enough conversations, the reply that keeps a path open grew past what one packet holds and stopped going out. It is now split across replies.
 - **The remote shell has its own switch.** Remote control used to include running commands from your other devices. Running commands now has a switch of its own on the Security page, beside remote control, turned on with your handle like the others. It is OFF after this update even where remote control is on, so turn it on at each device you run commands on. Every command is written to that device's log, the page names any device that has a shell open, and switching it off ends those shells.
+
+Built from photon aeb69ded · chameleon 54c7ce58 · chirp fdc25a82 · fgtw 45d4bd58 · fluor ce90a894 · fn-dsa-spirix f335c09d · ihi 7c5e5dba · kete 496d2e08 · limbus e6af94d9 · manifestus d782c78c · nunc 15936740 · opsin 7e7f6171 · pt 355c1f45 · rarangi d0399637 · spirix fdfc67aa · tapuwae b5dd9996 · tohu 99463900 · voca 00b134a5 · vsf c49f308f
 
 ## v165
 - **Tuhinga.** Attach a Markdown file and Photon shows it laid out, with headings, lists, tables and code, and asks whether to send it as a tuhinga (VSF's own written document) or as the file it is. A tuhinga someone sends you opens in the reader.
