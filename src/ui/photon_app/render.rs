@@ -5061,7 +5061,7 @@ impl PhotonApp {
                             }
                             // A code or text row's preview lines are its visual: the body rect opens the reader, the margins open the actions.
                             if let (Some(a), Some((hash, _, _))) = (msg.attach, msg.file_parts()) {
-                                if a.kind.is_text() && !lines.is_empty() {
+                                if super::is_file_tile(msg) && (a.kind.is_text() || super::is_tuhinga_named(a.kind, &msg.file_parts().map(|(_, n, _)| n).unwrap_or_default())) && !lines.is_empty() {
                                     let slot = (n - 1 - vi) % super::MSG_HIT_SPAN as usize;
                                     let top = y - react_off - (lines.len() - 1) as f32 * intra - msg_size * 0.6;
                                     let bot = y - react_off + msg_size * 0.6;
@@ -5104,7 +5104,7 @@ impl PhotonApp {
                                 let size_style = TextStyle::new(msg_size * 0.8, *theme::LABEL_COLOUR).weight(500).font("Oxanium");
                                 let peek_style = TextStyle::new(msg_size * 0.8, *theme::CONTACT_NAME_COLOUR).weight(400);
                                 // The name wraps like any body; the size is the first line after it that the body's own second line starts (the wrap keeps hard breaks, so the count of name lines is the lines less the size and the preview).
-                                let peek_n = msg.attach.filter(|a| a.kind.is_text()).map_or(0, |_| String::from_utf8_lossy(&msg.preview).lines().filter(|l| !l.trim().is_empty()).take(3).count());
+                                let peek_n = msg.attach.filter(|_| super::tile_has_lines(msg)).map_or(0, |_| String::from_utf8_lossy(&msg.preview).lines().filter(|l| !l.trim().is_empty()).take(3).count());
                                 let style_of = |k: usize| {
                                     // WHY the comparison: a preview line that wrapped makes more drawn lines than `peek_n`; the name is then counted short, and at worst a name line draws in the size's style, never out of bounds.
                                     let after_name = body_lines.len() - k;

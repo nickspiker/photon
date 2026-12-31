@@ -1032,9 +1032,23 @@ fn is_bond_offer_row(m: &crate::types::ChatMessage) -> bool {
 
 /// A file row drawn as a tile: every pigeon whose row is not its own picture or waveform.
 /// A document keeps its page preview as it is (owner 2026-12-16: "PDF's are annoying so just render those as is"), and a kept wave is its wave card.
+/// A tuhinga is a tile too (owner, 2026-12-31: one sent to a group showed "no preview and it doesn't seem to do anything when I tap on it"): it rides as a document, and a document's row was its page picture or nothing, so a tuhinga's row had no body to tap.
 fn is_file_tile(msg: &crate::types::ChatMessage) -> bool {
     match (msg.attach, msg.file_parts()) {
-        (Some(a), Some(_)) => !msg.is_wave_recording() && !a.kind.is_image() && !matches!(a.kind, crate::types::AttachKind::Audio | crate::types::AttachKind::Document),
+        (Some(a), Some((_, name, _))) => !msg.is_wave_recording() && !a.kind.is_image() && (is_tuhinga_named(a.kind, &name) || !matches!(a.kind, crate::types::AttachKind::Audio | crate::types::AttachKind::Document)),
+        _ => false,
+    }
+}
+
+/// A row that names a tuhinga: a document whose name ends `.vsf` (tuhinga.rs sends `<stem>.vsf`). Whether the bytes are one is settled when they are opened (`open_tuhinga` parses them); this is only how the row is drawn.
+pub(crate) fn is_tuhinga_named(kind: crate::types::AttachKind, name: &str) -> bool {
+    kind == crate::types::AttachKind::Document && name.to_ascii_lowercase().ends_with(".vsf")
+}
+
+/// A tile that shows its file's first lines: a text or code file, and a tuhinga, whose prepared preview is its first words.
+pub(crate) fn tile_has_lines(msg: &crate::types::ChatMessage) -> bool {
+    match (msg.attach, msg.file_parts()) {
+        (Some(a), Some((_, name, _))) => a.kind.is_text() || is_tuhinga_named(a.kind, &name),
         _ => false,
     }
 }
@@ -1071,7 +1085,7 @@ fn display_row(msg: &crate::types::ChatMessage) -> String {
                 let mut s = if name.is_empty() { a.kind.glyph().to_string() } else { name };
                 s.push('\n');
                 s.push_str(&crate::types::size_label(size));
-                if a.kind.is_text() {
+                if tile_has_lines(msg) {
                     let text = String::from_utf8_lossy(&msg.preview);
                     for l in text.lines().filter(|l| !l.trim().is_empty()).take(3) {
                         s.push('\n');

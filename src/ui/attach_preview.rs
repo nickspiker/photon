@@ -151,6 +151,24 @@ pub fn prepare(bytes: &[u8], name: &str, raw_path: Option<&std::path::Path>) -> 
             }
         }
         AttachKind::Text | AttachKind::Code => preview = crate::types::micro_text(bytes),
+        // A tuhinga's row shows its first words, a block a line, as a text file's row shows its first lines (found 2026-12-31: it was sent with no preview at all).
+        AttachKind::Document => {
+            if let Ok(tuhinga) = vsf::tuhinga::Tuhinga::from_vsf_bytes(bytes) {
+                let mut words = String::new();
+                for block in &tuhinga.blocks {
+                    // The micro preview keeps only its first bytes (`micro_text`), so gathering stops once there are that many.
+                    if words.len() > crate::types::MICRO_PREVIEW_TEXT_BYTES {
+                        break;
+                    }
+                    let line: String = block.runs.iter().map(|r| r.text.as_str()).collect();
+                    if !line.trim().is_empty() {
+                        words.push_str(&line);
+                        words.push('\n');
+                    }
+                }
+                preview = crate::types::micro_text(words.as_bytes());
+            }
+        }
         _ => {}
     }
     Prepared { meta, preview, blob }

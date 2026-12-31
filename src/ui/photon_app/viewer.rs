@@ -90,6 +90,10 @@ pub(super) fn preview_source(m: &crate::types::ChatMessage) -> Option<([u8; 32],
         return a.preview_hash.map(|ph| (ph, false));
     }
     if a.kind == crate::types::AttachKind::Document {
+        // A tuhinga has no page to picture: its row is a tile of its first words, and its original is never handed to the page renderer.
+        if m.file_parts().is_some_and(|(_, name, _)| super::is_tuhinga_named(a.kind, &name)) {
+            return None;
+        }
         return match a.preview_hash {
             Some(ph) => Some((ph, false)),
             None => m.file_parts().map(|(h, _, _)| (h, true)),
