@@ -409,6 +409,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TierLegend => "kijani LAN \u{00b7} buluu Moja kwa moja \u{00b7} manjano WAN \u{00b7} kijivu Kipokezi".into(),
         Msg::Online => "mtandaoni".into(),
         Msg::Offline => "nje ya mtandao".into(),
+        Msg::NoNetworkRight => "Photon haina ruhusa ya mtandao kwenye kifaa hiki. Iwashe kwenye kadi ya Photon, kisha fungua Photon tena.".into(),
         Msg::OnlineVia(link) => format!("mtandaoni \u{00b7} {link}").into(),
         Msg::NotEggedYet(status) => format!("{status} \u{00b7} muunganisho salama unasubiri").into(),
         Msg::FoundNearby(h) => format!("{h} amepatikana karibu").into(),

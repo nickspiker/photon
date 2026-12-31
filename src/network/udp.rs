@@ -43,7 +43,13 @@ pub async fn send(socket: &UdpSocket, data: &[u8], addr: SocketAddr) {
             crate::log(&msg);
         }
     }
-    crate::log_err!(socket.send_to(data, addr).await, "UDP send to {}", addr);
+    let sent = socket.send_to(data, addr).await;
+    // On ferros a kist with no udp right yet makes no call and is told so (platform/ferros_net.rs); that was logged once when it was found, never once a datagram.
+    #[cfg(target_os = "ferros")]
+    if sent.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) && crate::platform::ferros_net::udp_right_missing() {
+        return;
+    }
+    crate::log_err!(sent, "UDP send to {}", addr);
 }
 
 /// Synchronous version for non-async contexts (LAN broadcast uses std::net::UdpSocket)

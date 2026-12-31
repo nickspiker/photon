@@ -409,6 +409,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TierLegend => "zielony LAN \u{00b7} niebieski Bezpośrednio \u{00b7} bursztynowy WAN \u{00b7} szary Przekaźnik".into(),
         Msg::Online => "online".into(),
         Msg::Offline => "offline".into(),
+        Msg::NoNetworkRight => "Photon nie ma na tym urządzeniu pozwolenia na sieć. Włącz je na karcie Photona, a potem otwórz Photona ponownie.".into(),
         Msg::OnlineVia(link) => format!("online \u{00b7} {link}").into(),
         Msg::NotEggedYet(status) => format!("{status} \u{00b7} bezpieczne łącze w toku").into(),
         Msg::FoundNearby(h) => format!("znaleziono w pobliżu: {h}").into(),

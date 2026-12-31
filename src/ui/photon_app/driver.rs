@@ -5050,6 +5050,11 @@ impl PhotonApp {
 
         self.core.handle_query = Some(hq);
         self.core.start_portmap();
+        // ferros asks for a right at its use, so a first start has no network: said in the window, in words (found 2026-12-30, when that start was a panic).
+        #[cfg(target_os = "ferros")]
+        if crate::platform::ferros_net::udp_right_missing() {
+            self.core.say(tr(Msg::NoNetworkRight).into_owned());
+        }
 
         // UNATTENDED MODE (off by default, Security → "Auto-attest on reboot"): the boot-locked tohu session dies on reboot BY DESIGN, so a normal reboot lands on the typed-attest screen. When the operator has explicitly opted a failsafe box into unattended mode, a device-bound reboot capsule (sealed under the hardware fingerprint, not the wairua) survives the reboot — adopt it into tohu's live session here so the identical resume path below runs with no handle typed. The capsule opens ONLY on the same hardware; a copy elsewhere fails. If tohu already has a live session (warm restart, same boot) this is a no-op.
         if tohu::session().is_none() {

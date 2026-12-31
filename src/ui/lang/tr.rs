@@ -405,6 +405,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TierLegend => "yeşil LAN \u{00b7} mavi Doğrudan \u{00b7} kehribar WAN \u{00b7} gri Röle".into(),
         Msg::Online => "çevrimiçi".into(),
         Msg::Offline => "çevrimdışı".into(),
+        Msg::NoNetworkRight => "Photon'un bu cihazda ağ izni yok. Photon'un kartından aç, sonra Photon'u yeniden aç.".into(),
         Msg::OnlineVia(link) => format!("çevrimiçi \u{00b7} {link}").into(),
         Msg::NotEggedYet(status) => format!("{status} \u{00b7} güvenli bağlantı bekleniyor").into(),
         Msg::FoundNearby(h) => format!("{h} yakınlarda bulundu").into(),

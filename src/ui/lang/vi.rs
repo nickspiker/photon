@@ -402,6 +402,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TierLegend => "xanh lá LAN \u{00b7} xanh dương Trực tiếp \u{00b7} hổ phách WAN \u{00b7} xám Trung chuyển".into(),
         Msg::Online => "trực tuyến".into(),
         Msg::Offline => "ngoại tuyến".into(),
+        Msg::NoNetworkRight => "Photon không có quyền mạng trên thiết bị này. Hãy bật nó từ thẻ của Photon, rồi mở lại Photon.".into(),
         Msg::OnlineVia(link) => format!("trực tuyến \u{00b7} {link}").into(),
         Msg::NotEggedYet(status) => format!("{status} \u{00b7} đang chờ liên kết bảo mật").into(),
         Msg::FoundNearby(h) => format!("tìm thấy {h} ở gần").into(),

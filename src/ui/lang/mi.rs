@@ -405,6 +405,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TierLegend => "kākāriki LAN \u{00b7} kikorangi Tōtika \u{00b7} kōwhai WAN \u{00b7} hina Whakawhiti".into(),
         Msg::Online => "tūhono".into(),
         Msg::Offline => "tuimotu".into(),
+        Msg::NoNetworkRight => "Kāore he whakaaetanga whatunga tā Photon i tēnei pūrere. Whakakāngia i te kāri o Photon, kātahi ka whakatuwhera anō i a Photon.".into(),
         Msg::OnlineVia(link) => format!("tūhono \u{00b7} {link}").into(),
         Msg::NotEggedYet(status) => format!("{status} \u{00b7} kei te tatari te hononga haumaru").into(),
         Msg::FoundNearby(h) => format!("kua kitea a {h} i te takiwā").into(),

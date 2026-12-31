@@ -427,6 +427,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TierLegend => "зелёный LAN \u{00b7} синий Прямое \u{00b7} янтарный WAN \u{00b7} серый Релей".into(),
         Msg::Online => "в сети".into(),
         Msg::Offline => "не в сети".into(),
+        Msg::NoNetworkRight => "У Photon на этом устройстве нет разрешения на сеть. Включи его на карточке Photon и открой Photon снова.".into(),
         Msg::OnlineVia(link) => format!("в сети \u{00b7} {link}").into(),
         Msg::NotEggedYet(status) => format!("{status} \u{00b7} защищённый канал ожидается").into(),
         Msg::FoundNearby(h) => format!("рядом найдено: {h}").into(),

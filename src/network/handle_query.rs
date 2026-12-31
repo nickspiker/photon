@@ -182,7 +182,12 @@ fn bind_photon_socket() -> (UdpSocket, u16) {
                 // ferros has no TCP yet: the UDP port is the port.
                 #[cfg(target_os = "ferros")]
                 {
-                    crate::logf!("Network: Bound to port {} (UDP)", port);
+                    // A kist with no udp right yet (ferros asks at use) gets its socket made and down: the port is named, nothing is open, and the network comes up when the right does.
+                    if crate::platform::ferros_net::udp_right_missing() {
+                        crate::logf!("Network: no udp right yet: port {} is named and the network is down until the right is given on Photon's card", port);
+                    } else {
+                        crate::logf!("Network: Bound to port {} (UDP)", port);
+                    }
                     return (udp, port);
                 }
                 // Check TCP is also free
@@ -199,13 +204,13 @@ fn bind_photon_socket() -> (UdpSocket, u16) {
                 }
             }
             Err(e) => {
-                crate::logf!("Network: Port {} UDP busy: {}", port, e);
+                crate::logf!("Network: port {} UDP did not bind: {}", port, e);
             }
         }
     }
 
     // Fall back to ephemeral if all fixed ports failed
-    crate::log("Network: All fixed ports busy - falling back to ephemeral");
+    crate::log("Network: neither fixed port bound: falling back to an ephemeral one");
     let udp = UdpSocket::bind("[::]:0").expect("Failed to bind UDP socket");
     // Enable broadcast receive for LAN discovery
     crate::log_err!(udp.set_broadcast(true), "Network: enable broadcast receive");

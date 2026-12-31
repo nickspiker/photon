@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **On ferros, Photon opens before it has the network.** A first start on a ferros phone, before the network permission was switched on at Photon's card, used to end in a crash. Photon now opens, says the permission is missing, and waits for it.
 - **A group's picture shows its people.** A group with no picture of its own wears a pie of its members. Each slice is now that member's real picture where you have it, and their colours where you do not.
 - **Invited back into a group you left.** Someone who had left a group never saw a new invitation to it: the invitation arrived and was filed away without a word. It now shows like any other, and joining brings the group back on all your devices.
 - **Mac notifications are Photon's own.** They used to arrive under Script Editor's name, and clicking one opened Script Editor. They now carry Photon's icon, and a click opens the conversation it is about. macOS asks once whether Photon may send notifications.

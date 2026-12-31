@@ -402,6 +402,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TierLegend => "hijau LAN \u{00b7} biru Langsung \u{00b7} ambar WAN \u{00b7} abu-abu Relai".into(),
         Msg::Online => "daring".into(),
         Msg::Offline => "luring".into(),
+        Msg::NoNetworkRight => "Photon tidak punya izin jaringan di perangkat ini. Aktifkan dari kartu Photon, lalu buka Photon lagi.".into(),
         Msg::OnlineVia(link) => format!("daring \u{00b7} {link}").into(),
         Msg::NotEggedYet(status) => format!("{status} \u{00b7} sambungan aman masih tertunda").into(),
         Msg::FoundNearby(h) => format!("menemukan {h} di dekat sini").into(),

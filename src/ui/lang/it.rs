@@ -407,6 +407,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TierLegend => "verde LAN \u{00b7} blu Diretto \u{00b7} ambra WAN \u{00b7} grigio Inoltro".into(),
         Msg::Online => "in linea".into(),
         Msg::Offline => "fuori linea".into(),
+        Msg::NoNetworkRight => "Photon non ha il permesso di rete su questo dispositivo. Attivalo dalla scheda di Photon, poi riapri Photon.".into(),
         Msg::OnlineVia(link) => format!("in linea \u{00b7} {link}").into(),
         Msg::NotEggedYet(status) => format!("{status} \u{00b7} collegamento sicuro in attesa").into(),
         Msg::FoundNearby(h) => format!("{h} è qui vicino").into(),

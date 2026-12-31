@@ -403,6 +403,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TierLegend => "berde LAN \u{00b7} asul Tuwiran \u{00b7} amber WAN \u{00b7} abo Relay".into(),
         Msg::Online => "online".into(),
         Msg::Offline => "offline".into(),
+        Msg::NoNetworkRight => "Walang pahintulot sa network ang Photon sa device na ito. I-on ito sa card ng Photon, tapos buksan ulit ang Photon.".into(),
         Msg::OnlineVia(link) => format!("online \u{00b7} {link}").into(),
         Msg::NotEggedYet(status) => format!("{status} \u{00b7} hinihintay ang ligtas na koneksyon").into(),
         Msg::FoundNearby(h) => format!("may nakitang {h} sa malapit").into(),

@@ -404,6 +404,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TierLegend => "grün LAN \u{00b7} blau Direkt \u{00b7} bernstein WAN \u{00b7} grau Relay".into(),
         Msg::Online => "online".into(),
         Msg::Offline => "offline".into(),
+        Msg::NoNetworkRight => "Photon hat auf diesem Gerät keine Netzwerkerlaubnis. Schalte sie auf Photons Karte ein und öffne Photon dann erneut.".into(),
         Msg::OnlineVia(link) => format!("online \u{00b7} {link}").into(),
         Msg::NotEggedYet(status) => format!("{status} \u{00b7} sichere Verbindung steht aus").into(),
         Msg::FoundNearby(h) => format!("{h} in der Nähe gefunden").into(),

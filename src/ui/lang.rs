@@ -540,6 +540,8 @@ pub enum Msg<'a> {
     /// One-line legend under a presence dot, so the colour scheme explains itself.
     TierLegend,
     Offline,
+    /// Wrapping. ferros only: Photon started without the network right, which the person gives on Photon's card (the back of its circle); a right given there is in place at the next open.
+    NoNetworkRight,
     OnlineVia(&'a str),
     NotEggedYet(&'a str),
     FoundNearby(&'a str),

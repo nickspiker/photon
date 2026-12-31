@@ -410,6 +410,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TierLegend => "हरा LAN \u{00b7} नीला सीधा \u{00b7} एम्बर WAN \u{00b7} स्लेटी रिले".into(),
         Msg::Online => "ऑनलाइन".into(),
         Msg::Offline => "ऑफ़लाइन".into(),
+        Msg::NoNetworkRight => "इस डिवाइस पर Photon के पास नेटवर्क की अनुमति नहीं है। इसे Photon के कार्ड से चालू करो, फिर Photon दोबारा खोलो।".into(),
         Msg::OnlineVia(link) => format!("ऑनलाइन \u{00b7} {link}").into(),
         Msg::NotEggedYet(status) => format!("{status} \u{00b7} सुरक्षित लिंक बाक़ी").into(),
         Msg::FoundNearby(h) => format!("{h} को पास में पाया").into(),

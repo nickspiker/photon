@@ -512,6 +512,7 @@ pub fn text(msg: Msg) -> Cow<'static, str> {
         Msg::TierLegend => "green LAN \u{00b7} blue Direct \u{00b7} amber WAN \u{00b7} grey Relay".into(),
         Msg::Online => "online".into(),
         Msg::Offline => "offline".into(),
+        Msg::NoNetworkRight => "Photon has no network permission on this device. Turn it on from Photon's card, then open Photon again.".into(),
         Msg::OnlineVia(link) => format!("online \u{00b7} {link}").into(),
         Msg::NotEggedYet(status) => format!("{status} \u{00b7} secure link pending").into(),
         Msg::FoundNearby(h) => format!("found {h} nearby").into(),

@@ -38,9 +38,94 @@ fn cap(slot: u64) -> u64 {
     0x204 + 32 * slot
 }
 
-/// One call to the ip server: the reply's length, or an io error when the kernel refused the call.
+/// THE UDP RIGHT (ferros docs/KISTS.md, "Asking at use", owner 2026-12-22: "Kist or puck needs to run with zero permissions").
+/// A kist starts with no rights; until the person answers its card the `udp` slot is empty and every call here is refused at once, exactly as a no looks.
+/// Set when a socket's opening call is refused, cleared by the first call the ip server answers.
+/// While it stands the sockets exist and are down: a receive waits, a send is not made, and nothing panics or spins.
+/// Found 2026-12-30: Photon's first start on a new device died 13 ms in on an `expect` over a refused call.
+static NO_RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process is without the `udp` right, as far as its calls have shown.
+pub fn udp_right_missing() -> bool {
+    NO_RIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The watcher's rounds, counted: each ends with the ip server answering its WATCH or refusing it. A receive with no right waits for the next one, so the watcher's own retry is the only clock (no timer is added here).
+/// When ferros rings the process's bell on a yes (KISTS.md: "A yes goes live", not built on 2026-12-30), that bell ends a round too and the wait below needs no change.
+static ROUND: (Mutex<(u64, Vec<Waker>)>, std::sync::Condvar) = (Mutex::new((0, Vec::new())), std::sync::Condvar::new());
+
+/// A watcher round ended: whoever waits for the right looks again.
+fn round_done() {
+    let mut r = ROUND.0.lock().unwrap();
+    r.0 += 1;
+    for k in r.1.drain(..) {
+        k.wake();
+    }
+    drop(r);
+    ROUND.1.notify_all();
+}
+
+/// Ready once a watcher round has ended since this was made.
+struct NextRound(u64);
+
+impl NextRound {
+    fn new() -> Self {
+        NextRound(ROUND.0.lock().unwrap().0)
+    }
+}
+
+impl Future for NextRound {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut r = ROUND.0.lock().unwrap();
+        if r.0 != self.0 {
+            return Poll::Ready(());
+        }
+        if !r.1.iter().any(|k| k.will_wake(cx.waker())) {
+            r.1.push(cx.waker().clone());
+        }
+        Poll::Pending
+    }
+}
+
+/// A blocking thread's wait for the next watcher round, up to `at_most` when there is one.
+fn wait_round(at_most: Option<std::time::Duration>) {
+    let Ok(held) = ROUND.0.lock() else { return };
+    let seen = held.0;
+    match at_most {
+        Some(t) => drop(ROUND.1.wait_timeout_while(held, t, |r| r.0 == seen)),
+        None => drop(ROUND.1.wait_while(held, |r| r.0 == seen)),
+    }
+}
+
+/// A socket's opening call failed: a refusal is the right not given yet, which leaves the socket made and down; anything else is the caller's error.
+fn opened(r: io::Result<()>) -> io::Result<()> {
+    match r {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            if !NO_RIGHT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                crate::log("ferros net: the ip server refused the call: this kist has no udp right yet, so its sockets are made and down until the right is given");
+            }
+            // The watcher's rounds are what a waiting receive wakes on, so it runs from here whether or not a port is watched.
+            watch_start();
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+/// One call to the ip server: the reply's length, or `PermissionDenied` when the kernel refused the call (an empty slot: the right not given, or the server gone).
 pub(crate) fn call(req: &[u8], reply: &mut [u8]) -> io::Result<usize> {
-    call_slot(UDP_SLOT, req, reply).ok_or_else(|| io::Error::new(io::ErrorKind::Other, "the ip server refused the call"))
+    match call_slot(UDP_SLOT, req, reply) {
+        Some(n) => {
+            // WHY the load before the store: this runs on every datagram, and a shared write each time would bounce the line between the threads that call.
+            if NO_RIGHT.load(std::sync::atomic::Ordering::Relaxed) {
+                NO_RIGHT.store(false, std::sync::atomic::Ordering::Relaxed);
+                crate::log("ferros net: the ip server answers: the udp right is here");
+            }
+            Ok(n)
+        }
+        None => Err(io::Error::new(io::ErrorKind::PermissionDenied, "the ip server refused the call")),
+    }
 }
 
 /// One call on the endpoint in grant `slot` (the audio service's too): the reply's length, or None when the kernel refused it (an empty slot, a dead endpoint).
@@ -244,10 +329,12 @@ fn watcher() {
                 }
             }
             drop(w);
+            round_done();
             std::thread::sleep(std::time::Duration::from_secs(4));
             continue;
         };
         w.none = false;
+        round_done();
         seen = upto;
         let all = flags != w.flags;
         if all {
@@ -397,7 +484,7 @@ impl UdpSocket {
         if ring.is_some() {
             watch_start();
         } else {
-            open_port(port, watch_id())?;
+            opened(open_port(port, watch_id()))?;
             watch_add(port);
         }
         Ok(UdpSocket { port, peer: Mutex::new(None), ring })
@@ -454,6 +541,11 @@ impl UdpSocket {
             }
         }
         loop {
+            // No right yet: nothing to take and no call to make. The wait is for the watcher's next round, which is also what finds the right once it is given.
+            if udp_right_missing() {
+                NextRound::new().await;
+                continue;
+            }
             // The port's news count before the RECV: news after it ends the wait at once.
             let seen = watch_news(self.port);
             if let Some(got) = recv_once(self.port, watch_id(), buf, 0)? {
@@ -469,6 +561,9 @@ impl UdpSocket {
 
     /// The next datagram already waiting, without waiting for one: `WouldBlock` when there is none.
     pub fn try_recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        if self.ring.is_none() && udp_right_missing() {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "no datagram"));
+        }
         let got = match self.ring.as_ref() {
             Some(ring) => ring.recv(buf)?,
             None => recv_once(self.port, watch_id(), buf, 0)?,
@@ -573,7 +668,7 @@ impl StdUdpSocket {
         } else {
             let ring = ring_for(addr.port());
             if ring.is_none() {
-                open_port(addr.port(), id)?;
+                opened(open_port(addr.port(), id))?;
             }
             (addr.port(), ring)
         };
@@ -671,6 +766,19 @@ impl StdUdpSocket {
                 ring.wait(deadline);
             }
         }
+        // No right yet: the wait is for the watcher's next round, to the read timeout when there is one, and with none for as long as the right is missing.
+        while udp_right_missing() {
+            match timeout {
+                Some(t) if t.is_zero() => return Err(io::Error::new(io::ErrorKind::WouldBlock, "no datagram")),
+                Some(t) => {
+                    wait_round(Some(t));
+                    if udp_right_missing() {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "no datagram"));
+                    }
+                }
+                None => wait_round(None),
+            }
+        }
         if timeout == Some(std::time::Duration::ZERO) {
             return recv_once(self.port, self.id, buf, 0)?.ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "no datagram"));
         }
@@ -713,6 +821,10 @@ impl StdUdpSocket {
 fn send_datagram(from_port: u16, ring: Option<&super::ferros_ring::Ring>, class: u8, data: &[u8], addr: SocketAddr) -> io::Result<usize> {
     if let Some(r) = ring.filter(|r| !r.closed()) {
         return r.send(data, addr, class, room_deadline());
+    }
+    // No right yet: no call is made, and the caller is told so in the error's kind (udp::send says nothing of it; the one line was said when the right was found missing).
+    if udp_right_missing() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "no udp right yet"));
     }
     let (fam, ip) = family_and_bytes(addr.ip());
     let mut req = Vec::with_capacity(22 + data.len());
