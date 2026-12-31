@@ -22,3 +22,5 @@ The twelve CLI rules are fgtw BRIDGE.md section 8 (no handle in any command, swi
 
 **How to apply:** when adding a window action, ask whether the CLI verb comes with it. Test CLI output by shape and counts only; it prints contact names and private words.
 Related: [[project_bridge]], [[project_fgtw_bridge]], [[no-private-handles]].
+
+**2026-12-31, view verbs (owner: "Go! Everything you can think of to control it to tweak the GUI by yourself easily, same with exporting a buffer layer"):** `view`, `show list|conversation|settings <page>`, `scale`, `window`, `scroll`, `frame [hits]` live in src/ui/photon_app/view_api.rs, verbs 11 to 16, answered only by a Photon with a window. `frame` writes the reply VSF (an `image` section: t_u3 [h,w,3] display codes, or the t_u4 hit map) to stdout. OPEN: I cannot look at a VSF image myself, and a converter to a format I can view is a foreign encoder (Rule -1): owner's call. Not built: press or key at a point, typing into a box, hover, panel pages, layers other than the frame and the hit map.

@@ -18,6 +18,13 @@ pub mod verb {
     pub const SAVE: u64 = 9;
     /// Mark a conversation read.
     pub const READ: u64 = 10;
+    /// The view's verbs (view_api.rs), answered only by a Photon with a window: what is on the glass, open a screen, set the scale, size and place the window, scroll the open pane, and the frame as drawn.
+    pub const VIEW: u64 = 11;
+    pub const SHOW: u64 = 12;
+    pub const SCALE: u64 = 13;
+    pub const WINDOW: u64 = 14;
+    pub const SCROLL: u64 = 15;
+    pub const FRAME: u64 = 16;
     // 5, 6 and 7 were `login`, `confirm` and `contact-add`: each took a handle typed at a shell, which leaves it in the shell's history and in the process list (owner, 2026-12-08: "typing the handle in at the shell is super not a good idea"; "I don't see any reason to automate adding handles in any way").
     // The numbers are retired and never reused; a handle is typed only in Photon's window.
 }
@@ -28,11 +35,11 @@ pub const CONTACT_SECTION: &str = "contact";
 pub const ROW_SECTION: &str = "row";
 pub const PLACE_SECTION: &str = "conversation";
 
-fn uint(v: u64) -> VsfType {
+pub(super) fn uint(v: u64) -> VsfType {
     VsfType::u(v as usize, false) // WHY/PROOF: every photon target is 64-bit, so usize holds a u64 whole
 }
 
-fn f(name: &str, v: VsfType) -> (String, VsfType) {
+pub(super) fn f(name: &str, v: VsfType) -> (String, VsfType) {
     (name.to_string(), v)
 }
 
@@ -55,11 +62,22 @@ pub struct Ask<'a> {
     pub row: Option<i64>,
     pub out: Option<bool>,
     pub format: Option<u64>,
+    /// The view's fields (view_api.rs): the screen to show and a settings page's number, a scale in 1024ths, a window's sides and corner in pixels, a pane's offset in pixels or its far end, and the layer a frame is asked for.
+    pub screen: Option<u64>,
+    pub page: Option<u64>,
+    pub scale: Option<u64>,
+    pub width: Option<u64>,
+    pub height: Option<u64>,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub offset: Option<u64>,
+    pub edge: bool,
+    pub layer: Option<u64>,
 }
 
 /// Build a request document from a verb and what it carries.
 pub fn build_ask(verb: u64, ask: Ask) -> Result<Vec<u8>, String> {
-    let Ask { to, index, text, file, count, since, until, files, row, out, format } = ask;
+    let Ask { to, index, text, file, count, since, until, files, row, out, format, screen, page, scale, width, height, x, y, offset, edge, layer } = ask;
     let mut fields = vec![f("verb", uint(verb))];
     if let Some(t) = to {
         fields.push(f("to", VsfType::x(t.to_string())));
@@ -94,6 +112,19 @@ pub fn build_ask(verb: u64, ask: Ask) -> Result<Vec<u8>, String> {
     if let Some(n) = format {
         fields.push(f("format", uint(n)));
     }
+    for (name, v) in [("screen", screen), ("page", page), ("scale", scale), ("width", width), ("height", height), ("offset", offset), ("layer", layer)] {
+        if let Some(n) = v {
+            fields.push(f(name, uint(n)));
+        }
+    }
+    for (name, v) in [("x", x), ("y", y)] {
+        if let Some(n) = v {
+            fields.push(f(name, VsfType::i5(n)));
+        }
+    }
+    if edge {
+        fields.push(f("edge", uint(1)));
+    }
     vsf::VsfBuilder::new().creation_time_oscillations(vsf::eagle_time_oscillations()).provenance_only().add_section(CMD_SECTION, fields).build()
 }
 
@@ -120,13 +151,13 @@ pub fn parse_reply(bytes: &[u8]) -> Result<Reply, String> {
 }
 
 #[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
-fn reply_doc(ok: bool, msg: &str, items: Vec<(&str, Vec<(String, VsfType)>)>) -> Vec<u8> {
+pub(super) fn reply_doc(ok: bool, msg: &str, items: Vec<(&str, Vec<(String, VsfType)>)>) -> Vec<u8> {
     reply_head(ok, msg, Vec::new(), items)
 }
 
 /// A reply whose head carries typed fields beside `ok` and `msg`.
 #[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
-fn reply_head(ok: bool, msg: &str, more: Vec<(String, VsfType)>, items: Vec<(&str, Vec<(String, VsfType)>)>) -> Vec<u8> {
+pub(super) fn reply_head(ok: bool, msg: &str, more: Vec<(String, VsfType)>, items: Vec<(&str, Vec<(String, VsfType)>)>) -> Vec<u8> {
     let mut head = vec![f("ok", uint(ok as u64))];
     if !msg.is_empty() {
         head.push(f("msg", VsfType::x(msg.to_string())));
@@ -141,7 +172,7 @@ fn reply_head(ok: bool, msg: &str, more: Vec<(String, VsfType)>, items: Vec<(&st
 }
 
 #[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
-fn refuse(msg: &str) -> Vec<u8> {
+pub(super) fn refuse(msg: &str) -> Vec<u8> {
     reply_doc(false, msg, Vec::new())
 }
 
@@ -167,10 +198,10 @@ fn switch_allows(verb: Option<u64>, remote_control_on: bool) -> Result<(), &'sta
 
 /// A request document, read: the typed fields of its `cmd` section.
 #[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
-struct Request {
-    verb: Option<u64>,
-    to: Option<String>,
-    index: Option<u64>,
+pub(super) struct Request {
+    pub(super) verb: Option<u64>,
+    pub(super) to: Option<String>,
+    pub(super) index: Option<u64>,
     text: Option<String>,
     file: Option<String>,
     count: Option<u64>,
@@ -180,14 +211,25 @@ struct Request {
     row: Option<i64>,
     out: Option<u64>,
     format: Option<u64>,
+    // The view's fields (view_api.rs).
+    pub(super) screen: Option<u64>,
+    pub(super) page: Option<u64>,
+    pub(super) scale: Option<u64>,
+    pub(super) width: Option<u64>,
+    pub(super) height: Option<u64>,
+    pub(super) x: Option<i64>,
+    pub(super) y: Option<i64>,
+    pub(super) offset: Option<u64>,
+    pub(super) edge: Option<u64>,
+    pub(super) layer: Option<u64>,
 }
 
 /// One conversation as the command line lists it: a pair by its contact, a group by its roster.
 /// `id` is absent for a contact whose conversation cannot be derived yet (nobody attested).
 #[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
-struct Place {
-    id: Option<crate::types::ConversationId>,
-    name: String,
+pub(super) struct Place {
+    pub(super) id: Option<crate::types::ConversationId>,
+    pub(super) name: String,
     /// The contact a pair rides; `None` for a group.
     ci: Option<usize>,
     sibling: bool,
@@ -201,7 +243,7 @@ struct Place {
 fn decode_request(request: &[u8]) -> Result<Request, &'static str> {
     let sections = crate::storage::record::verified_sections(request, None).map_err(|_| "request is not a verified VSF document")?;
     let cmd = sections.iter().find(|s| s.name == CMD_SECTION).map(Rec).ok_or("request has no cmd section")?;
-    Ok(Request { verb: cmd.uint("verb"), to: cmd.text("to"), index: cmd.uint("index"), text: cmd.text("text"), file: cmd.text("file"), count: cmd.uint("count"), since: cmd.osc("since"), until: cmd.osc("until"), files: cmd.uint("files").is_some_and(|v| v != 0), row: cmd.osc("row"), out: cmd.uint("out"), format: cmd.uint("format") })
+    Ok(Request { verb: cmd.uint("verb"), to: cmd.text("to"), index: cmd.uint("index"), text: cmd.text("text"), file: cmd.text("file"), count: cmd.uint("count"), since: cmd.osc("since"), until: cmd.osc("until"), files: cmd.uint("files").is_some_and(|v| v != 0), row: cmd.osc("row"), out: cmd.uint("out"), format: cmd.uint("format"), screen: cmd.uint("screen"), page: cmd.uint("page"), scale: cmd.uint("scale"), width: cmd.uint("width"), height: cmd.uint("height"), x: cmd.osc("x"), y: cmd.osc("y"), offset: cmd.uint("offset"), edge: cmd.uint("edge"), layer: cmd.uint("layer") })
 }
 
 impl PhotonApp {
@@ -234,7 +276,7 @@ impl PhotonApp {
             Ok(r) => r,
             Err(why) => return Some(refuse(why)),
         };
-        let to = req.to;
+        let to = req.to.clone();
         // ON THE RECORD (fgtw BRIDGE.md section 8, rule 9): the verb, and that a program on this computer asked (the socket takes this user's processes only).
         // `status` is left out: it is how a terminal polls, it changes nothing and it reads no contact.
         let name = match req.verb {
@@ -245,6 +287,12 @@ impl PhotonApp {
             Some(verb::CONVERSATIONS) => Some("conversations"),
             Some(verb::SAVE) => Some("save"),
             Some(verb::READ) => Some("read"),
+            Some(verb::VIEW) => Some("view"),
+            Some(verb::SHOW) => Some("show"),
+            Some(verb::SCALE) => Some("scale"),
+            Some(verb::WINDOW) => Some("window"),
+            Some(verb::SCROLL) => Some("scroll"),
+            Some(verb::FRAME) => Some("frame"),
             _ => Some("a verb this Photon does not have"),
         };
         if let Err(why) = switch_allows(req.verb, self.core.bridge_shell) {
@@ -255,6 +303,10 @@ impl PhotonApp {
         }
         if let Some(name) = name {
             crate::logf!("HEADLESS: a program on this computer asks for {}", name);
+        }
+        #[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
+        if req.verb.is_some_and(|v| (verb::VIEW..=verb::FRAME).contains(&v)) {
+            return self.view_command(&req);
         }
         if req.verb == Some(verb::SAVE) {
             return self.cmd_save(to.as_deref(), req.index, req.row, req.out, req.format);
@@ -394,7 +446,7 @@ impl super::app_core::Core {
     }
 
     /// Every conversation the list shows, in an order a command can count on: one per contact in contact order (so a pair's index is its contact's), then the groups we stand in, in roster order.
-    fn places(&self) -> Vec<Place> {
+    pub(super) fn places(&self) -> Vec<Place> {
         let mut out: Vec<Place> = self
             .contacts
             .iter()
@@ -419,7 +471,7 @@ impl super::app_core::Core {
     }
 
     /// The one conversation a request names: by its typed list index, else by exact name (case and the space around it ignored); a name two conversations share is refused rather than guessed.
-    fn place_at(places: &[Place], index: Option<u64>, to: Option<&str>) -> Result<usize, String> {
+    pub(super) fn place_at(places: &[Place], index: Option<u64>, to: Option<&str>) -> Result<usize, String> {
         if let Some(i) = index {
             // WHY the check: the index is a number a program typed, and the list it counts into is this device's own.
             return if (i as usize) < places.len() { Ok(i as usize) } else { Err(format!("no conversation at index {i}")) };
@@ -753,8 +805,8 @@ mod tests {
     #[test]
     fn verb_numbers_are_unique_and_stable() {
         // The numbers are the wire contract (docs/headless-cli.md): changing one changes what a command means.
-        let v = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::CONVERSATIONS, verb::SAVE, verb::READ];
-        assert_eq!(v, [1, 2, 3, 4, 8, 9, 10]);
+        let v = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::CONVERSATIONS, verb::SAVE, verb::READ, verb::VIEW, verb::SHOW, verb::SCALE, verb::WINDOW, verb::SCROLL, verb::FRAME];
+        assert_eq!(v, [1, 2, 3, 4, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
     }
 
     #[test]

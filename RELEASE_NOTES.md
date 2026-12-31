@@ -6,6 +6,9 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **The window can be driven from the command line.** `photon-cli view` says what the window shows, `show` opens the list, a conversation or a settings page, `scale`, `window` and `scroll` set the zoom, the window's size and place, and the open pane's position, and `frame` writes the window as drawn to a VSF image. All of it sits behind the same remote control switch.
+- A beam that is turned off leaves the other screen: its last picture used to stay there for the rest of the wave. Both ends need this version.
+- On Android one press on Attest attests. The first press used to only close the keyboard.
 - The remote shell switch works: a press on it was taken as a press on Lock, so it locked the device and never turned the shell on.
 - **Save a file or a wave from the command line.** `photon-cli files <conversation>` lists a conversation's files, and `photon-cli save <conversation> [n]` saves one to Downloads; a wave recording is exported as WAV, or as VSF with `--as vsf`. `photon-cli read <conversation>` marks one read, and a wave now shows in the listings with how long it ran.
 - **A wave export that cannot finish says so.** Exporting a wave could end with no file and no word. Every way it can stop now shows that the save failed and writes the reason to the log.

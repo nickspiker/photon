@@ -2413,7 +2413,13 @@ impl FluorApp<Px> for PhotonApp {
                     let own = |b: &Option<Button>| b.as_ref().is_some_and(|b| b.hit_id() == hit_id);
                     let compose_part = self.message_textbox.as_ref().is_some_and(|t| Some(t.hit_id()) == self.focused)
                         && (own(&self.message_send_btn) || own(&self.compose_link_btn) || own(&self.compose_attach_btn));
-                    if !compose_part && self.change_focus(None) {
+                    // A BOX'S OWN SUBMIT BUTTON IS PART OF IT TOO (idea 7a048ab4, Android 0.165.0: "attest button on android only hides the keyboard, a second press is needed"): the press took the focus, the keyboard left, the screen laid out again without it, and the button was no longer under the finger at the release, so nothing fired.
+                    // The handle box and Attest, the add-a-friend box and its plus, the handle gate's box and its yes: each keeps its box focused across the press, and what the button does decides the focus after.
+                    let focused_is = |t: &Option<Textbox>| t.as_ref().is_some_and(|t| Some(t.hit_id()) == self.focused);
+                    let submit_part = (focused_is(&self.textbox) && own(&self.attest_btn))
+                        || (focused_is(&self.contacts_textbox) && own(&self.contacts_plus_btn))
+                        || (focused_is(&self.unattended_confirm_tb) && self.unattended_confirm_base != HIT_NONE && hit_id == self.unattended_confirm_base);
+                    if !compose_part && !submit_part && self.change_focus(None) {
                         ctx.window.request_redraw();
                     }
                 }
@@ -4374,6 +4380,11 @@ impl FluorApp<Px> for PhotonApp {
 
     fn render(&mut self, target: &mut [Px], ctx: &mut Context) {
         self.render_frame(target, ctx);
+        // A command waiting on this frame takes it now, drawn and not yet handed to the screen.
+        #[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
+        if let Some(layer) = self.frame_ask.take() {
+            self.answer_frame_ask(layer, target, ctx);
+        }
         // RE-RESOLVE HOVER against the map this frame just stamped (Nick 2026-10-24: after a page change no button lit or answered until the mouse moved — hover only re-walked on motion, so the new page's widgets never learned the pointer sat on them).
         // The forced walk is idempotent; only a moved id asks for another frame, so a still pointer settles after one.
         // Touch screens have no hover (Android, ferros): a lifted finger leaves its last point behind, and re-walking it after every frame flipped a row's hover as the list changed under it, a whole frame each time (ferros Pro 2026-11-17: pairs of "a hover change" every few seconds at rest).
@@ -4811,7 +4822,7 @@ impl PhotonApp {
     }
 
     /// The active pane's offset and its ceiling — (offset, max) — for the fling's bound test and the scroll instrument; `None` on a screen with no fling pane.
-    fn pane_offset_and_max(&self) -> Option<(f32, f32)> {
+    pub(super) fn pane_offset_and_max(&self) -> Option<(f32, f32)> {
         match self.state {
             AppState::Ready => Some((self.contacts_scroll as f32, self.contacts_scroll_extent as f32)),
             AppState::Settings(_) | AppState::ConversationPanel(_) => Some((self.settings_content_scroll, self.settings_content_extent)),

@@ -266,6 +266,8 @@ impl PhotonApp {
         if self.beam_btn.as_mut().map(|b| b.take_click()).unwrap_or(false) {
             match phase {
                 Some(WavePhase::Active) => {
+                    // Named in the log because a camera that came on with nobody meaning it could not be told from a press (field 2026-12-31).
+                    crate::log("BEAM: the Beam button was pressed in a live wave");
                     crate::wave::beam_session::ask_camera_early();
                     self.toggle_beam();
                     any = true;
@@ -2294,7 +2296,10 @@ impl PhotonApp {
             return;
         }
         if let Some(s) = wave.beam_tx.take() {
-            crate::wave::beam_session::retire(s);
+            match wave.secret {
+                Some(secret) => crate::wave::beam_session::retire_ended(s, crate::wave::beam_session::Target::Pair(secret, wave.we_are_origin)),
+                None => crate::wave::beam_session::retire(s),
+            }
             crate::log("BEAM: stopped sending");
             return;
         }
@@ -2307,6 +2312,7 @@ impl PhotonApp {
         {
             if crate::wave::beam_session::android_sending() {
                 crate::wave::beam_session::android_stop();
+                crate::wave::beam_session::signal_end(crate::wave::beam_session::Target::Pair(secret, wave.we_are_origin));
                 crate::log("BEAM: stopped sending");
             } else if crate::wave::beam_session::android_arm(crate::wave::beam_session::Target::Pair(secret, wave.we_are_origin)) {
                 crate::log("BEAM: armed — camera opening");

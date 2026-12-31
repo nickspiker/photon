@@ -28,7 +28,7 @@ One section, `cmd`:
 
 | field | type | meaning |
 |---|---|---|
-| `verb` | uint | the command: 1 status, 2 contacts, 3 messages, 4 send, 8 conversations, 9 save, 10 read (5, 6 and 7 were login, confirm and contact-add, retired 2026-12-08 and never reused) |
+| `verb` | uint | the command: 1 status, 2 contacts, 3 messages, 4 send, 8 conversations, 9 save, 10 read, 11 view, 12 show, 13 scale, 14 window, 15 scroll, 16 frame (5, 6 and 7 were login, confirm and contact-add, retired 2026-12-08 and never reused) |
 | `to` | text, optional | a conversation by its exact name, case ignored; never digits standing for an index |
 | `index` | uint, optional | a conversation by its place in the `conversations` list |
 | `text` | text, optional | a photon's words (send); never a handle |
@@ -38,6 +38,11 @@ One section, `cmd`:
 | `files` | uint, optional | 1 = only the rows that are files (messages) |
 | `row`, `out` | eagle time and uint, optional | one row by its stamp and its direction, a row's identity (save) |
 | `format` | uint, optional | the export flavour by its place in `ExportFormat::ALL`: 0 WAV, 1 VSF (save) |
+| `screen`, `page` | uint, optional | the screen to open (0 the list, 1 a conversation named by `to` or `index`, 2 settings) and a settings page by its place in `view_api::PAGES` (show) |
+| `scale` | uint, optional | the zoom in 1024ths, 1024 being 100% (scale) |
+| `width`, `height`, `x`, `y` | uint and signed, optional | the window's sides and its corner, in pixels (window) |
+| `offset`, `edge` | uint, optional | the open pane's scroll in pixels, or 1 for its far end (scroll) |
+| `layer` | uint, optional | 0 the frame as drawn, 1 the hit map (frame) |
 
 Until 2026-12-30 an index rode in `to` as digits and Photon parsed it back out; that reader is gone, so a photon-cli older than the Photon it asks can address by name only.
 
@@ -127,6 +132,25 @@ Two live pairs on the real network (2026-12-06): alice↔bob (existing conversat
 - **One party per host.** Photon listens on 4383 (fallback 3546); two instances on one host collide and peers address the wrong one.
 - **Logs** for all daemons of a user share `/tmp/photon-<user>/photon.log.vsf`; decode with `photonlog`. The file is written in blocks and only reliably complete after a clean stop (`photon-cli stop`); a SIGTERM'd daemon also loses its tohu session and needs an attest in Photon's window again.
 - Unix only (unix socket). Windows has no command socket.
+
+## Driving the window (2026-12-31)
+
+These put the window in a known state and read it back, so a change to how something draws can be checked without a hand on the mouse. Only a Photon with a window answers them, under the same switch as the rest. Each does what a person at the window could do and undo with a press; none reaches a send, a Security act or anything a handle gates.
+
+| command | effect |
+|---|---|
+| `view` | what the window shows: the screen (a conversation by its name, a settings page by its word), the window's size in pixels, the scale, and the open pane's scroll and how far it runs |
+| `show list` | back to the list from wherever the window is |
+| `show conversation <conversation>` | open that conversation, as a tap on its row does (it is marked read and its people are pinged, as a tap does) |
+| `show settings <page>` | open a settings page: you, fleet, security, recovery, appearance, conversations, wave, beam, notifications, updates, diagnostics, ideas, vault, language, base, about, octopus. A page this device's settings do not list is refused |
+| `scale <percent>` | the window's zoom, 12.5 to 300, saved as a zoom set by hand is |
+| `window <w> <h> [<x> <y>]` | the window's size in pixels, and its corner when given; without a corner it stays where it was last saved. Saved as a drag is. A compositor that places windows itself (Wayland) may keep the place |
+| `scroll <pixels>`, `scroll top`, `scroll end` | the open pane's offset. Past its end is refused with the range |
+| `frame [hits]` | the window as its next frame draws it, written to standard output as the complete VSF file Photon answered with: a `reply` section and an `image` section holding `width`, `height`, `layer` and `data`. For the frame `data` is a `t_u3` tensor `[height, width, 3]` of the display codes handed to the screen (the window's rounded corners are black). For `hits` it is a `t_u4` tensor `[height, width]` naming the element that owns each pixel, 0 for none. Refused to a terminal; a hidden window draws no frame and the command gives up after eight seconds |
+
+A file attached from the command line (`send <conversation> --file`) is an attachment in every conversation, your own devices' included, so it shows its preview there; a file dropped on a sibling's conversation in the window is a pigeon, which the command line does not send.
+
+Not there yet: a press or a key at a point, typing into a box, hover, the conversation's panel pages, and a layer other than the finished frame and the hit map.
 
 ## Not done
 

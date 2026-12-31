@@ -562,6 +562,8 @@ fn decode_loop(stop: Arc<AtomicBool>, shared: Arc<beam::RxShared>, slot: usize, 
     // The reorder hold (see below): frames waiting for their predecessor, and the next frame number to decode.
     let mut pending: std::collections::BTreeMap<u32, beam::Frame> = std::collections::BTreeMap::new();
     let mut next: Option<u32> = None;
+    // The first frame number still wanted: a beam that ended names it, and a frame before it is a straggler of that beam.
+    let mut floor = 0u32;
     const REORDER: u32 = 6;
     // SAVING BEAM VIDEO (opt-in, wave/spool.rs): this receive slot's track (1 + slot; a slot past the u8 track space is not saved), the spool generation it last described itself to, and the rotation it last wrote.
     let track = u8::try_from(slot + 1).ok();
@@ -571,6 +573,22 @@ fn decode_loop(stop: Arc<AtomicBool>, shared: Arc<beam::RxShared>, slot: usize, 
     let (mut win_t, mut win_base) = (std::time::Instant::now(), 0u64);
     while !stop.load(Ordering::Relaxed) {
         let frames = shared.take_frames_wait(&stop);
+        // THE END EDGE (beam.rs `Kind::End`): the far person turned their beam off, so its last picture leaves the screen and a later beam starts clean.
+        if let Some(n) = shared.take_end() {
+            floor = n;
+            pending.retain(|k, _| *k >= n);
+            if next.is_some_and(|x| x < n) {
+                next = None;
+            }
+            decoder = None;
+            need = KeyNeed::default();
+            *PICTURES.at(slot).lock().unwrap() = None;
+            if slot == 0 {
+                *RECV_STATS.lock().unwrap() = None;
+            }
+            PICTURE_GEN.fetch_add(1, Ordering::Relaxed);
+            crate::logf!("BEAM: the peer's beam ended before frame {} — its picture is cleared", n);
+        }
         if frames.is_empty() {
             continue;
         }
@@ -589,10 +607,10 @@ fn decode_loop(stop: Arc<AtomicBool>, shared: Arc<beam::RxShared>, slot: usize, 
         }
         // EVERY FRAME, IN ORDER (field 2026-10-13, Emma's phone: decoding only the newest of a queued batch skipped a reference, and with no keyframes ever the decoder never recovered). Frames complete in fountain order, not encode order, so a short reorder hold: decode `next` the moment it is here; give up on it (a loss — concealment paints over it) once the queue runs REORDER frames past it. Only the newest decoded picture of a batch is converted for display.
         for f in frames {
-            if next.is_none() {
+            if next.is_none() && f.frame_no >= floor {
                 next = Some(f.frame_no);
             }
-            if f.frame_no >= next.unwrap_or(0) {
+            if f.frame_no >= next.unwrap_or(0) && f.frame_no >= floor {
                 pending.insert(f.frame_no, f);
             }
         }
@@ -1775,6 +1793,34 @@ fn retire_with(f: impl FnOnce() + Send + 'static) {
 /// Stop a sender off the UI thread (field 2026-10-21, Nick's MacBook: the hangup's `drain wave_express took 292ms` — the drop joins the capture thread, and a Mac's camera stops inside it); its join parks the transport.
 pub fn retire(s: Sender) {
     retire_with(move || drop(s));
+}
+
+/// Stop a sender its person turned off: as [`retire`], and once it has stopped the far side is told the beam ended, so no frame of it follows the word.
+/// A camera switch does not come here: its beam runs on.
+pub fn retire_ended(s: Sender, target: Target) {
+    retire_with(move || {
+        drop(s);
+        signal_end(target);
+    });
+}
+
+/// Tell every receiver of `target` that our beam ended (beam.rs `Kind::End`), naming the frame number the parked transport would continue from.
+pub fn signal_end(target: Target) {
+    match target {
+        Target::Pair(secret, origin) => {
+            let key = tx_key(&secret, origin);
+            let next = PAIR_TX.lock().unwrap().as_ref().filter(|(k, _, _)| *k == key).map(|(_, _, n)| *n);
+            if let Some(n) = next {
+                with_pair(&key, |tx| tx.send_end(n));
+            }
+        }
+        Target::Group => {
+            let n = GROUP_FRAME_NO.load(Ordering::Relaxed);
+            for (_, tx, _) in GROUP_FAN.lock().unwrap().iter_mut() {
+                tx.send_end(n);
+            }
+        }
+    }
 }
 
 /// Cancel a camera still opening: wait for the worker's answer off the UI thread and stop whatever it started.

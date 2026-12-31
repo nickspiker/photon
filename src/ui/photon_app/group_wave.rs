@@ -1145,7 +1145,7 @@ impl super::app_core::Core {
             return;
         }
         if let Some(s) = w.beam_tx.take() {
-            crate::wave::beam_session::retire(s);
+            crate::wave::beam_session::retire_ended(s, crate::wave::beam_session::Target::Group);
             crate::log("BEAM: stopped sending to the group");
             return;
         }
@@ -1153,6 +1153,7 @@ impl super::app_core::Core {
         {
             if crate::wave::beam_session::android_sending() {
                 crate::wave::beam_session::android_stop();
+                crate::wave::beam_session::signal_end(crate::wave::beam_session::Target::Group);
                 crate::log("BEAM: stopped sending to the group");
             } else if crate::wave::beam_session::android_arm(crate::wave::beam_session::Target::Group) {
                 crate::log("BEAM: armed for the group — camera opening");

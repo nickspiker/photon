@@ -89,6 +89,8 @@ mod manage;
 #[cfg(all(unix, not(target_os = "android")))]
 pub mod lifeline;
 pub mod headless_api;
+#[cfg(not(any(target_os = "android", target_os = "ferros")))]
+pub mod view_api;
 mod app_core;
 mod messaging;
 mod music_play;
@@ -2520,6 +2522,9 @@ pub struct PhotonApp {
     wave_export_choosing: Option<i64>,
     /// An export running off the UI thread: its result (the saved location, or None on failure) lands here for the toast.
     wave_export_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    /// A command asked for the window as drawn (view_api.rs `frame`): the layer it wants, answered at the end of the next render.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    frame_ask: Option<u64>,
     /// Auto-attest-on-reboot is armed — cached at construction and moved by the settings toggle, because the truth lives in a device-vault flag and the banner renders every frame (Nick 2026-08-25: a box that attests without a handle must SAY so on screen, always, or the arming gets forgotten).
     unattended_on: bool,
     /// The launch facts (bound, auto-attest armed) as the tick last saw them in storage, so their landing is an edge that owes a frame.
@@ -2745,6 +2750,7 @@ impl PhotonApp {
             root_install: None,
             wave_export_choosing: None,
             wave_export_rx: None,
+            frame_ask: None,
             // From the vault-open worker's read, never from the vault here: `adopt_launch_facts` moves it when the read lands.
             unattended_on: crate::storage::launch_unattended().unwrap_or(false),
             launch_facts_seen: (None, None, None),

@@ -47,6 +47,10 @@ pub enum Kind {
     /// The frame number is the newest frame the asker holds: an ask older than the sender's last keyframe was made before that keyframe could arrive, so it is already answered.
     /// A sender from before this kind counts it as a bad packet and carries on; a receiver from before it never sends one.
     KeyAsk = 3,
+    /// THE BEAM ENDED (field 2026-12-31: a beam turned off left its last picture standing on the far screen for the rest of the wave): `[4, frame number u32 LE]`, sent by a sender its person stopped.
+    /// The frame number is the first one a later beam on this wave would use, so every frame before it is of the beam that ended and a straggler among them is dropped.
+    /// A receiver from before this kind counts it as a bad packet and keeps the last picture, as it always did.
+    End = 4,
 }
 
 /// Which codec the encoded frames are in. One today; the byte exists so a second never needs a flag day.
@@ -125,6 +129,25 @@ pub(crate) fn decode_info(p: &[u8]) -> Option<Info> {
         codec,
         colour: p[INFO_HEAD..].to_vec(),
     })
+}
+
+const END_LEN: usize = 1 + 4; // kind, the first frame number of a later beam
+/// How many times one end is sent.
+const END_COPIES: usize = 1 << 2;
+
+fn encode_end(next: u32) -> [u8; END_LEN] {
+    let mut p = [0u8; END_LEN];
+    p[0] = Kind::End as u8;
+    p[1..].copy_from_slice(&next.to_le_bytes());
+    p
+}
+
+/// The length is checked because the payload is off the wire: a short one would index past its end.
+fn decode_end(p: &[u8]) -> Option<u32> {
+    if p.len() != END_LEN || p[0] != Kind::End as u8 {
+        return None;
+    }
+    Some(u32::from_le_bytes([p[1], p[2], p[3], p[4]]))
 }
 
 const KEY_ASK_LEN: usize = 1 + 4; // kind, the newest frame number held
@@ -289,6 +312,15 @@ impl BeamTx {
         self.seal_and_send(&[Kind::Orient as u8, quarter_turns & 3]);
     }
 
+    /// Tell the far receiver this beam ended (see [`Kind::End`]): `next` is the first frame number a later beam would use.
+    /// Sent [`END_COPIES`] times: a datagram may be lost, and a lost end is a picture left standing.
+    pub fn send_end(&mut self, next: u32) {
+        let p = encode_end(next);
+        for _ in 0..END_COPIES {
+            self.seal_and_send(&p);
+        }
+    }
+
     /// Ask the far sender for a picture to start from (see [`Kind::KeyAsk`]): `held` is the newest frame number this receiver holds.
     pub fn send_key_ask(&mut self, held: u32) {
         self.seal_and_send(&encode_key_ask(held));
@@ -339,6 +371,8 @@ pub struct BeamRx {
     pub rotation: u8,
     /// The far receiver's latest ask for a picture to start from (the newest frame it holds), until the thread hands it on.
     key_ask: Option<u32>,
+    /// The sender's end (the first frame number of a later beam), until the thread hands it on.
+    end: Option<u32>,
     pub frames_done: u64,
     pub frames_lost: u64,
     pub bad_packets: u64,
@@ -358,6 +392,7 @@ impl BeamRx {
             info_changed: false,
             rotation: 0,
             key_ask: None,
+            end: None,
             frames_done: 0,
             frames_lost: 0,
             bad_packets: 0,
@@ -381,6 +416,11 @@ impl BeamRx {
     /// The far receiver's ask, iff one arrived since the last take.
     pub fn take_key_ask(&mut self) -> Option<u32> {
         self.key_ask.take()
+    }
+
+    /// The sender's end, once.
+    pub fn take_end(&mut self) -> Option<u32> {
+        self.end.take()
     }
 
     /// One beam datagram off the wire. Returns a completed frame when this symbol finished one.
@@ -414,6 +454,13 @@ impl BeamRx {
             Some(&k) if k == Kind::Data as u8 => self.push_symbol(&payload),
             Some(&k) if k == Kind::Orient as u8 && payload.len() >= 2 => {
                 self.rotation = payload[1] & 3;
+                None
+            }
+            Some(&k) if k == Kind::End as u8 => {
+                match decode_end(&payload) {
+                    Some(next) => self.end = Some(next),
+                    None => self.bad_packets += 1,
+                }
                 None
             }
             Some(&k) if k == Kind::KeyAsk as u8 => {
@@ -501,14 +548,21 @@ pub struct RxShared {
     info: Mutex<Option<Info>>,
     /// The peer's picture rotation (quarter turns clockwise), from its Orient packets — the decoder stage turns each displayed picture by it.
     rotation: std::sync::atomic::AtomicU8,
+    /// The sender's end ([`Kind::End`]), until the decoder stage takes it. Set under the queue's lock, so a parked decoder is woken for it as for a frame.
+    end: Mutex<Option<u32>>,
 }
 
 impl RxShared {
+    /// The sender's end, once.
+    pub fn take_end(&self) -> Option<u32> {
+        self.end.lock().unwrap().take()
+    }
+
     /// The blocking take: waits for a frame to complete or for `stop` to rise, then takes everything queued.
     /// No timeout: a completed frame is one edge and the stop is the other, signalled by [`RxShared::wake`].
     pub fn take_frames_wait(&self, stop: &std::sync::atomic::AtomicBool) -> Vec<Frame> {
         let guard = self.frames.lock().unwrap();
-        let mut guard = self.cv.wait_while(guard, |q| q.is_empty() && !stop.load(std::sync::atomic::Ordering::Relaxed)).unwrap();
+        let mut guard = self.cv.wait_while(guard, |q| q.is_empty() && !stop.load(std::sync::atomic::Ordering::Relaxed) && self.end.lock().unwrap().is_none()).unwrap();
         std::mem::take(&mut *guard)
     }
 
@@ -560,7 +614,7 @@ pub fn start_rx(wave_secret: &[u8; 32], dir: Direction) -> RxHandle {
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let id = BEAM_SINK_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     BEAM_SINKS.lock().unwrap().push((id, tx));
-    let shared = std::sync::Arc::new(RxShared { frames: Mutex::new(Vec::new()), cv: std::sync::Condvar::new(), info: Mutex::new(None), rotation: std::sync::atomic::AtomicU8::new(0) });
+    let shared = std::sync::Arc::new(RxShared { frames: Mutex::new(Vec::new()), cv: std::sync::Condvar::new(), info: Mutex::new(None), rotation: std::sync::atomic::AtomicU8::new(0), end: Mutex::new(None) });
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (stop2, shared2) = (stop.clone(), shared.clone());
     let mut brx = BeamRx::new(wave_secret, dir);
@@ -584,6 +638,13 @@ pub fn start_rx(wave_secret: &[u8; 32], dir: Direction) -> RxHandle {
                         }
                         if let Some(held) = brx.take_key_ask() {
                             note_key_ask(held);
+                        }
+                        if let Some(next) = brx.take_end() {
+                            // Under the queue's lock, as a frame is: a decoder between its predicate and its park cannot miss it.
+                            let q = shared2.frames.lock().unwrap();
+                            *shared2.end.lock().unwrap() = Some(next);
+                            drop(q);
+                            shared2.cv.notify_one();
                         }
                         shared2.rotation.store(brx.rotation, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -726,6 +787,26 @@ mod tests {
         let wire2 = packet::seal_beam(&tx.chain, 1, &p).unwrap();
         rx.push(&wire2);
         assert_eq!(rx.take_info_change(), None);
+    }
+
+    #[test]
+    fn an_end_is_an_edge_taken_once_and_a_short_one_is_refused() {
+        let s = secret();
+        let peer: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let mut tx = BeamTx::new(&s, Direction::OriginToAnswer, peer);
+        let mut rx = BeamRx::new(&s, Direction::OriginToAnswer);
+        tx.chain.advance_to(0);
+        let p = encode_end(267);
+        assert_eq!(decode_end(&p), Some(267));
+        let wire = packet::seal_beam(&tx.chain, 0, &p).unwrap();
+        assert!(rx.push(&wire).is_none());
+        assert_eq!(rx.take_end(), Some(267));
+        assert_eq!(rx.take_end(), None, "an end is taken once");
+        let short = packet::seal_beam(&tx.chain, 1, &[Kind::End as u8, 1, 2]).unwrap();
+        let bad = rx.bad_packets;
+        assert!(rx.push(&short).is_none());
+        assert_eq!(rx.take_end(), None);
+        assert_eq!(rx.bad_packets, bad + 1);
     }
 
     #[test]
