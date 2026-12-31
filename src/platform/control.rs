@@ -66,8 +66,9 @@ pub struct PendingCommand {
 #[cfg(unix)]
 static COMMANDS: std::sync::Mutex<std::collections::VecDeque<PendingCommand>> = std::sync::Mutex::new(std::collections::VecDeque::new());
 
-/// Set by the headless pump (and only it): a full-UI instance has nothing draining the queue, so it refuses command documents instead of letting a client wait on a reply that never comes.
-static COMMANDS_SERVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set by the headless pump (and only it): this process has no window.
+/// Every Photon drains the command queue since 2026-12-30 (`drain_core_channels`); the flag is what `status` reports so `photon-cli stop` stops a lifeline and never a Photon someone is looking at.
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A bridge's request for a signed hello (fgtw `bridge_sign`), with the connection its answer goes back on.
 /// Kept apart from [`COMMANDS`]: every Photon answers these, with a window or without, so they are queued whether or not a headless pump is serving the CLI's verbs.
@@ -111,9 +112,14 @@ pub fn take_signs() -> Vec<PendingCommand> {
     SIGNS.lock().unwrap().drain(..).collect()
 }
 
-/// The pump announces it will drain [`take_commands`].
+/// The headless pump announces itself.
 pub fn serve_commands() {
-    COMMANDS_SERVED.store(true, std::sync::atomic::Ordering::Relaxed);
+    HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Is this process the headless pump?
+pub fn is_headless() -> bool {
+    HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Everything queued since the last call, oldest first.
@@ -230,13 +236,11 @@ pub fn spawn_accept_thread(
                             }
                             continue;
                         }
-                        if COMMANDS_SERVED.load(std::sync::atomic::Ordering::Relaxed) {
-                            crate::log_err!(s.set_write_timeout(Some(std::time::Duration::from_secs(5))), "CONTROL: write deadline set");
-                            COMMANDS.lock().unwrap().push_back(PendingCommand { request: buf, stream: s });
-                            // Any variant is a pure wake to the pump.
-                            if let Some(proxy) = CURRENT_PROXY.lock().unwrap().clone() {
-                                crate::log_err!(proxy.send(crate::ui::PhotonEvent::NetworkUpdate), "CONTROL: waking the pump for a command");
-                            }
+                        crate::log_err!(s.set_write_timeout(Some(std::time::Duration::from_secs(5))), "CONTROL: write deadline set");
+                        COMMANDS.lock().unwrap().push_back(PendingCommand { request: buf, stream: s });
+                        // Any variant is a pure wake: the draw tick and the headless pump both drain the queue.
+                        if let Some(proxy) = CURRENT_PROXY.lock().unwrap().clone() {
+                            crate::log_err!(proxy.send(crate::ui::PhotonEvent::NetworkUpdate), "CONTROL: waking the core for a command");
                         }
                         continue;
                     }
@@ -303,7 +307,7 @@ pub fn request_show(data_dir: &std::path::Path) -> bool {
     }
 }
 
-/// CLI side (docs/headless-cli.md): send one command document to the daemon for `data_dir` and return its reply document. `None` = nobody answered (no daemon, or a full-UI instance that does not serve commands).
+/// CLI side (docs/headless-cli.md): send one command document to the Photon running for `data_dir` and return its reply document. `None` = nobody answered.
 #[cfg(unix)]
 pub fn request_command(data_dir: &std::path::Path, request: &[u8], wait: std::time::Duration) -> Option<Vec<u8>> {
     let mut s = std::os::unix::net::UnixStream::connect(socket_path(data_dir)).ok()?;

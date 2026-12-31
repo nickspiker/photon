@@ -1,14 +1,15 @@
-# Headless CLI
+# The command line
 
-`photon --lifeline` runs Photon with no display (see `headless-lifeline.md`). `photon-cli` drives that daemon from a shell: attest a handle, add contacts, read and send messages. The CLI holds no keys and no state; the daemon is the only thing that touches the vault.
+`photon-cli` drives the running Photon from a shell: list conversations, read photons, send one. Any running Photon answers, with a window or without (`photon --lifeline`, see `headless-lifeline.md`); until 2026-12-30 only the lifeline did. The CLI holds no keys and no state; Photon is the only thing that touches the vault.
+The rules every command keeps are fgtw BRIDGE.md section 8.
 
 ## Transport
 
 Each command is one complete VSF document written to the daemon's control socket (`$XDG_RUNTIME_DIR/photon/…sock`, the same socket `show`/`yield` use). The client half-closes its write side; the daemon answers with one complete VSF document and closes. No text protocol, no framing beyond EOF.
 
-The control accept loop tells the two protocols apart by the VSF magic (`R\u{c5}<`). Anything else still goes to the legacy `show`/`yield` handler. Commands are only queued when a lifeline loop has called `control::serve_commands()`; a full-UI Photon leaves them unserved, and the client reports "no daemon answered".
+The control accept loop tells the two protocols apart by the VSF magic (`R\u{c5}<`). Anything else still goes to the legacy `show`/`yield` handler.
 
-Requests are queued (`control::take_commands`) and executed on the pump thread in `PhotonApp::serve_headless_commands`, so every command sees the same state as the GUI would, and never races it. Requests are capped at 1 MiB.
+Requests are queued (`control::take_commands`) and executed on the thread that owns the app, in `PhotonApp::serve_headless_commands`, which `drain_core_channels` calls from both the draw tick and the headless pump. So every command sees the same state as the window does, and never races it. A command reads only what is in memory; it makes no vault call of its own.
 
 ## Wire format
 
@@ -20,10 +21,14 @@ One section, `cmd`:
 
 | field | type | meaning |
 |---|---|---|
-| `verb` | uint | the command: 1 status, 2 contacts, 3 messages, 4 send (5, 6 and 7 were login, confirm and contact-add, retired 2026-12-08 and never reused) |
-| `to` | text, optional | a contact: list index or case-insensitive exact name |
-| `text` | text, optional | a message body (send); never a handle |
-| `count` | uint, optional | rows to return (messages; default 20) |
+| `verb` | uint | the command: 1 status, 2 contacts, 3 messages, 4 send, 8 conversations (5, 6 and 7 were login, confirm and contact-add, retired 2026-12-08 and never reused) |
+| `to` | text, optional | a conversation by its exact name, case ignored; never digits standing for an index |
+| `index` | uint, optional | a conversation by its place in the `conversations` list |
+| `text` | text, optional | a photon's words (send); never a handle |
+| `count` | uint, optional | the most rows to return, newest kept |
+| `since`, `until` | eagle time, optional | rows at or after `since` and before `until` |
+
+Until 2026-12-30 an index rode in `to` as digits and Photon parsed it back out; that reader is gone, so a photon-cli older than the Photon it asks can address by name only.
 
 The kind of command is the typed `verb`, never a word to parse, so a rename cannot turn one command into another. `text` carries only human words. An unknown verb, a missing `cmd` section or an unverifiable document is answered with a refusal.
 
@@ -39,7 +44,10 @@ First section, `reply`:
 Then zero or more item sections:
 
 - `contact` (from `contacts`): `index`, `name`, `clutch` (0 pending, 1 awaiting proof, 2 complete), `online`, `sibling`, `unread`.
-- `row` (from `messages`, oldest first): `time` (eagle-time oscillations; the row's identity), `out` (1 = we sent it), `delivered` (1 = acknowledged), `text`.
+- `conversation` (from `conversations`): `index`, `name`, `group` (1 = a group), `sibling` (1 = one of your own devices), `people` (the others in it), `unread`, `last` (eagle time of its newest photon; absent when it has none).
+- `row` (from `messages`, oldest first): `time` (eagle-time oscillations; the row's identity), `out` (1 = we sent it), `delivered` (1 = acknowledged), `conv` (the conversation's name), `text`, `author` (who wrote an incoming row, by the name this device shows), and for a file row `file` (its name; empty for a picture or a sound) and `size`.
+
+The `reply` section of a `status` answer also carries `headless` (1 = the Photon that answered has no window).
 
 ### What is never carried
 
@@ -51,9 +59,13 @@ Handles never appear in a reply, and contacts cannot be addressed by handle: han
 |---|---|
 | `status` | attested?, contact count, what the launch screen is waiting for |
 | `contacts` | `index name clutch online/offline [(your device)] [N unread]`; clutch is `keying`, `keying (proof)` or `keyed` |
-| `messages <contact> [n]` | newest `n` (default 20) non-deleted rows; `me ✓:` = ours and acknowledged, `them:` = theirs |
-| `send <contact> <text…>` | queue a message. Founds the pair conversation first if there is none (adding a friend creates only the bond; the GUI founds it on a Message tap). Says so if the key exchange is not finished |
-| `stop` | stop the daemon cleanly (the lifeline's `yield` handshake). Keeps the login session; the handle and vault are untouched. Refuses if no lifeline answers, so it never pokes a full-UI photon |
+| `conversations` | every conversation of any size: one per contact in contact order (a pair's index is its contact's), then the groups you stand in |
+| `messages <conversation> [n] [--today \| --hours N]` | one conversation's photons, each with its time and who wrote it: the newest 20, or the newest `n`, or every one since the start of today or since N hours ago. `me ✓:` = ours and acknowledged |
+| `photons [n] [--today \| --hours N]` | the same across every conversation, in time order, each line naming its conversation. A conversation whose stored rows are still loading is left out, and the answer says how many were |
+| `send <conversation> <text…>` | send a photon to a pair or a group. Founds the pair conversation first if there is none (adding a friend creates only the bond; the window founds it on a Message tap). Says so if the key exchange is not finished |
+| `stop` | stop a Photon that has no window (the lifeline's `yield` handshake). Keeps the attested session; the handle and vault are untouched. Refused when the Photon that answers has a window |
+
+A row that is a wave card or a deleted row is never listed. A file row is listed by its name and size; fetching the file is not built.
 
 ### The switch, and attesting
 
@@ -63,7 +75,7 @@ No command takes a handle. `contact-add` took a friend's as a shell argument and
 
 Nobody attests from the CLI. `login` and `confirm` took the handle as a shell argument, which leaves it in shell history and in the process list, and let a new handle be claimed with no screen; they were removed on 2026-12-08. A daemon is attested by a session already live on the machine (attest in Photon's window, then start the daemon) or by auto-attest on reboot.
 
-`<contact>` is a list index or a case-insensitive exact name (published name or voca pseudonym). Handles are never stored at rest, so they cannot be used to address an existing contact.
+`<conversation>` is a list index or a case-insensitive exact name (a contact's published name or voca pseudonym, a group's title). A name two conversations share is refused; use the index. Handles are never stored at rest, so they cannot be used to address anyone.
 
 ## Contacts are mutual
 
@@ -72,11 +84,13 @@ There is no "approve". A stranger who adds you is only an unresolvable token on 
 ## Running it
 
 ```
-photon --lifeline &            # daemon; resumes the session attested in Photon's window, with remote control on
-photon-cli contacts
+photon-cli conversations
+photon-cli photons --today
+photon-cli messages name-or-index --hours 2
 photon-cli send name-or-index hello
-photon-cli messages 0
 ```
+
+Photon must be running (its window, or `photon --lifeline`) with device remote control on.
 
 `PHOTON_DATA_DIR` selects the daemon (development builds, `--features development`). Release builds only ever talk to the one daemon for the user.
 
@@ -93,10 +107,15 @@ Two live pairs on the real network (2026-12-06): alice↔bob (existing conversat
 - **One identity per login session.** tohu keeps the session in `$XDG_RUNTIME_DIR/tohu`; two daemons under one user must have different `XDG_RUNTIME_DIR`s or the second resumes as the first.
 - **One party per host.** Photon listens on 4383 (fallback 3546); two instances on one host collide and peers address the wrong one.
 - **Logs** for all daemons of a user share `/tmp/photon-<user>/photon.log.vsf`; decode with `photonlog`. The file is written in blocks and only reliably complete after a clean stop (`photon-cli stop`); a SIGTERM'd daemon also loses its tohu session and needs an attest in Photon's window again.
-- Unix only (unix socket). Windows has no `serve_commands` path.
+- Unix only (unix socket). Windows has no command socket.
 
 ## Not done
 
+- Separate grants for reading, sending and working devices: one switch, device remote control, covers all three today.
+- Attaching or fetching a file.
+- Reading a row's reactions, edits and replies as such.
+- A release package that installs `photon-cli`; `scripts/dev.sh` installs it beside the app.
+- The window answering has never been run between two people as of this writing (2026-12-30).
 - Joining an existing handle from a new device (the `KnownHandle` launch state).
 - Waiting/notification for incoming messages (poll `contacts` for the unread count).
 

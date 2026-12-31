@@ -37,7 +37,7 @@ pub fn run_lifeline(mut app: PhotonApp) {
         "LIFELINE: headless pump up — attested: {}, waiting on network edges (Yield hands off to a full-UI launch)",
         tohu::session().is_some()
     );
-    // From here the pump answers command documents on the control socket (docs/headless-cli.md).
+    // This process has no window: `status` says so, which is what lets `photon-cli stop` end it (docs/headless-cli.md).
     crate::platform::control::serve_commands();
     loop {
         // Drain the wake queue first: Yield ends the lifeline; every other variant is a pure wake (the pump below drains whatever channel the sender filled — same contract as on_user_event).
@@ -60,6 +60,5 @@ pub fn run_lifeline(mut app: PhotonApp) {
         // THE pump — advance_protocol wraps the full status drain (check_status_updates) plus pings, retransmits, chain sweeps, and the bridge drains. Ctx-free by construction (the core_init split's compiler-proven contract).
         // headless_tick = finish the session resume (the vault opens on a worker; only the draw tick used to poll it, so an auto-resumed lifeline sat at "opening" forever) + advance the send fence + the protocol pump.
         app.headless_tick(std::time::Instant::now());
-        app.serve_headless_commands();
     }
 }

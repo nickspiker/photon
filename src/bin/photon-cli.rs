@@ -1,24 +1,28 @@
-//! photon-cli — command-line client for the headless daemon (`photon --lifeline`; docs/headless-cli.md).
-//! Every command is one complete VSF document out and one back over the daemon's control socket; this binary holds no state and no keys.
-//! `PHOTON_DATA_DIR` picks which daemon (the same variable the app uses), exactly as it does for a second identity.
+//! photon-cli — command-line client for the running Photon, with a window or without (docs/headless-cli.md).
+//! Every command is one complete VSF document out and one back over Photon's control socket; this binary holds no state and no keys.
+//! `PHOTON_DATA_DIR` picks which Photon (the same variable the app uses), exactly as it does for a second identity.
 
-use photon_messenger::ui::photon_app::headless_api::{build_request, parse_reply, verb, CONTACT_SECTION, ROW_SECTION};
+use photon_messenger::ui::photon_app::headless_api::{build_ask, build_request, parse_reply, verb, Ask, CONTACT_SECTION, PLACE_SECTION, ROW_SECTION};
 use photon_messenger::storage::record::Rec;
 use std::time::Duration;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: photon-cli <command>\n  status                      is the daemon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  messages <contact> [count]  the newest messages with a contact (default 20)\n  send <contact> <text...>    send a message\n  stop                        stop the daemon cleanly (keeps the attested session; the vault is untouched)\n  devices                     the devices of your fleet, as the running Photon knows them\n  on <device> offers          what that device lets a sibling ask of it\n  on <device> log             its log, whole, on standard output (redirect it; photonlog reads it)\n  on <device> run <command>   run a command in its shell; the output comes back when the command ends\n  on <device> reset           end its shell and whatever runs in it\n  on <device> restart         restart Photon there (a ferros device restarts itself)\n  on <device> console|facts|screen|sources   what a ferros device says of itself, each a VSF document on standard output\n  on <device> stow <capsule>  hand a ferros device a kist's capsule; done once its stower has stowed it\n  --fresh                     with on: drop the session with that device and open another (a request whose answer never came)\nEverything but status needs remote control on (Photon, Security page); on <device> run and reset also need that device's remote shell on (the same page, there). Attesting and adding a contact are done in Photon's window, never here: no command takes a handle.\n<contact> is a list index or the contact's name; <device> is its name, the start of its name, or the start of its key. devices and on are answered by any running Photon, with a window or without, and need remote control on at both ends. PHOTON_DATA_DIR selects the daemon."
+        "usage: photon-cli <command>\n  status                      is Photon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  conversations               every conversation, pairs and groups (index, name, people, unread, newest photon)\n  messages <conversation> [count] [--today | --hours N]\n                              the photons of one conversation: the newest 20, or the newest [count], or all since a time\n  photons [count] [--today | --hours N]\n                              the same across every conversation, in time order\n  send <conversation> <text...>   send a photon\n  stop                        stop a Photon that has no window (keeps the attested session; the vault is untouched)\n  devices                     the devices of your fleet, as the running Photon knows them\n  on <device> offers          what that device lets a sibling ask of it\n  on <device> log             its log, whole, on standard output (redirect it; photonlog reads it)\n  on <device> run <command>   run a command in its shell; the output comes back when the command ends\n  on <device> reset           end its shell and whatever runs in it\n  on <device> restart         restart Photon there (a ferros device restarts itself)\n  on <device> console|facts|screen|sources   what a ferros device says of itself, each a VSF document on standard output\n  on <device> stow <capsule>  hand a ferros device a kist's capsule; done once its stower has stowed it\n  --fresh                     with on: drop the session with that device and open another (a request whose answer never came)\nEverything but status needs remote control on (Photon, Security page); on <device> run and reset also need that device's remote shell on (the same page, there). Attesting and adding a contact are done in Photon's window, never here: no command takes a handle.\n<conversation> is its index in `conversations` (a pair's index is its contact's) or its exact name; <device> is its name, the start of its name, or the start of its key. Every command is answered by the running Photon, with a window or without; devices and on need remote control on at both ends. PHOTON_DATA_DIR selects the Photon."
     );
     std::process::exit(2)
 }
 
-/// `stop`: the lifeline's own yield handshake. Only a lifeline answers a command, so a full-UI photon (which would merely surface on a yield) is refused rather than poked.
+/// `stop`: the lifeline's own yield handshake. `status` says whether the Photon that answered has a window; one that does would merely surface on a yield, so it is refused rather than poked.
 fn stop() -> ! {
     let dir = photon_messenger::storage::photon_config_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let probe = build_request(verb::STATUS, None, None, None).unwrap_or_default();
-    if photon_messenger::platform::control::request_command(&dir, &probe, Duration::from_secs(5)).is_none() {
-        eprintln!("photon-cli: no lifeline daemon answered for {} — nothing to stop", dir.display());
+    let Some(answer) = photon_messenger::platform::control::request_command(&dir, &probe, Duration::from_secs(5)) else {
+        eprintln!("photon-cli: no Photon answered for {} — nothing to stop", dir.display());
+        std::process::exit(1)
+    };
+    if !parse_reply(&answer).is_ok_and(|r| r.headless) {
+        eprintln!("photon-cli: the Photon running for {} has a window — quit it there; stop is for one without", dir.display());
         std::process::exit(1)
     }
     if !photon_messenger::platform::control::request_yield(&dir) {
@@ -193,15 +197,38 @@ fn main() {
     if args.first().is_some_and(|a| a == "devices" || a == "on") {
         bridge(&args.iter().map(String::as_str).collect::<Vec<_>>());
     }
-    let (request, wait) = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["status"] => (build_request(verb::STATUS, None, None, None), 5),
-        ["contacts"] => (build_request(verb::CONTACTS, None, None, None), 5),
-        ["messages", to] => (build_request(verb::MESSAGES, Some(to), None, None), 5),
+    // Flags first, wherever they sit; what is left is the command and its words.
+    let mut since: Option<i64> = None;
+    let mut words: Vec<&str> = Vec::new();
+    let mut it = args.iter().map(String::as_str);
+    while let Some(a) = it.next() {
+        match a {
+            "--today" => since = Some(today_start()),
+            "--hours" => match it.next().and_then(|n| n.parse::<u64>().ok()) {
+                // WHY the limit: the number is typed at a terminal and is multiplied into oscillations; past 2^16 hours (seven years) the product nears what an i64 holds.
+                Some(n) if n <= 1 << 16 => since = Some(vsf::eagle_time_oscillations() - (n * 3600 * vsf::OSCILLATIONS_PER_SECOND) as i64),
+                _ => usage(),
+            },
+            other => words.push(other),
+        }
+    }
+    // Whether the rows come from every conversation, so each line names its own.
+    let every = words.first() == Some(&"photons");
+    let (request, wait) = match words.as_slice() {
+        ["status"] if since.is_none() => (build_request(verb::STATUS, None, None, None), 5),
+        ["contacts"] if since.is_none() => (build_request(verb::CONTACTS, None, None, None), 5),
+        ["conversations"] if since.is_none() => (build_request(verb::CONVERSATIONS, None, None, None), 5),
+        ["messages", to] => (build_ask(verb::MESSAGES, Ask { since, ..place(to) }), 5),
         ["messages", to, n] => match n.parse::<u64>() {
-            Ok(n) => (build_request(verb::MESSAGES, Some(to), None, Some(n)), 5),
+            Ok(n) => (build_ask(verb::MESSAGES, Ask { count: Some(n), since, ..place(to) }), 5),
             Err(_) => usage(),
         },
-        ["send", to, text @ ..] if !text.is_empty() => (build_request(verb::SEND, Some(to), Some(&text.join(" ")), None), 30),
+        ["photons"] => (build_ask(verb::MESSAGES, Ask { since, ..Ask::default() }), 5),
+        ["photons", n] => match n.parse::<u64>() {
+            Ok(n) => (build_ask(verb::MESSAGES, Ask { count: Some(n), since, ..Ask::default() }), 5),
+            Err(_) => usage(),
+        },
+        ["send", to, text @ ..] if !text.is_empty() && since.is_none() => (build_ask(verb::SEND, Ask { text: Some(&text.join(" ")), ..place(to) }), 30),
         _ => usage(),
     };
     let request = request.unwrap_or_else(|e| {
@@ -210,7 +237,7 @@ fn main() {
     });
     let dir = photon_messenger::storage::photon_config_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let Some(bytes) = photon_messenger::platform::control::request_command(&dir, &request, Duration::from_secs(wait)) else {
-        eprintln!("photon-cli: no daemon answered for {}\n  start one with: photon --lifeline   (a full-UI photon does not take commands)", dir.display());
+        eprintln!("photon-cli: no Photon answered for {}\n  is Photon running? (one older than this tool answers only as photon --lifeline)", dir.display());
         std::process::exit(1)
     };
     let reply = match parse_reply(&bytes) {
@@ -249,14 +276,64 @@ fn main() {
                     }
                 );
             }
+            PLACE_SECTION => {
+                let kind = if r.uint("sibling") == Some(1) {
+                    "your device".to_string()
+                } else if r.uint("group") == Some(1) {
+                    format!("group of {}", r.uint("people").unwrap_or(0) + 1)
+                } else {
+                    "pair".to_string()
+                };
+                println!(
+                    "{:>3}  {:<24} {:<14} {}{}",
+                    r.uint("index").unwrap_or(0),
+                    plain(&r.text("name").unwrap_or_default()),
+                    kind,
+                    r.osc("last").map_or("nothing yet".to_string(), when),
+                    match r.uint("unread") {
+                        Some(n) if n > 0 => format!("  {n} unread"),
+                        _ => String::new(),
+                    }
+                );
+            }
             ROW_SECTION => {
-                let who = if r.uint("out") == Some(1) { "me" } else { "them" };
-                let mark = if r.uint("out") == Some(1) && r.uint("delivered") == Some(1) { " ✓" } else { "" };
-                println!("{who}{mark}: {}", plain(&r.text("text").unwrap_or_default()));
+                let out = r.uint("out") == Some(1);
+                let who = if out { "me".to_string() } else { plain(&r.text("author").unwrap_or_default()) };
+                let mark = if out && r.uint("delivered") == Some(1) { " ✓" } else { "" };
+                let place = if every { format!("[{}] ", plain(&r.text("conv").unwrap_or_default())) } else { String::new() };
+                let mut said = plain(&r.text("text").unwrap_or_default());
+                // A file row has no words of its own: say what it is.
+                if let Some(size) = r.uint("size") {
+                    let name = plain(&r.text("file").unwrap_or_default());
+                    said = if name.is_empty() { format!("(a file, {size} bytes)") } else { format!("(file {name}, {size} bytes)") };
+                }
+                println!("{}  {place}{who}{mark}: {said}", r.osc("time").map_or(String::new(), when));
             }
             _ => {}
         }
     }
+}
+
+/// A conversation as typed at the terminal: all digits is its index in the list, anything else is its name.
+/// The index travels as a typed number; the name field carries a name only.
+fn place(word: &str) -> Ask<'_> {
+    match word.parse::<u64>() {
+        Ok(index) => Ask { index: Some(index), ..Ask::default() },
+        Err(_) => Ask { to: Some(word), ..Ask::default() },
+    }
+}
+
+/// The start of today on this computer's clock, in Eagle-time oscillations: now, less the seconds this local day has run.
+/// A day the clocks change is off by that hour.
+fn today_start() -> i64 {
+    use chrono::Timelike;
+    let run = chrono::Local::now().num_seconds_from_midnight() as u64;
+    vsf::eagle_time_oscillations() - (run * vsf::OSCILLATIONS_PER_SECOND) as i64
+}
+
+/// A stamp as this computer's wall clock shows it. Display only.
+fn when(osc: i64) -> String {
+    photon_messenger::local_datetime(osc).map_or(String::new(), |t| t.format("%Y-%m-%d %H:%M").to_string())
 }
 
 #[cfg(test)]

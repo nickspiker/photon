@@ -1527,6 +1527,8 @@ impl PhotonApp {
     /// THE CORE'S OWN CHANNELS, drained with or without a screen (stage 0 of the core/view split): what a sibling asked us to hold, the alias and its pairs, the identity space, retention, the bonds every friend is owed, a kept wave's row, and route reports. Returns whether anything a screen shows changed (the scene is already marked where it did).
     pub(super) fn drain_core_channels(&mut self) -> bool {
         let mut shown = false;
+        // A program on this computer asking to read or send (docs/headless-cli.md): answered here so a Photon with a window and one without answer alike.
+        self.serve_headless_commands();
         if self.drain_holdings() {
             self.core.mark_dirty();
             shown = true;

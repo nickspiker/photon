@@ -1,6 +1,6 @@
-//! The command surface of the headless daemon (docs/headless-cli.md): `photon --lifeline` serves command documents on its control socket and `photon-cli` is their client.
+//! The command surface of a running Photon (docs/headless-cli.md): every Photon, with a window or without, serves command documents on its control socket and `photon-cli` is their client.
 //! Both directions are COMPLETE VSF files (AGENT.md transport rule): a request is one `cmd` section whose KIND is the typed `verb` field, never a word to parse; a reply is one `reply` section (`ok`, optional `msg`) followed by one section per listed item.
-//! Contacts are named by what they publish (their name, else the voca pseudonym) or by their list index — the handle string exists at rest nowhere (docs/identity-profile.md), so it can never be a way to address a contact.
+//! A conversation is named by what it publishes (a contact's name, else the voca pseudonym; a group's title) or by its list index — the handle string exists at rest nowhere (docs/identity-profile.md), so it can never be a way to address anyone.
 
 use super::*;
 use crate::storage::record::Rec;
@@ -12,6 +12,8 @@ pub mod verb {
     pub const CONTACTS: u64 = 2;
     pub const MESSAGES: u64 = 3;
     pub const SEND: u64 = 4;
+    /// Every conversation, any size: the pairs in contact order, then the groups.
+    pub const CONVERSATIONS: u64 = 8;
     // 5, 6 and 7 were `login`, `confirm` and `contact-add`: each took a handle typed at a shell, which leaves it in the shell's history and in the process list (owner, 2026-12-08: "typing the handle in at the shell is super not a good idea"; "I don't see any reason to automate adding handles in any way").
     // The numbers are retired and never reused; a handle is typed only in Photon's window.
 }
@@ -20,6 +22,7 @@ const CMD_SECTION: &str = "cmd";
 const REPLY_SECTION: &str = "reply";
 pub const CONTACT_SECTION: &str = "contact";
 pub const ROW_SECTION: &str = "row";
+pub const PLACE_SECTION: &str = "conversation";
 
 fn uint(v: u64) -> VsfType {
     VsfType::u(v as usize, false) // WHY/PROOF: every photon target is 64-bit, so usize holds a u64 whole
@@ -29,12 +32,31 @@ fn f(name: &str, v: VsfType) -> (String, VsfType) {
     (name.to_string(), v)
 }
 
-/// Build a request document. `to` names a contact (name or list index), `text` is the words of a message, `count` bounds a listing.
+fn stamp(osc: i64) -> VsfType {
+    VsfType::e(vsf::types::EtType::e6(osc))
+}
+
+/// What a request may carry beside its verb. `to` names a conversation by its name and `index` by its place in the list (a number is a typed field, never digits in the name), `text` is the words of a message, `count` bounds a listing, `since` and `until` bound it in Eagle time (oscillations).
 /// No field ever carries a handle.
-pub fn build_request(verb: u64, to: Option<&str>, text: Option<&str>, count: Option<u64>) -> Result<Vec<u8>, String> {
+#[derive(Default, Clone, Copy)]
+pub struct Ask<'a> {
+    pub to: Option<&'a str>,
+    pub index: Option<u64>,
+    pub text: Option<&'a str>,
+    pub count: Option<u64>,
+    pub since: Option<i64>,
+    pub until: Option<i64>,
+}
+
+/// Build a request document from a verb and what it carries.
+pub fn build_ask(verb: u64, ask: Ask) -> Result<Vec<u8>, String> {
+    let Ask { to, index, text, count, since, until } = ask;
     let mut fields = vec![f("verb", uint(verb))];
     if let Some(t) = to {
         fields.push(f("to", VsfType::x(t.to_string())));
+    }
+    if let Some(i) = index {
+        fields.push(f("index", uint(i)));
     }
     if let Some(t) = text {
         fields.push(f("text", VsfType::x(t.to_string())));
@@ -42,13 +64,25 @@ pub fn build_request(verb: u64, to: Option<&str>, text: Option<&str>, count: Opt
     if let Some(c) = count {
         fields.push(f("count", uint(c)));
     }
+    if let Some(t) = since {
+        fields.push(f("since", stamp(t)));
+    }
+    if let Some(t) = until {
+        fields.push(f("until", stamp(t)));
+    }
     vsf::VsfBuilder::new().creation_time_oscillations(vsf::eagle_time_oscillations()).provenance_only().add_section(CMD_SECTION, fields).build()
 }
 
-/// A reply document, read: whether the daemon did it, what it said, and the item sections after.
+/// Build a request document with no time bounds.
+pub fn build_request(verb: u64, to: Option<&str>, text: Option<&str>, count: Option<u64>) -> Result<Vec<u8>, String> {
+    build_ask(verb, Ask { to, text, count, ..Ask::default() })
+}
+
+/// A reply document, read: whether Photon did it, what it said, whether the Photon that answered has no window, and the item sections after.
 pub struct Reply {
     pub ok: bool,
     pub msg: String,
+    pub headless: bool,
     pub items: Vec<vsf::VsfSection>,
 }
 
@@ -57,15 +91,23 @@ pub fn parse_reply(bytes: &[u8]) -> Result<Reply, String> {
     let head = sections.iter().find(|s| s.name == REPLY_SECTION).map(Rec).ok_or("reply has no reply section")?;
     let ok = head.uint("ok").is_some_and(|v| v != 0);
     let msg = head.text("msg").unwrap_or_default();
-    Ok(Reply { ok, msg, items: sections.into_iter().filter(|s| s.name != REPLY_SECTION).collect() })
+    let headless = head.uint("headless").is_some_and(|v| v != 0);
+    Ok(Reply { ok, msg, headless, items: sections.into_iter().filter(|s| s.name != REPLY_SECTION).collect() })
 }
 
 #[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
 fn reply_doc(ok: bool, msg: &str, items: Vec<(&str, Vec<(String, VsfType)>)>) -> Vec<u8> {
+    reply_head(ok, msg, Vec::new(), items)
+}
+
+/// A reply whose head carries typed fields beside `ok` and `msg`.
+#[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
+fn reply_head(ok: bool, msg: &str, more: Vec<(String, VsfType)>, items: Vec<(&str, Vec<(String, VsfType)>)>) -> Vec<u8> {
     let mut head = vec![f("ok", uint(ok as u64))];
     if !msg.is_empty() {
         head.push(f("msg", VsfType::x(msg.to_string())));
     }
+    head.extend(more);
     let mut doc = vsf::VsfBuilder::new().creation_time_oscillations(vsf::eagle_time_oscillations()).provenance_only().add_section(REPLY_SECTION, head);
     for (name, fields) in items {
         doc = doc.add_section(name, fields);
@@ -95,8 +137,23 @@ fn switch_allows(verb: Option<u64>, remote_control_on: bool) -> Result<(), &'sta
 struct Request {
     verb: Option<u64>,
     to: Option<String>,
+    index: Option<u64>,
     text: Option<String>,
     count: Option<u64>,
+    since: Option<i64>,
+    until: Option<i64>,
+}
+
+/// One conversation as the command line lists it: a pair by its contact, a group by its roster.
+/// `id` is absent for a contact whose conversation cannot be derived yet (nobody attested).
+#[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
+struct Place {
+    id: Option<crate::types::ConversationId>,
+    name: String,
+    /// The contact a pair rides; `None` for a group.
+    ci: Option<usize>,
+    sibling: bool,
+    people: usize,
 }
 
 /// Verify and read a request. The refusal is the words the client is shown.
@@ -104,11 +161,12 @@ struct Request {
 fn decode_request(request: &[u8]) -> Result<Request, &'static str> {
     let sections = crate::storage::record::verified_sections(request, None).map_err(|_| "request is not a verified VSF document")?;
     let cmd = sections.iter().find(|s| s.name == CMD_SECTION).map(Rec).ok_or("request has no cmd section")?;
-    Ok(Request { verb: cmd.uint("verb"), to: cmd.text("to"), text: cmd.text("text"), count: cmd.uint("count") })
+    Ok(Request { verb: cmd.uint("verb"), to: cmd.text("to"), index: cmd.uint("index"), text: cmd.text("text"), count: cmd.uint("count"), since: cmd.osc("since"), until: cmd.osc("until") })
 }
 
 impl PhotonApp {
-    /// Drain and answer every queued command. Called by the headless pump each beat, on the thread that owns the app.
+    /// Drain and answer every queued command, on the thread that owns the app.
+    /// Called from `drain_core_channels`, which the draw tick and the headless pump both run: a Photon with a window answers exactly as one without (owner, 2026-12-30: "go for stage 0").
     pub fn serve_headless_commands(&mut self) {
         // The command socket is the desktop control socket's (platform::control): unix, and neither Android nor ferros has one.
         #[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
@@ -132,6 +190,7 @@ impl PhotonApp {
             Some(verb::CONTACTS) => Some("contacts"),
             Some(verb::MESSAGES) => Some("messages"),
             Some(verb::SEND) => Some("send"),
+            Some(verb::CONVERSATIONS) => Some("conversations"),
             _ => Some("a verb this Photon does not have"),
         };
         if let Err(why) = switch_allows(req.verb, self.core.bridge_shell) {
@@ -146,8 +205,9 @@ impl PhotonApp {
         match req.verb {
             Some(verb::STATUS) => self.cmd_status(),
             Some(verb::CONTACTS) => self.core.cmd_contacts(),
-            Some(verb::MESSAGES) => self.core.cmd_messages(to.as_deref(), req.count.unwrap_or(20)),
-            Some(verb::SEND) => self.cmd_send(to.as_deref(), req.text.as_deref()),
+            Some(verb::MESSAGES) => self.core.cmd_messages(to.as_deref(), req.index, req.count, req.since, req.until),
+            Some(verb::SEND) => self.cmd_send(to.as_deref(), req.index, req.text.as_deref()),
+            Some(verb::CONVERSATIONS) => self.core.cmd_conversations(),
             _ => refuse("unknown verb"),
         }
     }
@@ -172,7 +232,8 @@ impl PhotonApp {
     fn cmd_status(&self) -> Vec<u8> {
         let mut msg = format!("{}; attested: {}, remote control: {}, contacts: {}", self.launch_words(), if tohu::session().is_some() { "yes" } else { "no" }, if self.core.bridge_shell { "on" } else { "off" }, self.core.contacts.len());
         msg.push_str(&format!("; unsent: {}", self.core.pending_sends.len()));
-        reply_doc(true, &msg, Vec::new())
+        // `headless` is how `photon-cli stop` tells a lifeline, which it may stop, from a Photon with a window, which it must not.
+        reply_head(true, &msg, vec![f("headless", uint(crate::platform::control::is_headless() as u64))], Vec::new())
     }
 
 }
@@ -207,53 +268,169 @@ impl super::app_core::Core {
         reply_doc(true, "", items)
     }
 
-    /// A contact by list index or exact (case-blind) display name; a name two contacts share is refused rather than guessed.
-    fn contact_named(&self, to: Option<&str>) -> Result<usize, String> {
-        let to = to.ok_or("no contact named")?;
-        if let Ok(i) = to.parse::<usize>() {
-            return if i < self.contacts.len() { Ok(i) } else { Err(format!("no contact at index {i}")) };
+    /// Every conversation the list shows, in an order a command can count on: one per contact in contact order (so a pair's index is its contact's), then the groups we stand in, in roster order.
+    fn places(&self) -> Vec<Place> {
+        let mut out: Vec<Place> = self
+            .contacts
+            .iter()
+            .enumerate()
+            .map(|(ci, c)| {
+                let us = self.our_party_id(c);
+                Place { id: us.map(|us| c.conversation(&us).id()), name: c.display_name(), ci: Some(ci), sibling: c.is_sibling, people: us.map_or(0, |us| c.remote_count(&us)) }
+            })
+            .collect();
+        let us = self.own_party_id();
+        for (gid, roster) in &self.molecule_rosters {
+            let id = crate::types::friendship::FriendshipId(gid.0);
+            // A roster that stands behind a conversation already listed by its contact is that conversation, not a second one.
+            if self.molecule_is_left(gid) || out.iter().any(|p| p.id == Some(id)) {
+                continue;
+            }
+            let title = roster.display_title();
+            let people = roster.standing().into_iter().filter(|p| Some(*p) != us).count();
+            out.push(Place { id: Some(id), name: if title.is_empty() { "unnamed group".to_string() } else { title }, ci: None, sibling: false, people });
         }
+        out
+    }
+
+    /// The one conversation a request names: by its typed list index, else by exact (case-blind) name; a name two conversations share is refused rather than guessed.
+    fn place_at(places: &[Place], index: Option<u64>, to: Option<&str>) -> Result<usize, String> {
+        if let Some(i) = index {
+            // WHY the check: the index is a number a program typed, and the list it counts into is this device's own.
+            return if (i as usize) < places.len() { Ok(i as usize) } else { Err(format!("no conversation at index {i}")) };
+        }
+        let to = to.ok_or("no conversation named")?;
         let want = to.to_lowercase();
-        let hits: Vec<usize> = (0..self.contacts.len()).filter(|&i| self.contacts[i].display_name().to_lowercase() == want).collect();
+        let hits: Vec<usize> = (0..places.len()).filter(|&i| places[i].name.to_lowercase() == want).collect();
         match hits.as_slice() {
             [one] => Ok(*one),
-            [] => Err(format!("no contact named '{to}'")),
-            _ => Err(format!("more than one contact is named '{to}' — use its index")),
+            [] => Err(format!("no conversation named '{to}'")),
+            _ => Err(format!("more than one conversation is named '{to}' — use its index")),
         }
     }
 
-    fn cmd_messages(&mut self, to: Option<&str>, count: u64) -> Vec<u8> {
-        let ci = match self.contact_named(to) {
-            Ok(ci) => ci,
-            Err(e) => return refuse(&e),
-        };
-        let Some(id) = self.our_party_id(&self.contacts[ci]).map(|us| self.contacts[ci].conversation(&us).id()) else {
-            return refuse("not attested yet");
-        };
-        let Some(conv) = self.conv_by_id(id) else {
-            return reply_doc(true, "", Vec::new());
-        };
-        if conv.rows_pending {
-            return refuse("this conversation's stored rows are still loading — try again in a moment");
+    /// A row that is words or a file: never a deleted row, a control row or a wave card.
+    fn listed(m: &crate::types::ChatMessage) -> bool {
+        !m.deleted && m.control.is_none() && (!m.content.is_empty() || m.file.is_some())
+    }
+
+    /// Who wrote an incoming row, by the name this device shows for them: the contact in a pair; in a group the contact if they are one, else the name they granted the group, else the pseudonym of their key.
+    fn author_name(&self, place: &Place, m: &crate::types::ChatMessage) -> String {
+        if place.ci.is_some() {
+            return place.name.clone();
         }
-        // The newest `count` rows that are words (a wave card or a deleted row has none), oldest first.
-        let mut rows: Vec<&crate::types::ChatMessage> = conv.messages.iter().filter(|m| !m.deleted && !m.content.is_empty()).collect();
-        let skip = rows.len().saturating_sub(count as usize);
-        rows.drain(..skip);
-        let items = rows
-            .into_iter()
-            .map(|m| (ROW_SECTION, vec![f("time", VsfType::e(vsf::types::EtType::e6(m.timestamp))), f("out", uint(m.is_outgoing as u64)), f("delivered", uint(m.delivered as u64)), f("text", VsfType::x(m.content.clone()))]))
+        let Some(party) = m.author else {
+            return String::new();
+        };
+        if let Some(c) = self.contacts.iter().find(|c| !c.is_sibling && c.handle_hash == party) {
+            return c.display_name();
+        }
+        let granted = self.molecule_rosters.iter().find(|(g, _)| place.id == Some(crate::types::friendship::FriendshipId(g.0))).and_then(|(_, r)| r.members.get(&party)).map(|m| m.name.clone()).unwrap_or_default();
+        if granted.is_empty() {
+            crate::network::fgtw::fleet::keyed_pseudonym(&party)
+        } else {
+            granted
+        }
+    }
+
+    fn cmd_conversations(&self) -> Vec<u8> {
+        let items = self
+            .places()
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let conv = p.id.and_then(|id| self.conv_by_id(id));
+                let mut fields = vec![
+                    f("index", uint(i as u64)),
+                    f("name", VsfType::x(p.name.clone())),
+                    f("group", uint(p.ci.is_none() as u64)),
+                    f("sibling", uint(p.sibling as u64)),
+                    f("people", uint(p.people as u64)),
+                    f("unread", uint(conv.map_or(0, |v| v.unread_count) as u64)),
+                ];
+                // The newest row a person would read; absent for a conversation with none loaded.
+                if let Some(m) = conv.and_then(|v| v.messages.iter().rev().find(|m| Self::listed(m))) {
+                    fields.push(f("last", stamp(m.timestamp)));
+                }
+                (PLACE_SECTION, fields)
+            })
             .collect();
         reply_doc(true, "", items)
+    }
+
+    /// The rows of one conversation, or of every conversation when none is named, oldest first.
+    /// With no time bound the newest 20 answer unless `count` says otherwise; with a bound every row inside it answers unless `count` says otherwise.
+    fn cmd_messages(&self, to: Option<&str>, index: Option<u64>, count: Option<u64>, since: Option<i64>, until: Option<i64>) -> Vec<u8> {
+        let places = self.places();
+        let one = if to.is_none() && index.is_none() {
+            None
+        } else {
+            match Self::place_at(&places, index, to) {
+                Ok(i) => Some(i),
+                Err(e) => return refuse(&e),
+            }
+        };
+        let mut loading = 0u64;
+        let mut rows: Vec<(usize, &crate::types::ChatMessage)> = Vec::new();
+        for (pi, place) in places.iter().enumerate() {
+            if one.is_some_and(|o| o != pi) {
+                continue;
+            }
+            let Some(id) = place.id else {
+                if one.is_some() {
+                    return refuse("not attested yet");
+                }
+                continue;
+            };
+            let Some(conv) = self.conv_by_id(id) else {
+                continue;
+            };
+            if conv.rows_pending {
+                if one.is_some() {
+                    return refuse("this conversation's stored rows are still loading — try again in a moment");
+                }
+                loading += 1;
+                continue;
+            }
+            rows.extend(conv.messages.iter().filter(|m| Self::listed(m) && since.map_or(true, |s| m.timestamp >= s) && until.map_or(true, |u| m.timestamp < u)).map(|m| (pi, m)));
+        }
+        // Each conversation is already oldest first; several together are put in one order by their stamps.
+        if one.is_none() {
+            rows.sort_by_key(|(_, m)| m.timestamp);
+        }
+        let most = count.or((since.is_none() && until.is_none()).then_some(20));
+        if let Some(most) = most {
+            // WHY the comparison: `count` is the asker's number and may be more than there are rows; the newest `most` are kept.
+            if rows.len() as u64 > most {
+                rows.drain(..rows.len() - most as usize);
+            }
+        }
+        let items = rows
+            .into_iter()
+            .map(|(pi, m)| {
+                let mut fields = vec![f("time", stamp(m.timestamp)), f("out", uint(m.is_outgoing as u64)), f("delivered", uint(m.delivered as u64)), f("conv", VsfType::x(places[pi].name.clone())), f("text", VsfType::x(m.content.clone()))];
+                if !m.is_outgoing {
+                    fields.push(f("author", VsfType::x(self.author_name(&places[pi], m))));
+                }
+                if let Some(file) = &m.file {
+                    fields.push(f("file", VsfType::x(file.name.clone())));
+                    fields.push(f("size", uint(file.size)));
+                }
+                (ROW_SECTION, fields)
+            })
+            .collect();
+        let msg = if loading > 0 { format!("{loading} conversation(s) are still loading their stored rows and are left out") } else { String::new() };
+        reply_doc(true, &msg, items)
     }
 }
 
 impl PhotonApp {
 
     #[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
-    fn cmd_send(&mut self, to: Option<&str>, text: Option<&str>) -> Vec<u8> {
-        let ci = match self.core.contact_named(to) {
-            Ok(ci) => ci,
+    fn cmd_send(&mut self, to: Option<&str>, index: Option<u64>, text: Option<&str>) -> Vec<u8> {
+        let places = self.core.places();
+        let pi = match super::app_core::Core::place_at(&places, index, to) {
+            Ok(pi) => pi,
             Err(e) => return refuse(&e),
         };
         let Some(text) = text.filter(|t| !t.is_empty()) else {
@@ -262,15 +439,18 @@ impl PhotonApp {
         if matches!(self.state, AppState::Launch(_)) {
             return refuse("not attested yet");
         }
-        // A new friend has only the bond (docs/conversations.md D8, "adding a friend creates the bond only"): the pair conversation is founded when someone taps Message. A send IS that tap — without it the row stays held forever for lack of a conversation chain. Founding waits for the bond itself if the key exchange is still running (found_when_bonded).
-        if self.core.contacts[ci].friendship_id.is_none() && !self.core.contacts[ci].is_sibling {
-            self.core.found_pair_conversation(ci);
+        let name = places[pi].name.clone();
+        let mut key_ready = true;
+        if let Some(ci) = places[pi].ci {
+            // A new friend has only the bond (docs/conversations.md D8, "adding a friend creates the bond only"): the pair conversation is founded when someone taps Message. A send IS that tap — without it the row stays held forever for lack of a conversation chain. Founding waits for the bond itself if the key exchange is still running (found_when_bonded).
+            if self.core.contacts[ci].friendship_id.is_none() && !self.core.contacts[ci].is_sibling {
+                self.core.found_pair_conversation(ci);
+            }
+            key_ready = self.core.contacts[ci].clutch_state == crate::types::ClutchState::Complete && self.core.contacts[ci].friendship_id.is_some();
         }
-        let Some(id) = self.core.our_party_id(&self.core.contacts[ci]).map(|us| self.core.contacts[ci].conversation(&us).id()) else {
+        let Some(id) = places[pi].id else {
             return refuse("not attested yet");
         };
-        let name = self.core.contacts[ci].display_name();
-        let key_ready = self.core.contacts[ci].clutch_state == crate::types::ClutchState::Complete && self.core.contacts[ci].friendship_id.is_some();
         if !self.core.send_row(id, text, None, None, Vec::new()) {
             return refuse("the send was refused");
         }
@@ -294,10 +474,38 @@ mod tests {
     }
 
     #[test]
+    fn an_index_and_a_time_range_are_typed_fields() {
+        let doc = build_ask(verb::MESSAGES, Ask { index: Some(3), since: Some(-5), until: Some(1 << 40), ..Ask::default() }).unwrap();
+        let r = decode_request(&doc).unwrap();
+        assert_eq!((r.index, r.since, r.until), (Some(3), Some(-5), Some(1 << 40)));
+        assert!(r.to.is_none(), "a number never rides in the name");
+    }
+
+    #[test]
+    fn a_conversation_is_found_by_index_or_by_one_exact_name() {
+        use crate::ui::photon_app::app_core::Core;
+        let place = |name: &str| Place { id: None, name: name.to_string(), ci: None, sibling: false, people: 0 };
+        let places = [place("Bob"), place("climbing"), place("bob")];
+        assert_eq!(Core::place_at(&places, Some(1), None), Ok(1));
+        assert!(Core::place_at(&places, Some(3), None).is_err());
+        assert_eq!(Core::place_at(&places, None, Some("Climbing")), Ok(1));
+        assert!(Core::place_at(&places, None, Some("bob")).is_err(), "two share the name");
+        assert!(Core::place_at(&places, None, Some("1")).is_err(), "digits in a name are a name");
+        assert!(Core::place_at(&places, None, None).is_err());
+    }
+
+    #[test]
+    fn status_says_whether_the_answerer_has_a_window() {
+        let with = parse_reply(&reply_head(true, "ready", vec![f("headless", uint(1))], Vec::new())).unwrap();
+        let without = parse_reply(&reply_doc(true, "ready", Vec::new())).unwrap();
+        assert!(with.headless && !without.headless);
+    }
+
+    #[test]
     fn absent_fields_stay_absent() {
         let r = decode_request(&build_request(verb::STATUS, None, None, None).unwrap()).unwrap();
         assert_eq!(r.verb, Some(verb::STATUS));
-        assert!(r.to.is_none() && r.text.is_none() && r.count.is_none());
+        assert!(r.to.is_none() && r.index.is_none() && r.text.is_none() && r.count.is_none() && r.since.is_none() && r.until.is_none());
     }
 
     #[test]
@@ -340,21 +548,21 @@ mod tests {
     fn an_unknown_verb_decodes_but_matches_no_command() {
         let r = decode_request(&build_request(999, None, None, None).unwrap()).unwrap();
         assert_eq!(r.verb, Some(999));
-        let known = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND];
+        let known = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::CONVERSATIONS];
         assert!(!known.contains(&999));
     }
 
     #[test]
     fn verb_numbers_are_unique_and_stable() {
         // The numbers are the wire contract (docs/headless-cli.md): changing one changes what a command means.
-        let v = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND];
-        assert_eq!(v, [1, 2, 3, 4]);
+        let v = [verb::STATUS, verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::CONVERSATIONS];
+        assert_eq!(v, [1, 2, 3, 4, 8]);
     }
 
     #[test]
     fn with_remote_control_off_only_status_answers() {
         assert!(switch_allows(Some(verb::STATUS), false).is_ok());
-        for v in [verb::CONTACTS, verb::MESSAGES, verb::SEND, 5, 6, 7, 999] {
+        for v in [verb::CONTACTS, verb::MESSAGES, verb::SEND, verb::CONVERSATIONS, 5, 6, 7, 999] {
             assert!(switch_allows(Some(v), false).is_err());
             assert!(switch_allows(Some(v), true).is_ok());
         }
