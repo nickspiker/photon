@@ -555,7 +555,7 @@ impl super::app_core::Core {
     }
 
     /// The rows of one conversation, or of every conversation when none is named, oldest first.
-    /// With no time bound the newest 20 answer unless `count` says otherwise; with a bound every row inside it answers unless `count` says otherwise.
+    /// With no time bound the newest 16 answer unless `count` says otherwise; with a bound every row inside it answers unless `count` says otherwise.
     /// Beside the answer: the head of every answered file row whose head has not been read, with the contact to fetch it from where the conversation is a pair.
     fn cmd_messages(&self, to: Option<&str>, index: Option<u64>, count: Option<u64>, since: Option<i64>, until: Option<i64>, files: bool) -> (Vec<u8>, Vec<([u8; 32], [u8; 32])>) {
         let places = self.places();
@@ -595,7 +595,7 @@ impl super::app_core::Core {
         if one.is_none() {
             rows.sort_by_key(|(_, m)| m.timestamp);
         }
-        let most = count.or((since.is_none() && until.is_none()).then_some(20));
+        let most = count.or((since.is_none() && until.is_none()).then_some(1 << 4));
         if let Some(most) = most {
             // WHY the comparison: `count` is the asker's number and may be more than there are rows; the newest `most` are kept.
             if rows.len() as u64 > most {

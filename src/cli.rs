@@ -9,9 +9,12 @@ use crate::ui::photon_app::headless_api::{build_ask, build_request, parse_reply,
 use crate::ui::photon_app::view_api as view;
 use std::time::Duration;
 
+/// Seconds a command waits for Photon's answer.
+const WAIT: u64 = 1 << 3;
+
 fn usage() -> ! {
     eprintln!(
-        "usage: photon-cli <command>\n  status                      is Photon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  conversations               every conversation, pairs and groups (index, name, people, unread, newest photon)\n  messages <conversation> [count] [when]\n                              the photons of one conversation: the newest 20, or the newest [count], or all in a time range\n  photons [count] [when]      the same across every conversation, in time order\n  files [<conversation>] [count] [when]\n                              only the rows that are files; for one conversation each is numbered, 0 the newest\n  save <conversation> [n] [--as wav|vsf]\n                              save file n of that conversation (0, the newest, when not given) to Downloads;\n                              a wave recording is exported as WAV, or as VSF with --as vsf\n  read <conversation>         mark a conversation read\n  [when] is one of:  --today   --yesterday   --hours N (the last N hours)\n                     --days N (from the start of the day N days back; 0 is today)\n                     --days N --to-days M (up to the start of the day M days back; --yesterday is --days 1 --to-days 0)\n  send <conversation> <text...>   send a photon\n  send <conversation> --file <path> [text...]\n                              send a file as it is, and the words after it if there are any\n  view                        what the window shows: the screen, its size, the scale, the open pane's scroll\n  show list | show conversation <conversation> | show settings <page>\n                              open that screen in the window\n  scale <percent>             zoom the window's contents (12.5 to 300)\n  window <w> <h> [<x> <y>]    size the window in pixels, and place its corner when x and y are given\n  scroll <pixels> | top | end scroll the open pane to that offset\n  frame [hits]                the window as just drawn (or which element owns each pixel), a VSF image on standard output\n  stop                        stop a Photon that has no window (keeps the attested session; the vault is untouched)\n  devices                     the devices of your fleet, as the running Photon knows them\n  on <device> offers          what that device lets a sibling ask of it\n  on <device> log             its log, whole, on standard output (redirect it; photonlog reads it)\n  on <device> run <command>   run a command in its shell; the output comes back when the command ends\n  on <device> reset           end its shell and whatever runs in it\n  on <device> restart         restart Photon there (a ferros device restarts itself)\n  on <device> console|facts|screen|sources   what a ferros device says of itself, each a VSF document on standard output\n  on <device> stow <capsule>  hand a ferros device a kist's capsule; done once its stower has stowed it\n  --fresh                     with on: drop the session with that device and open another (a request whose answer never came)\nEverything but status needs remote control on (Photon, Security page); on <device> run and reset also need that device's remote shell on (the same page, there). Attesting and adding a contact are done in Photon's window, never here: no command takes a handle.\n<conversation> is its index in `conversations` (a pair's index is its contact's) or its exact name; <device> is its name, the start of its name, or the start of its key. Every command is answered by the running Photon, with a window or without; devices and on need remote control on at both ends. PHOTON_DATA_DIR selects the Photon."
+        "usage: photon-cli <command>\n  status                      is Photon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  conversations               every conversation, pairs and groups (index, name, people, unread, newest photon)\n  messages <conversation> [count] [when]\n                              the photons of one conversation: the newest 16, or the newest [count], or all in a time range\n  photons [count] [when]      the same across every conversation, in time order\n  files [<conversation>] [count] [when]\n                              only the rows that are files; for one conversation each is numbered, 0 the newest\n  save <conversation> [n] [--as wav|vsf]\n                              save file n of that conversation (0, the newest, when not given) to Downloads;\n                              a wave recording is exported as WAV, or as VSF with --as vsf\n  read <conversation>         mark a conversation read\n  [when] is one of:  --today   --yesterday   --hours N (the last N hours)\n                     --days N (from the start of the day N days back; 0 is today)\n                     --days N --to-days M (up to the start of the day M days back; --yesterday is --days 1 --to-days 0)\n  send <conversation> <text...>   send a photon\n  send <conversation> --file <path> [text...]\n                              send a file as it is, and the words after it if there are any\n  view                        what the window shows: the screen, its size, the scale, the open pane's scroll\n  show list | show conversation <conversation> | show settings <page>\n                              open that screen in the window\n  scale <ratio>               zoom the window's contents: 1 is the natural size (0.125 to 3)\n  window <w> <h> [<x> <y>]    size the window in pixels, and place its corner when x and y are given\n  scroll <pixels> | top | end scroll the open pane to that offset\n  frame [hits]                the window as just drawn (or which element owns each pixel), a VSF image on standard output\n  stop                        stop a Photon that has no window (keeps the attested session; the vault is untouched)\n  devices                     the devices of your fleet, as the running Photon knows them\n  on <device> offers          what that device lets a sibling ask of it\n  on <device> log             its log, whole, on standard output (redirect it; photonlog reads it)\n  on <device> run <command>   run a command in its shell; the output comes back when the command ends\n  on <device> reset           end its shell and whatever runs in it\n  on <device> restart         restart Photon there (a ferros device restarts itself)\n  on <device> console|facts|screen|sources   what a ferros device says of itself, each a VSF document on standard output\n  on <device> stow <capsule>  hand a ferros device a kist's capsule; done once its stower has stowed it\n  --fresh                     with on: drop the session with that device and open another (a request whose answer never came)\nEverything but status needs remote control on (Photon, Security page); on <device> run and reset also need that device's remote shell on (the same page, there). Attesting and adding a contact are done in Photon's window, never here: no command takes a handle.\n<conversation> is its index in `conversations` (a pair's index is its contact's) or its exact name; <device> is its name, the start of its name, or the start of its key. Every command is answered by the running Photon, with a window or without; devices and on need remote control on at both ends. PHOTON_DATA_DIR selects the Photon."
     );
     std::process::exit(2)
 }
@@ -20,7 +23,7 @@ fn usage() -> ! {
 fn stop() -> ! {
     let dir = crate::storage::photon_config_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let probe = build_request(verb::STATUS, None, None, None).unwrap_or_default();
-    let Some(answer) = crate::platform::control::request_command(&dir, &probe, Duration::from_secs(5)) else {
+    let Some(answer) = crate::platform::control::request_command(&dir, &probe, Duration::from_secs(WAIT)) else {
         eprintln!("photon-cli: no Photon answered for {} — nothing to stop", dir.display());
         std::process::exit(1)
     };
@@ -33,8 +36,8 @@ fn stop() -> ! {
         std::process::exit(1)
     }
     // The socket goes with the process; wait for the daemon to let go of it.
-    for _ in 0..40 {
-        std::thread::sleep(Duration::from_millis(250));
+    for _ in 0..1 << 5 {
+        std::thread::sleep(Duration::from_millis(1 << 8));
         if crate::platform::control::request_command(&dir, &probe, Duration::from_secs(1)).is_none() {
             println!("stopped");
             std::process::exit(0)
@@ -62,7 +65,7 @@ fn door(request: Result<Vec<u8>, fgtw::bridge::Refusal>, wait: u64) -> Vec<u8> {
 
 /// The fleet's devices, as the running Photon knows them.
 fn devices() -> Vec<fgtw::bridge::Device> {
-    match fgtw::bridge::devices_read(&door(fgtw::bridge::devices_ask(), 5)) {
+    match fgtw::bridge::devices_read(&door(fgtw::bridge::devices_ask(), WAIT)) {
         Ok(Ok(devices)) => devices,
         Ok(Err(why)) => {
             eprintln!("photon-cli: {}", why.words());
@@ -280,59 +283,59 @@ pub fn run(args: Vec<String>) {
         usage();
     }
     let (request, wait) = match words.as_slice() {
-        ["status"] if since.is_none() && until.is_none() => (build_request(verb::STATUS, None, None, None), 5),
-        ["contacts"] if since.is_none() && until.is_none() => (build_request(verb::CONTACTS, None, None, None), 5),
-        ["conversations"] if since.is_none() && until.is_none() => (build_request(verb::CONVERSATIONS, None, None, None), 5),
-        ["messages", to] => (build_ask(verb::MESSAGES, Ask { since, until, ..place(to) }), 5),
+        ["status"] if since.is_none() && until.is_none() => (build_request(verb::STATUS, None, None, None), WAIT),
+        ["contacts"] if since.is_none() && until.is_none() => (build_request(verb::CONTACTS, None, None, None), WAIT),
+        ["conversations"] if since.is_none() && until.is_none() => (build_request(verb::CONVERSATIONS, None, None, None), WAIT),
+        ["messages", to] => (build_ask(verb::MESSAGES, Ask { since, until, ..place(to) }), WAIT),
         ["messages", to, n] => match n.parse::<u64>() {
-            Ok(n) => (build_ask(verb::MESSAGES, Ask { count: Some(n), since, until, ..place(to) }), 5),
+            Ok(n) => (build_ask(verb::MESSAGES, Ask { count: Some(n), since, until, ..place(to) }), WAIT),
             Err(_) => usage(),
         },
-        ["files"] => (build_ask(verb::MESSAGES, Ask { since, until, files: true, ..Ask::default() }), 5),
+        ["files"] => (build_ask(verb::MESSAGES, Ask { since, until, files: true, ..Ask::default() }), WAIT),
         ["files", w] => match w.parse::<u64>() {
             // One word after `files` that is all digits is a count across every conversation; anything else names a conversation.
-            Ok(n) => (build_ask(verb::MESSAGES, Ask { count: Some(n), since, until, files: true, ..Ask::default() }), 5),
-            Err(_) => (build_ask(verb::MESSAGES, Ask { since, until, files: true, ..place(w) }), 5),
+            Ok(n) => (build_ask(verb::MESSAGES, Ask { count: Some(n), since, until, files: true, ..Ask::default() }), WAIT),
+            Err(_) => (build_ask(verb::MESSAGES, Ask { since, until, files: true, ..place(w) }), WAIT),
         },
         ["files", to, n] => match n.parse::<u64>() {
-            Ok(n) => (build_ask(verb::MESSAGES, Ask { count: Some(n), since, until, files: true, ..place(to) }), 5),
+            Ok(n) => (build_ask(verb::MESSAGES, Ask { count: Some(n), since, until, files: true, ..place(to) }), WAIT),
             Err(_) => usage(),
         },
-        ["read", to] if since.is_none() && until.is_none() => (build_ask(verb::READ, place(to)), 5),
-        ["view"] => (build_ask(verb::VIEW, Ask::default()), 5),
-        ["show", "list"] => (build_ask(verb::SHOW, Ask { screen: Some(view::screen::LIST), ..Ask::default() }), 5),
-        ["show", "conversation", to] => (build_ask(verb::SHOW, Ask { screen: Some(view::screen::CONVERSATION), ..place(to) }), 5),
+        ["read", to] if since.is_none() && until.is_none() => (build_ask(verb::READ, place(to)), WAIT),
+        ["view"] => (build_ask(verb::VIEW, Ask::default()), WAIT),
+        ["show", "list"] => (build_ask(verb::SHOW, Ask { screen: Some(view::screen::LIST), ..Ask::default() }), WAIT),
+        ["show", "conversation", to] => (build_ask(verb::SHOW, Ask { screen: Some(view::screen::CONVERSATION), ..place(to) }), WAIT),
         ["show", "settings", page] => match view::page_number(page) {
-            Some(n) => (build_ask(verb::SHOW, Ask { screen: Some(view::screen::SETTINGS), page: Some(n), ..Ask::default() }), 5),
+            Some(n) => (build_ask(verb::SHOW, Ask { screen: Some(view::screen::SETTINGS), page: Some(n), ..Ask::default() }), WAIT),
             None => {
                 eprintln!("photon-cli: no settings page is called that; the pages are: {}", view::page_words());
                 std::process::exit(2)
             }
         },
-        // A percentage typed at the terminal, sent as 1024ths: Photon says what range it takes.
-        ["scale", pct] => match pct.trim_end_matches('%').parse::<f32>() {
-            Ok(p) if p.is_finite() && p > 0. => (build_ask(verb::SCALE, Ask { scale: Some((p * view::SCALE_ONE as f32 / 100.) as u64), ..Ask::default() }), 5),
+        // A ratio typed at the terminal (1 is the natural size), sent as 1024ths: Photon says what range it takes.
+        ["scale", ratio] => match ratio.parse::<f32>() {
+            Ok(r) if r.is_finite() && r > 0. => (build_ask(verb::SCALE, Ask { scale: Some((r * view::SCALE_ONE as f32) as u64), ..Ask::default() }), WAIT),
             _ => usage(),
         },
         ["window", w, h] => match (w.parse::<u64>(), h.parse::<u64>()) {
-            (Ok(w), Ok(h)) => (build_ask(verb::WINDOW, Ask { width: Some(w), height: Some(h), ..Ask::default() }), 5),
+            (Ok(w), Ok(h)) => (build_ask(verb::WINDOW, Ask { width: Some(w), height: Some(h), ..Ask::default() }), WAIT),
             _ => usage(),
         },
         ["window", w, h, x, y] => match (w.parse::<u64>(), h.parse::<u64>(), x.parse::<i32>(), y.parse::<i32>()) {
-            (Ok(w), Ok(h), Ok(x), Ok(y)) => (build_ask(verb::WINDOW, Ask { width: Some(w), height: Some(h), x: Some(x), y: Some(y), ..Ask::default() }), 5),
+            (Ok(w), Ok(h), Ok(x), Ok(y)) => (build_ask(verb::WINDOW, Ask { width: Some(w), height: Some(h), x: Some(x), y: Some(y), ..Ask::default() }), WAIT),
             _ => usage(),
         },
-        ["scroll", "top"] => (build_ask(verb::SCROLL, Ask { offset: Some(0), ..Ask::default() }), 5),
-        ["scroll", "end"] => (build_ask(verb::SCROLL, Ask { edge: true, ..Ask::default() }), 5),
+        ["scroll", "top"] => (build_ask(verb::SCROLL, Ask { offset: Some(0), ..Ask::default() }), WAIT),
+        ["scroll", "end"] => (build_ask(verb::SCROLL, Ask { edge: true, ..Ask::default() }), WAIT),
         ["scroll", px] => match px.parse::<u64>() {
-            Ok(px) => (build_ask(verb::SCROLL, Ask { offset: Some(px), ..Ask::default() }), 5),
+            Ok(px) => (build_ask(verb::SCROLL, Ask { offset: Some(px), ..Ask::default() }), WAIT),
             Err(_) => usage(),
         },
         ["frame"] => frame(view::layer::FRAME),
         ["frame", "hits"] => frame(view::layer::HITS),
-        ["photons"] => (build_ask(verb::MESSAGES, Ask { since, until, ..Ask::default() }), 5),
+        ["photons"] => (build_ask(verb::MESSAGES, Ask { since, until, ..Ask::default() }), WAIT),
         ["photons", n] => match n.parse::<u64>() {
-            Ok(n) => (build_ask(verb::MESSAGES, Ask { count: Some(n), since, until, ..Ask::default() }), 5),
+            Ok(n) => (build_ask(verb::MESSAGES, Ask { count: Some(n), since, until, ..Ask::default() }), WAIT),
             Err(_) => usage(),
         },
         ["send", to, text @ ..] if (!text.is_empty() || file.is_some()) && since.is_none() && until.is_none() => (build_ask(verb::SEND, Ask { text: (!text.is_empty()).then(|| text.join(" ")).as_deref(), file: file.as_deref(), ..place(to) }), 30),
@@ -482,7 +485,7 @@ fn save(words: &[&str], format: Option<u64>) -> ! {
         }
     };
     // The newest n + 1 file rows, oldest first: the first of them is file n.
-    let listing = ask(build_ask(verb::MESSAGES, Ask { count: Some(n + 1), files: true, ..place(to) }), 5);
+    let listing = ask(build_ask(verb::MESSAGES, Ask { count: Some(n + 1), files: true, ..place(to) }), WAIT);
     let rows: Vec<_> = listing.items.iter().filter(|i| i.name == ROW_SECTION).collect();
     // WHY the comparison: n is typed at the terminal and the conversation may hold fewer files.
     if (rows.len() as u64) < n + 1 {

@@ -39,7 +39,7 @@ One section, `cmd`:
 | `row`, `out` | eagle time and uint, optional | one row by its stamp and its direction, a row's identity (save) |
 | `format` | uint, optional | the export flavour by its place in `ExportFormat::ALL`: 0 WAV, 1 VSF (save) |
 | `screen`, `page` | uint, optional | the screen to open (0 the list, 1 a conversation named by `to` or `index`, 2 settings) and a settings page by its place in `view_api::PAGES` (show) |
-| `scale` | uint, optional | the zoom in 1024ths, 1024 being 100% (scale) |
+| `scale` | uint, optional | the zoom in 1024ths, 1024 being the natural size (scale) |
 | `width`, `height`, `x`, `y` | uint and signed, optional | the window's sides and its corner, in pixels (window) |
 | `offset`, `edge` | uint, optional | the open pane's scroll in pixels, or 1 for its far end (scroll) |
 | `layer` | uint, optional | 0 the frame as drawn, 1 the hit map (frame) |
@@ -76,7 +76,7 @@ Handles never appear in a reply, and contacts cannot be addressed by handle: han
 | `status` | attested?, contact count, what the launch screen is waiting for |
 | `contacts` | `index name clutch online/offline [(your device)] [N unread]`; clutch is `keying`, `keying (proof)` or `keyed` |
 | `conversations` | every conversation of any size: one per contact in contact order (a pair's index is its contact's), then the groups you stand in |
-| `messages <conversation> [n] [when]` | one conversation's photons, each with its time and who wrote it: the newest 20, or the newest `n`, or every one in a time range. `me ✓:` = ours and acknowledged |
+| `messages <conversation> [n] [when]` | one conversation's photons, each with its time and who wrote it: the newest 16, or the newest `n`, or every one in a time range. `me ✓:` = ours and acknowledged |
 | `photons [n] [when]` | the same across every conversation, in time order, each line naming its conversation. A conversation whose stored rows are still loading is left out, and the answer says how many were |
 | `send <conversation> <text…>` | send a photon to a pair or a group. Founds the pair conversation first if there is none (adding a friend creates only the bond; the window founds it on a Message tap). Says so if the key exchange is not finished |
 | `send <conversation> --file <path> [text…]` | send a file as it is (a picture, anything), then the words if there are any. Photon reads the file itself, with the same reader and size limit a dropped file gets; a file it cannot read or that is too large is refused in words and nothing is sent. A Markdown file goes as the file it is, never as a tuhinga |
@@ -143,7 +143,7 @@ These put the window in a known state and read it back, so a change to how somet
 | `show list` | back to the list from wherever the window is |
 | `show conversation <conversation>` | open that conversation, as a tap on its row does (it is marked read and its people are pinged, as a tap does) |
 | `show settings <page>` | open a settings page: you, fleet, security, recovery, appearance, conversations, wave, beam, notifications, updates, diagnostics, ideas, vault, language, base, about, octopus. A page this device's settings do not list is refused |
-| `scale <percent>` | the window's zoom, 12.5 to 300, saved as a zoom set by hand is |
+| `scale <ratio>` | the window's zoom as a ratio, 1 being the natural size, from 0.125 to 3; saved as a zoom set by hand is |
 | `window <w> <h> [<x> <y>]` | the window's size in pixels, and its corner when given; without a corner it stays where it was last saved. Saved as a drag is. A compositor that places windows itself (Wayland) may keep the place |
 | `scroll <pixels>`, `scroll top`, `scroll end` | the open pane's offset. Past its end is refused with the range |
 | `frame [hits]` | the window as its next frame draws it, written to standard output as the complete VSF file Photon answered with: a `reply` section and an `image` section holding `width`, `height`, `layer` and `data`. For the frame `data` is a `t_u3` tensor `[height, width, 3]` of the display codes handed to the screen (the window's rounded corners are black). For `hits` it is a `t_u4` tensor `[height, width]` naming the element that owns each pixel, 0 for none. Refused to a terminal; a hidden window draws no frame and the command gives up after eight seconds |

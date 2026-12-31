@@ -27,7 +27,7 @@ pub mod layer {
     pub const HITS: u64 = 1;
 }
 
-/// A scale travels as a whole number of 1024ths: 1024 is 100%.
+/// A scale travels as a whole number of 1024ths: 1024 is the natural size, a scale of 1.
 pub const SCALE_ONE: u64 = 1 << 10;
 /// The host's own zoom range (fluor `Viewport::set_zoom`): an eighth to three times.
 #[cfg(unix)]
@@ -119,7 +119,7 @@ impl PhotonApp {
         };
         let wave = if self.wave_screen() { ", under the wave screen" } else { "" };
         let scale = (self.last_ru * SCALE_ONE as f32) as u64;
-        let mut msg = format!("{screen}{wave}; window {w}×{h} px; scale {:.1}%", self.last_ru * 100.);
+        let mut msg = format!("{screen}{wave}; window {w}×{h} px; scale {}", self.last_ru);
         let mut more = vec![f("width", uint(w as u64)), f("height", uint(h as u64)), f("scale", uint(scale))];
         if let Some((at, max)) = self.pane_offset_and_max() {
             msg.push_str(&format!("; scroll {} of {}", at as i64, max as i64));
@@ -197,11 +197,11 @@ impl PhotonApp {
 
     fn view_scale(&mut self, scale: Option<u64>) -> Vec<u8> {
         let Some(q) = scale else {
-            return refuse("scale to what? a percentage");
+            return refuse("scale to what? a ratio, 1 being the natural size");
         };
         // WHY the range: the number is typed at a terminal, and the host holds a zoom past its own range to the nearest end without a word; saying so here is the refusal the person reads.
         if !(SCALE_MIN..=SCALE_MAX).contains(&q) {
-            return refuse("the scale runs from 12.5% to 300%");
+            return refuse("the scale runs from 0.125 to 3");
         }
         let ru = q as f32 / SCALE_ONE as f32;
         // The host's own absolute-zoom request, the one a launch restores the saved zoom thru; and saved as a settled zoom is, since the request marks itself as already on disk.
@@ -209,7 +209,7 @@ impl PhotonApp {
         self.core.save_zoom_setting(ru);
         self.core.mark_dirty();
         crate::logf!("VIEW: the command line set the scale to {}", ru);
-        reply_doc(true, &format!("scale {:.1}%", ru * 100.), Vec::new())
+        reply_doc(true, &format!("scale {ru}"), Vec::new())
     }
 
     fn view_window(&mut self, req: &Request) -> Vec<u8> {
@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn the_scale_range_is_the_hosts() {
-        assert_eq!(SCALE_MIN, 128);
-        assert_eq!(SCALE_MAX, 3072);
+        assert_eq!(SCALE_MIN, 1 << 7);
+        assert_eq!(SCALE_MAX, 3 << 10);
     }
 }
