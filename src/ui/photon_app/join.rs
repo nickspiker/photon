@@ -155,6 +155,29 @@ impl PhotonApp {
             }
         }
         self.join_step(fgtw::flow::Event::LanHeard { device });
+        if self.join_asking() {
+            self.join_say_how();
+        }
+    }
+
+    /// Whether a device of the fleet heard on this network is one the chain we hold lists as a member that has not declared a Spirix lattice key.
+    /// Every build since the lattice move (v164) declares one at its first launch, and a build from before it cannot read a request signed under that scheme (field 2026-12-31: a v166 phone's request reached a phone from before v164 twice and was dropped unread, with nothing said on either screen).
+    /// No chain held, or a device the chain does not list, is not called old.
+    fn join_old_sponsor(&self) -> bool {
+        let Some(chain) = self.join_roots.and_then(|r| crate::network::fgtw::fleet::held_chain(&r.handle_proof)) else { return false };
+        let Ok(members) = chain.fold() else { return false };
+        self.add_join_sponsors.iter().any(|(k, _)| members.contains(k) && chain.declared_mask(k) & (1 << fgtw::fleet::scheme::FN_DSA_512_SPIRIX) == 0)
+    }
+
+    /// The line under the join's question while the request is out: how to finish, or that the device heard here must be updated first.
+    fn join_say_how(&mut self) {
+        let old = self.join_old_sponsor();
+        let msg = if old { fgtw::text::Msg::JoinOldDevice } else { fgtw::text::Msg::AddFromSignedIn };
+        let line = tr(msg).into_owned();
+        if old && self.add_join_status != line {
+            crate::log("JOIN: a device of the fleet heard on this network has not moved to the new lattice key (a build from before v164), so it cannot read our request; the person is told to update it");
+        }
+        self.add_join_status = line;
     }
 
     fn join_carry(&mut self, acts: Vec<Do>) {
@@ -334,7 +357,7 @@ impl PhotonApp {
                 self.enter(LaunchState::Error(tr(Msg::IdentityOccupied).into_owned()));
                 self.refocus_handle_select_all();
             }
-            JoinNote::Asking => self.add_join_status = tr(fgtw::text::Msg::AddFromSignedIn).into_owned(),
+            JoinNote::Asking => self.join_say_how(),
             JoinNote::Unheard => crate::log("JOIN: no device of the fleet heard on this network; the request goes to fgtw.org, the last rung"),
             JoinNote::Owned => {
                 crate::log("JOIN: fgtw.org says this device belongs to another identity's fleet");

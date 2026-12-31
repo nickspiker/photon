@@ -3626,6 +3626,7 @@ impl FluorApp<Px> for PhotonApp {
                 // Field 2026-12-31: a phone from before v164 could not read a v166 phone's request, held no candidate, and three taps each vibrated and left no line saying why nothing was added.
                 if let Some(v) = self.add_view.as_ref().filter(|v| v.adding.is_none()) {
                     crate::logf!("NFC: the tapped secret {} matched none of the {} request(s) held: nothing added", hex::encode(&s[..4]), v.rows.len());
+                    self.core.say(tr(fgtw::text::Msg::TapNoRequest).into_owned());
                 }
                 { needs_redraw = true; self.core.note_redraw(); }
             }
