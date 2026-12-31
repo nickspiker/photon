@@ -1080,6 +1080,11 @@ impl PhotonApp {
     pub(super) fn drain_wave_export(&mut self) -> bool {
         let Some(res) = self.wave_export_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
         self.wave_export_rx = None;
+        // A `photon-cli save` that asked for this export is waiting on its connection for exactly this.
+        #[cfg(all(unix, not(any(target_os = "android", target_os = "ferros"))))]
+        if let Some(mut stream) = crate::platform::control::take_held_reply() {
+            crate::log_err!(std::io::Write::write_all(&mut stream, &super::headless_api::export_reply(&res)), "HEADLESS: the export's reply");
+        }
         self.core.say(match res {
             Some(dest) => tr(Msg::SavedTo(&dest)).into_owned(),
             None => tr(Msg::SaveFailed).into_owned(),

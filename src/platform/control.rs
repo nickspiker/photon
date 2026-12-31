@@ -112,6 +112,28 @@ pub fn take_signs() -> Vec<PendingCommand> {
     SIGNS.lock().unwrap().drain(..).collect()
 }
 
+/// The connection of one command whose answer comes later (a wave export decodes on its own thread): held here until the work reports, then answered and closed.
+#[cfg(unix)]
+static HELD_REPLY: std::sync::Mutex<Option<std::os::unix::net::UnixStream>> = std::sync::Mutex::new(None);
+
+/// Hold a command's connection for its later answer. One at a time: the caller refuses a second while one is held (`reply_held`).
+#[cfg(unix)]
+pub fn hold_reply(stream: std::os::unix::net::UnixStream) {
+    *HELD_REPLY.lock().unwrap() = Some(stream);
+}
+
+/// Is a command waiting on its later answer?
+#[cfg(unix)]
+pub fn reply_held() -> bool {
+    HELD_REPLY.lock().unwrap().is_some()
+}
+
+/// The held connection, taken to be answered.
+#[cfg(unix)]
+pub fn take_held_reply() -> Option<std::os::unix::net::UnixStream> {
+    HELD_REPLY.lock().unwrap().take()
+}
+
 /// The headless pump announces itself.
 pub fn serve_commands() {
     HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);

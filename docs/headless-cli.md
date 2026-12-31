@@ -28,13 +28,16 @@ One section, `cmd`:
 
 | field | type | meaning |
 |---|---|---|
-| `verb` | uint | the command: 1 status, 2 contacts, 3 messages, 4 send, 8 conversations (5, 6 and 7 were login, confirm and contact-add, retired 2026-12-08 and never reused) |
+| `verb` | uint | the command: 1 status, 2 contacts, 3 messages, 4 send, 8 conversations, 9 save, 10 read (5, 6 and 7 were login, confirm and contact-add, retired 2026-12-08 and never reused) |
 | `to` | text, optional | a conversation by its exact name, case ignored; never digits standing for an index |
 | `index` | uint, optional | a conversation by its place in the `conversations` list |
 | `text` | text, optional | a photon's words (send); never a handle |
 | `file` | text, optional | the whole path of a file on this computer to send (send) |
 | `count` | uint, optional | the most rows to return, newest kept |
 | `since`, `until` | eagle time, optional | rows at or after `since` and before `until` |
+| `files` | uint, optional | 1 = only the rows that are files (messages) |
+| `row`, `out` | eagle time and uint, optional | one row by its stamp and its direction, a row's identity (save) |
+| `format` | uint, optional | the export flavour by its place in `ExportFormat::ALL`: 0 WAV, 1 VSF (save) |
 
 Until 2026-12-30 an index rode in `to` as digits and Photon parsed it back out; that reader is gone, so a photon-cli older than the Photon it asks can address by name only.
 
@@ -72,12 +75,15 @@ Handles never appear in a reply, and contacts cannot be addressed by handle: han
 | `photons [n] [when]` | the same across every conversation, in time order, each line naming its conversation. A conversation whose stored rows are still loading is left out, and the answer says how many were |
 | `send <conversation> <text…>` | send a photon to a pair or a group. Founds the pair conversation first if there is none (adding a friend creates only the bond; the window founds it on a Message tap). Says so if the key exchange is not finished |
 | `send <conversation> --file <path> [text…]` | send a file as it is (a picture, anything), then the words if there are any. Photon reads the file itself, with the same reader and size limit a dropped file gets; a file it cannot read or that is too large is refused in words and nothing is sent. A Markdown file goes as the file it is, never as a tuhinga |
+| `files [<conversation>] [n] [when]` | only the rows that are files. For one conversation each line is numbered, 0 the newest |
+| `save <conversation> [n] [--as wav\|vsf]` | save file `n` of that conversation (the newest when not given) to Downloads, by the window's own Save: the answer is where it landed. A kept wave recording is exported by the window's own Export, WAV unless `--as vsf`, and the command waits for the decode. A file not on this device is asked for from the devices that hold it and the answer says to try again. On macOS the save panel opens in the window, as it does for the Save pill |
+| `read <conversation>` | mark a conversation read, as opening it does |
 | `stop` | stop a Photon that has no window (the lifeline's `yield` handshake). Keeps the attested session; the handle and vault are untouched. Refused when the Photon that answers has a window |
 
 `[when]` is `--today`, `--yesterday`, `--hours N` (the last N hours), `--days N` (from the start of the local day N days back; 0 is today), or `--days N --to-days M` (up to the start of the day M days back). Days are counted, never typed as dates: a date in text is a format this codebase does not read.
 
 Each line starts at the margin with the row's local time and the clock's offset (`2026-12-31 07:52-08:00`). A photon's line breaks are kept and every line after the first is indented, so nothing a contact wrote can pass for a row of its own; every other control character is shown as its escape.
-A row that is a wave card or a deleted row is never listed, nor the parts of a wave the window never shows as rows (its envelope, its kept beam video); a kept wave recording is listed as one. A file row is listed by what it is (picture, sound, document…), its name where it travels with one, its pixels and its size; fetching the file is not built.
+A wave's card is listed with how long it ran or how it ended. A deleted row is never listed, nor the parts of a wave the window never shows as rows (its envelope, its kept beam video); a kept wave recording is listed as one. A file row is listed by what it is (picture, sound, document…), its name where it travels with one, its pixels and its size; fetching the file is not built.
 In `conversations` one of your own devices shows the start of its key, which tells two machines of one name apart; a name two conversations share is addressed by index.
 
 ### The switch, and attesting
@@ -125,7 +131,8 @@ Two live pairs on the real network (2026-12-06): alice↔bob (existing conversat
 ## Not done
 
 - Separate grants for reading, sending and working devices: one switch, device remote control, covers all three today.
-- Fetching a file someone sent.
+- Replying to, editing, reacting to or deleting a row; starting or answering a wave; a group's membership and title; settings. The window does all of these and the command line none (owner, 2026-12-31: everything the window does, device bind and unbind aside, is to come).
+- Saving anywhere but Downloads, and saving a wave's beam video.
 - Reading a row's reactions, edits and replies as such.
 - The window answering has never been run between two people as of this writing (2026-12-30).
 - Joining an existing handle from a new device (the `KnownHandle` launch state).

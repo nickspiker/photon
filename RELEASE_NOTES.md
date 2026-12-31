@@ -6,6 +6,8 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- **Save a file or a wave from the command line.** `photon-cli files <conversation>` lists a conversation's files, and `photon-cli save <conversation> [n]` saves one to Downloads; a wave recording is exported as WAV, or as VSF with `--as vsf`. `photon-cli read <conversation>` marks one read, and a wave now shows in the listings with how long it ran.
+- **A wave export that cannot finish says so.** Exporting a wave could end with no file and no word. Every way it can stop now shows that the save failed and writes the reason to the log.
 
 ## v166
 - **A tuhinga you send can be opened.** A Markdown file sent as a tuhinga arrived as a row with no preview and nothing to tap. It is now a tile showing its first words, and a tap opens it in the reader.
