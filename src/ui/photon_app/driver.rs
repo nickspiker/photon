@@ -3623,6 +3623,10 @@ impl FluorApp<Px> for PhotonApp {
             if let Some(s) = tapped {
                 crate::logf!("NFC: tap read secret {}: handed to the add flow", hex::encode(&s[..4]));
                 self.add_step(fgtw::flow::Event::NfcRead { secret: s });
+                // Field 2026-12-31: a phone from before v164 could not read a v166 phone's request, held no candidate, and three taps each vibrated and left no line saying why nothing was added.
+                if let Some(v) = self.add_view.as_ref().filter(|v| v.adding.is_none()) {
+                    crate::logf!("NFC: the tapped secret {} matched none of the {} request(s) held: nothing added", hex::encode(&s[..4]), v.rows.len());
+                }
                 { needs_redraw = true; self.core.note_redraw(); }
             }
         }
