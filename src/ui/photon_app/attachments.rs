@@ -984,7 +984,12 @@ impl PhotonApp {
 
     /// EXPORT a kept wave in `fmt` (wave/export.rs): the vault read and the decode run on a worker — an hour of audio decodes for seconds and the UI thread never touches the vault — then the file goes where Save puts files (Downloads; on Android the public Downloads/Photon). The result toasts from the tick drain.
     pub(super) fn wave_export_start(&mut self, conv: crate::types::ConversationId, ts: i64, fmt: crate::wave::export::ExportFormat) {
-        let Some(seed) = self.core.messenger_root() else { return };
+        // Every way out of here says why in the log (field 2026-12-31: an export left no file and no line; five of these returns were silent).
+        crate::logf!("WAVE: export asked ({})", fmt.label());
+        let Some(seed) = self.core.messenger_root() else {
+            crate::log("WAVE: export stopped — no messenger root");
+            return;
+        };
         let rec = self.core.conv_by_id(conv).and_then(|v| {
             v.messages
                 .iter()
@@ -992,7 +997,11 @@ impl PhotonApp {
                 .find(|m| m.is_wave_recording())
                 .and_then(|m| m.file_parts().map(|(h, _, _)| h))
         });
-        let Some(hash) = rec else { return };
+        let Some(hash) = rec else {
+            crate::log("WAVE: export stopped — this wave has no kept recording row in its conversation");
+            self.core.say(tr(Msg::SaveFailed).into_owned());
+            return;
+        };
         // The file is named for the conversation: the person in a pair, the group's title in a group (export in a group used to do nothing — it asked for a pair's contact).
         let who = match self.core.pair_contact_of(conv) {
             Some(ci) => self.core.contacts[ci].display_name(),
@@ -1003,19 +1012,32 @@ impl PhotonApp {
         #[cfg(target_os = "ferros")]
         let dir: std::path::PathBuf = return;
         #[cfg(not(any(target_os = "android", target_os = "ferros")))]
-        let Some(dir) = dirs::download_dir() else { return };
+        let Some(dir) = dirs::download_dir() else {
+            crate::log("WAVE: export stopped — this computer names no Downloads directory");
+            self.core.say(tr(Msg::SaveFailed).into_owned());
+            return;
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.core.event_proxy.clone();
         self.core.say(tr(Msg::ExportingWave).into_owned());
         crate::log_err!(std::thread::Builder::new().name("wave-export".into()).spawn(move || {
             let out = (|| {
-                let blob = crate::storage::blob_load(&seed, &hash)?;
+                let Some(blob) = crate::storage::blob_load(&seed, &hash) else {
+                    crate::log("WAVE: export failed — the recording is not held on this device");
+                    return None;
+                };
                 crate::log_err!(std::fs::create_dir_all(&dir), "the wave export directory creation");
                 let start = blob.get(13..21).and_then(|b| b.try_into().ok()).map(i64::from_le_bytes).unwrap_or(ts);
                 let name = crate::wave::export::file_name(start, &who, fmt);
                 let path = dir.join(&name);
                 // The one sanctioned Downloads writer opens the file; the export only fills it.
-                let mut file = std::fs::File::create(&path).ok()?;
+                let mut file = match std::fs::File::create(&path) {
+                    Ok(file) => file,
+                    Err(e) => {
+                        crate::logf!("WAVE: export failed — {} could not be made: {}", name, e);
+                        return None;
+                    }
+                };
                 match crate::wave::export::export_to(&blob, fmt, &mut file) {
                     Ok(frames) => crate::logf!("WAVE: exported {} ({} frames, {})", name, frames, fmt.label()),
                     Err(e) => {
