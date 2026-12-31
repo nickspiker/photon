@@ -9,6 +9,9 @@ use fgtw::security::{Act, Do, Facts, Other, Phase, Row, Status, Tone};
 
 /// The settings pill slot of the shared rows' first; the rows run on from it in [`fgtw::security::rows`]'s order. Below it: 4 kill, 5 the shell switch, 6 "Copy, then release".
 pub(super) const SECURITY_ROW_SLOT0: HitId = 1 << 3;
+/// The remote shell switch's slot. It must sit under the shared rows' slots: at 8 it was row 0, so a press on the switch was a press on Lock (found 2026-12-31).
+pub(super) const SECURITY_SHELL_SLOT: HitId = 3;
+const _: () = assert!(SECURITY_SHELL_SLOT < SECURITY_ROW_SLOT0);
 
 /// A row's colour: the destructiveness ramp, least to most (green, yellow, orange, red).
 pub(super) fn tone_fill(tone: Tone) -> (u32, u32) {

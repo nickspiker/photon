@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- The remote shell switch works: a press on it was taken as a press on Lock, so it locked the device and never turned the shell on.
 - **Save a file or a wave from the command line.** `photon-cli files <conversation>` lists a conversation's files, and `photon-cli save <conversation> [n]` saves one to Downloads; a wave recording is exported as WAV, or as VSF with `--as vsf`. `photon-cli read <conversation>` marks one read, and a wave now shows in the listings with how long it ran.
 - **A wave export that cannot finish says so.** Exporting a wave could end with no file and no word. Every way it can stop now shows that the save failed and writes the reason to the log.
 

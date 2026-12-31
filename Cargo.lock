@@ -6857,7 +6857,6 @@ name = "spirix"
 version = "0.3.0"
 dependencies = [
  "num-complex",
- "num-integer",
  "num-traits",
 ]
 

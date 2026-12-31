@@ -6613,7 +6613,7 @@ impl PhotonApp {
                             action(&mut flow, &mut canvas, ctx.text, &mut chrome.hit_test_map,
                                 &tr(fgtw::text::Msg::SecShell { on: self.core.remote_shell }),
                                 &tr(fgtw::text::Msg::SecShellHint),
-                                8, if self.core.remote_shell { *theme::PILL_GREEN } else { *theme::PILL_GREY }, false, self.core.bridge_shell || self.core.remote_shell);
+                                super::security::SECURITY_SHELL_SLOT, if self.core.remote_shell { *theme::PILL_GREEN } else { *theme::PILL_GREY }, false, self.core.bridge_shell || self.core.remote_shell);
                             for name in Self::remote_shells_open(&self.core, self.bridge_fg.as_ref()) {
                                 flow.line(&mut canvas, ctx.text, &tr(fgtw::text::Msg::SecShellOpen(&name)), hspan2, *theme::SEARCH_FOUND_COLOUR, 600);
                             }

@@ -1148,7 +1148,7 @@ impl FluorApp<Px> for PhotonApp {
                             let id = tb.hit_id();
                             self.change_focus(Some(id));
                         }
-                    } else if slot == 8 {
+                    } else if slot == super::security::SECURITY_SHELL_SLOT {
                         // The remote shell (owner 2026-12-30): as the switches beside it, a tap opens the handle gate and the proven handle carries the change.
                         // It turns on only while remote control is on, and off at any time (the pill is drawn disabled otherwise; this is the same test, since a hit map can be stale by a frame).
                         #[cfg(all(unix, not(target_os = "android")))]
