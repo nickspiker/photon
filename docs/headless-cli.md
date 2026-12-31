@@ -25,6 +25,7 @@ One section, `cmd`:
 | `to` | text, optional | a conversation by its exact name, case ignored; never digits standing for an index |
 | `index` | uint, optional | a conversation by its place in the `conversations` list |
 | `text` | text, optional | a photon's words (send); never a handle |
+| `file` | text, optional | the whole path of a file on this computer to send (send) |
 | `count` | uint, optional | the most rows to return, newest kept |
 | `since`, `until` | eagle time, optional | rows at or after `since` and before `until` |
 
@@ -63,6 +64,7 @@ Handles never appear in a reply, and contacts cannot be addressed by handle: han
 | `messages <conversation> [n] [--today \| --hours N]` | one conversation's photons, each with its time and who wrote it: the newest 20, or the newest `n`, or every one since the start of today or since N hours ago. `me ✓:` = ours and acknowledged |
 | `photons [n] [--today \| --hours N]` | the same across every conversation, in time order, each line naming its conversation. A conversation whose stored rows are still loading is left out, and the answer says how many were |
 | `send <conversation> <text…>` | send a photon to a pair or a group. Founds the pair conversation first if there is none (adding a friend creates only the bond; the window founds it on a Message tap). Says so if the key exchange is not finished |
+| `send <conversation> --file <path> [text…]` | send a file as it is (a picture, anything), then the words if there are any. Photon reads the file itself, with the same reader and size limit a dropped file gets; a file it cannot read or that is too large is refused in words and nothing is sent. A Markdown file goes as the file it is, never as a tuhinga |
 | `stop` | stop a Photon that has no window (the lifeline's `yield` handshake). Keeps the attested session; the handle and vault are untouched. Refused when the Photon that answers has a window |
 
 A row that is a wave card or a deleted row is never listed. A file row is listed by its name and size; fetching the file is not built.
@@ -75,7 +77,7 @@ No command takes a handle. `contact-add` took a friend's as a shell argument and
 
 Nobody attests from the CLI. `login` and `confirm` took the handle as a shell argument, which leaves it in shell history and in the process list, and let a new handle be claimed with no screen; they were removed on 2026-12-08. A daemon is attested by a session already live on the machine (attest in Photon's window, then start the daemon) or by auto-attest on reboot.
 
-`<conversation>` is a list index or a case-insensitive exact name (a contact's published name or voca pseudonym, a group's title). A name two conversations share is refused; use the index. Handles are never stored at rest, so they cannot be used to address anyone.
+`<conversation>` is a list index or a case-insensitive exact name (a contact's published name or voca pseudonym, one of your own devices' machine name, a group's title). A name two conversations share is refused; use the index. Handles are never stored at rest, so they cannot be used to address anyone.
 
 ## Contacts are mutual
 
@@ -112,7 +114,7 @@ Two live pairs on the real network (2026-12-06): alice↔bob (existing conversat
 ## Not done
 
 - Separate grants for reading, sending and working devices: one switch, device remote control, covers all three today.
-- Attaching or fetching a file.
+- Fetching a file someone sent.
 - Reading a row's reactions, edits and replies as such.
 - A release package that installs `photon-cli`; `scripts/dev.sh` installs it beside the app.
 - The window answering has never been run between two people as of this writing (2026-12-30).

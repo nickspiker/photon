@@ -8,7 +8,7 @@ use std::time::Duration;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: photon-cli <command>\n  status                      is Photon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  conversations               every conversation, pairs and groups (index, name, people, unread, newest photon)\n  messages <conversation> [count] [--today | --hours N]\n                              the photons of one conversation: the newest 20, or the newest [count], or all since a time\n  photons [count] [--today | --hours N]\n                              the same across every conversation, in time order\n  send <conversation> <text...>   send a photon\n  stop                        stop a Photon that has no window (keeps the attested session; the vault is untouched)\n  devices                     the devices of your fleet, as the running Photon knows them\n  on <device> offers          what that device lets a sibling ask of it\n  on <device> log             its log, whole, on standard output (redirect it; photonlog reads it)\n  on <device> run <command>   run a command in its shell; the output comes back when the command ends\n  on <device> reset           end its shell and whatever runs in it\n  on <device> restart         restart Photon there (a ferros device restarts itself)\n  on <device> console|facts|screen|sources   what a ferros device says of itself, each a VSF document on standard output\n  on <device> stow <capsule>  hand a ferros device a kist's capsule; done once its stower has stowed it\n  --fresh                     with on: drop the session with that device and open another (a request whose answer never came)\nEverything but status needs remote control on (Photon, Security page); on <device> run and reset also need that device's remote shell on (the same page, there). Attesting and adding a contact are done in Photon's window, never here: no command takes a handle.\n<conversation> is its index in `conversations` (a pair's index is its contact's) or its exact name; <device> is its name, the start of its name, or the start of its key. Every command is answered by the running Photon, with a window or without; devices and on need remote control on at both ends. PHOTON_DATA_DIR selects the Photon."
+        "usage: photon-cli <command>\n  status                      is Photon up, attested, how many contacts\n  contacts                    list contacts (index, name, key exchange, online, unread)\n  conversations               every conversation, pairs and groups (index, name, people, unread, newest photon)\n  messages <conversation> [count] [--today | --hours N]\n                              the photons of one conversation: the newest 20, or the newest [count], or all since a time\n  photons [count] [--today | --hours N]\n                              the same across every conversation, in time order\n  send <conversation> <text...>   send a photon\n  send <conversation> --file <path> [text...]\n                              send a file as it is, and the words after it if there are any\n  stop                        stop a Photon that has no window (keeps the attested session; the vault is untouched)\n  devices                     the devices of your fleet, as the running Photon knows them\n  on <device> offers          what that device lets a sibling ask of it\n  on <device> log             its log, whole, on standard output (redirect it; photonlog reads it)\n  on <device> run <command>   run a command in its shell; the output comes back when the command ends\n  on <device> reset           end its shell and whatever runs in it\n  on <device> restart         restart Photon there (a ferros device restarts itself)\n  on <device> console|facts|screen|sources   what a ferros device says of itself, each a VSF document on standard output\n  on <device> stow <capsule>  hand a ferros device a kist's capsule; done once its stower has stowed it\n  --fresh                     with on: drop the session with that device and open another (a request whose answer never came)\nEverything but status needs remote control on (Photon, Security page); on <device> run and reset also need that device's remote shell on (the same page, there). Attesting and adding a contact are done in Photon's window, never here: no command takes a handle.\n<conversation> is its index in `conversations` (a pair's index is its contact's) or its exact name; <device> is its name, the start of its name, or the start of its key. Every command is answered by the running Photon, with a window or without; devices and on need remote control on at both ends. PHOTON_DATA_DIR selects the Photon."
     );
     std::process::exit(2)
 }
@@ -199,6 +199,7 @@ fn main() {
     }
     // Flags first, wherever they sit; what is left is the command and its words.
     let mut since: Option<i64> = None;
+    let mut file: Option<String> = None;
     let mut words: Vec<&str> = Vec::new();
     let mut it = args.iter().map(String::as_str);
     while let Some(a) = it.next() {
@@ -208,6 +209,15 @@ fn main() {
                 // WHY the limit: the number is typed at a terminal and is multiplied into oscillations; past 2^16 hours (seven years) the product nears what an i64 holds.
                 Some(n) if n <= 1 << 16 => since = Some(vsf::eagle_time_oscillations() - (n * 3600 * vsf::OSCILLATIONS_PER_SECOND) as i64),
                 _ => usage(),
+            },
+            // The path is made whole here: Photon reads the file, and its directory is not this one.
+            "--file" => match it.next().map(std::fs::canonicalize) {
+                Some(Ok(path)) => file = Some(path.to_string_lossy().into_owned()),
+                Some(Err(e)) => {
+                    eprintln!("photon-cli: that file could not be found ({e})");
+                    std::process::exit(1)
+                }
+                None => usage(),
             },
             other => words.push(other),
         }
@@ -228,7 +238,8 @@ fn main() {
             Ok(n) => (build_ask(verb::MESSAGES, Ask { count: Some(n), since, ..Ask::default() }), 5),
             Err(_) => usage(),
         },
-        ["send", to, text @ ..] if !text.is_empty() && since.is_none() => (build_ask(verb::SEND, Ask { text: Some(&text.join(" ")), ..place(to) }), 30),
+        ["send", to, text @ ..] if (!text.is_empty() || file.is_some()) && since.is_none() => (build_ask(verb::SEND, Ask { text: (!text.is_empty()).then(|| text.join(" ")).as_deref(), file: file.as_deref(), ..place(to) }), 30),
+        _ if file.is_some() => usage(),
         _ => usage(),
     };
     let request = request.unwrap_or_else(|e| {

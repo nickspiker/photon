@@ -36,13 +36,14 @@ fn stamp(osc: i64) -> VsfType {
     VsfType::e(vsf::types::EtType::e6(osc))
 }
 
-/// What a request may carry beside its verb. `to` names a conversation by its name and `index` by its place in the list (a number is a typed field, never digits in the name), `text` is the words of a message, `count` bounds a listing, `since` and `until` bound it in Eagle time (oscillations).
+/// What a request may carry beside its verb. `to` names a conversation by its name and `index` by its place in the list (a number is a typed field, never digits in the name), `text` is the words of a message, `file` is the path of a file on this computer to send as it is, `count` bounds a listing, `since` and `until` bound it in Eagle time (oscillations).
 /// No field ever carries a handle.
 #[derive(Default, Clone, Copy)]
 pub struct Ask<'a> {
     pub to: Option<&'a str>,
     pub index: Option<u64>,
     pub text: Option<&'a str>,
+    pub file: Option<&'a str>,
     pub count: Option<u64>,
     pub since: Option<i64>,
     pub until: Option<i64>,
@@ -50,7 +51,7 @@ pub struct Ask<'a> {
 
 /// Build a request document from a verb and what it carries.
 pub fn build_ask(verb: u64, ask: Ask) -> Result<Vec<u8>, String> {
-    let Ask { to, index, text, count, since, until } = ask;
+    let Ask { to, index, text, file, count, since, until } = ask;
     let mut fields = vec![f("verb", uint(verb))];
     if let Some(t) = to {
         fields.push(f("to", VsfType::x(t.to_string())));
@@ -60,6 +61,9 @@ pub fn build_ask(verb: u64, ask: Ask) -> Result<Vec<u8>, String> {
     }
     if let Some(t) = text {
         fields.push(f("text", VsfType::x(t.to_string())));
+    }
+    if let Some(p) = file {
+        fields.push(f("file", VsfType::x(p.to_string())));
     }
     if let Some(c) = count {
         fields.push(f("count", uint(c)));
@@ -139,6 +143,7 @@ struct Request {
     to: Option<String>,
     index: Option<u64>,
     text: Option<String>,
+    file: Option<String>,
     count: Option<u64>,
     since: Option<i64>,
     until: Option<i64>,
@@ -161,7 +166,7 @@ struct Place {
 fn decode_request(request: &[u8]) -> Result<Request, &'static str> {
     let sections = crate::storage::record::verified_sections(request, None).map_err(|_| "request is not a verified VSF document")?;
     let cmd = sections.iter().find(|s| s.name == CMD_SECTION).map(Rec).ok_or("request has no cmd section")?;
-    Ok(Request { verb: cmd.uint("verb"), to: cmd.text("to"), index: cmd.uint("index"), text: cmd.text("text"), count: cmd.uint("count"), since: cmd.osc("since"), until: cmd.osc("until") })
+    Ok(Request { verb: cmd.uint("verb"), to: cmd.text("to"), index: cmd.uint("index"), text: cmd.text("text"), file: cmd.text("file"), count: cmd.uint("count"), since: cmd.osc("since"), until: cmd.osc("until") })
 }
 
 impl PhotonApp {
@@ -206,7 +211,7 @@ impl PhotonApp {
             Some(verb::STATUS) => self.cmd_status(),
             Some(verb::CONTACTS) => self.core.cmd_contacts(),
             Some(verb::MESSAGES) => self.core.cmd_messages(to.as_deref(), req.index, req.count, req.since, req.until),
-            Some(verb::SEND) => self.cmd_send(to.as_deref(), req.index, req.text.as_deref()),
+            Some(verb::SEND) => self.cmd_send(to.as_deref(), req.index, req.text.as_deref(), req.file.as_deref()),
             Some(verb::CONVERSATIONS) => self.core.cmd_conversations(),
             _ => refuse("unknown verb"),
         }
@@ -256,7 +261,7 @@ impl super::app_core::Core {
                     CONTACT_SECTION,
                     vec![
                         f("index", uint(i as u64)),
-                        f("name", VsfType::x(c.display_name())),
+                        f("name", VsfType::x(self.listed_name(c))),
                         f("clutch", uint(clutch)),
                         f("online", uint(c.is_online as u64)),
                         f("sibling", uint(c.is_sibling as u64)),
@@ -268,6 +273,15 @@ impl super::app_core::Core {
         reply_doc(true, "", items)
     }
 
+    /// The name the command line lists a contact by: one of your own devices by its machine name, as the window shows it; a person by the name they published, else their voca pseudonym (never the window's "Pending…", which names nobody).
+    fn listed_name(&self, c: &crate::types::Contact) -> String {
+        if c.is_sibling {
+            super::contact_visible_name(c, self.session.as_ref().map(|se| &se.identity_seed), self.fleet_settings.as_ref())
+        } else {
+            c.display_name()
+        }
+    }
+
     /// Every conversation the list shows, in an order a command can count on: one per contact in contact order (so a pair's index is its contact's), then the groups we stand in, in roster order.
     fn places(&self) -> Vec<Place> {
         let mut out: Vec<Place> = self
@@ -276,7 +290,7 @@ impl super::app_core::Core {
             .enumerate()
             .map(|(ci, c)| {
                 let us = self.our_party_id(c);
-                Place { id: us.map(|us| c.conversation(&us).id()), name: c.display_name(), ci: Some(ci), sibling: c.is_sibling, people: us.map_or(0, |us| c.remote_count(&us)) }
+                Place { id: us.map(|us| c.conversation(&us).id()), name: self.listed_name(c), ci: Some(ci), sibling: c.is_sibling, people: us.map_or(0, |us| c.remote_count(&us)) }
             })
             .collect();
         let us = self.own_party_id();
@@ -427,18 +441,29 @@ impl super::app_core::Core {
 impl PhotonApp {
 
     #[cfg(any(test, all(unix, not(any(target_os = "android", target_os = "ferros")))))]
-    fn cmd_send(&mut self, to: Option<&str>, index: Option<u64>, text: Option<&str>) -> Vec<u8> {
+    fn cmd_send(&mut self, to: Option<&str>, index: Option<u64>, text: Option<&str>, file: Option<&str>) -> Vec<u8> {
         let places = self.core.places();
         let pi = match super::app_core::Core::place_at(&places, index, to) {
             Ok(pi) => pi,
             Err(e) => return refuse(&e),
         };
-        let Some(text) = text.filter(|t| !t.is_empty()) else {
+        let text = text.filter(|t| !t.is_empty());
+        if text.is_none() && file.is_none() {
             return refuse("nothing to send");
-        };
+        }
         if matches!(self.state, AppState::Launch(_)) {
             return refuse("not attested yet");
         }
+        // The file is read before anything is sent, with the drop path's own reader and limit, so a refusal is said here in words and nothing goes half.
+        let attach = match file {
+            None => None,
+            Some(path) => match super::attachments::read_for_send(std::path::Path::new(path), super::attachments::MAX_ATTACH) {
+                Ok(bytes) if bytes.is_empty() => return refuse("that file is empty"),
+                Ok(bytes) => Some((std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".to_string()), bytes)),
+                Err(super::attachments::ReadRefused::Oversize(n)) => return refuse(&format!("that file is {n} bytes, past what one attachment carries")),
+                Err(super::attachments::ReadRefused::Other(e)) => return refuse(&format!("that file could not be read ({e})")),
+            },
+        };
         let name = places[pi].name.clone();
         let mut key_ready = true;
         if let Some(ci) = places[pi].ci {
@@ -451,11 +476,20 @@ impl PhotonApp {
         let Some(id) = places[pi].id else {
             return refuse("not attested yet");
         };
-        if !self.core.send_row(id, text, None, None, Vec::new()) {
-            return refuse("the send was refused");
+        // The file goes first and as it is (the question a Markdown file raises in the window has nobody to answer it here); its row is sent when its previews are made, on the worker the drop path uses.
+        let filed = attach.is_some();
+        if let Some((file_name, bytes)) = attach {
+            crate::logf!("HEADLESS: a file of {} bytes is sent from the command line", bytes.len());
+            self.core.send_attachment_exact(id, file_name, bytes);
+        }
+        if let Some(text) = text {
+            if !self.core.send_row(id, text, None, None, Vec::new()) {
+                return refuse("the send was refused");
+            }
         }
         // The row is kept and goes out when the key exchange completes; say so rather than imply delivery.
-        reply_doc(true, &if key_ready { format!("sent to {name}") } else { format!("queued for {name} — the key exchange is not finished yet") }, Vec::new())
+        let what = if filed { "the file is on its way to" } else { "sent to" };
+        reply_doc(true, &if key_ready { format!("{what} {name}") } else { format!("queued for {name} — the key exchange is not finished yet") }, Vec::new())
     }
 }
 
@@ -505,7 +539,7 @@ mod tests {
     fn absent_fields_stay_absent() {
         let r = decode_request(&build_request(verb::STATUS, None, None, None).unwrap()).unwrap();
         assert_eq!(r.verb, Some(verb::STATUS));
-        assert!(r.to.is_none() && r.index.is_none() && r.text.is_none() && r.count.is_none() && r.since.is_none() && r.until.is_none());
+        assert!(r.to.is_none() && r.index.is_none() && r.text.is_none() && r.file.is_none() && r.count.is_none() && r.since.is_none() && r.until.is_none());
     }
 
     #[test]
