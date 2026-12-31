@@ -47,10 +47,9 @@ build_sign_install() {
     install -m755 "target/$prof_dir/photon-messenger" "$dir/photon-messenger.new"
     mv -f "$dir/photon-messenger.new" "$dir/photon-messenger"
     echo "Installed to $dir/photon-messenger"
-    # photon-cli beside it (owner 2026-12-30, CLI stage 0): the command line a person or their agent drives the running Photon with; it holds no keys and no state. Dev installs only; no release package carries it yet.
-    install -m755 "target/$prof_dir/photon-cli" "$dir/photon-cli.new"
-    mv -f "$dir/photon-cli.new" "$dir/photon-cli"
-    echo "Installed to $dir/photon-cli"
+    # photon-cli beside it (owner 2026-12-30, CLI stage 0): the command line a person or their agent drives the running Photon with; it holds no keys and no state. It is the app's own binary under another name (src/cli.rs dispatch), linked here exactly as the installers link it.
+    ln -sfn photon-messenger "$dir/photon-cli"
+    echo "Linked $dir/photon-cli to the app's binary"
 
     # Resilient-launch layout (docs/resilient-launch.md): a SECOND independent copy under a different XDG root (a different mount on a multi-disk box) + the verify-and-fallback shim, so a nuked or corrupt ~/.local/bin still launches. Both copies are the SAME signed binary (sign_binary ran above). Stage-then-rename each, same running-inode reason as above.
     # ~/.local/lib/photon, NOT ~/.local/share/photon: that is photon_data_dir, whose storage census keeps only the vault and the log and deleted copy B on every launch (Nick 2026-11-01: "your call").

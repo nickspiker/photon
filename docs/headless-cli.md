@@ -3,6 +3,13 @@
 `photon-cli` drives the running Photon from a shell: list conversations, read photons, send one. Any running Photon answers, with a window or without (`photon --lifeline`, see `headless-lifeline.md`); until 2026-12-30 only the lifeline did. The CLI holds no keys and no state; Photon is the only thing that touches the vault.
 The rules every command keeps are fgtw BRIDGE.md section 8.
 
+## Where it lives
+
+The command line is the app's own binary (`src/cli.rs`, `dispatch`, first thing in `main`): started under the name `photon-cli`, or with `cli` as its first word, it asks the running Photon and exits before anything else of Photon's starts.
+So `photon cli status` and `photon-messenger cli status` work on every install, an update to the app is an update to the command line, and there is no second file to sign or keep in step. The unix installers and `scripts/dev.sh` add `photon-cli` as a link beside the binary; an install from before 2026-12-31 that only updated has no link and uses `photon cli`.
+It is off by default on every machine: every command but `status` is refused until device remote control is switched on at that machine's own glass.
+Windows has no command socket, so nothing answers there yet.
+
 ## Transport
 
 Each command is one complete VSF document written to the daemon's control socket (`$XDG_RUNTIME_DIR/photon/…sock`, the same socket `show`/`yield` use). The client half-closes its write side; the daemon answers with one complete VSF document and closes. No text protocol, no framing beyond EOF.
@@ -45,8 +52,8 @@ First section, `reply`:
 Then zero or more item sections:
 
 - `contact` (from `contacts`): `index`, `name`, `clutch` (0 pending, 1 awaiting proof, 2 complete), `online`, `sibling`, `unread`.
-- `conversation` (from `conversations`): `index`, `name`, `group` (1 = a group), `sibling` (1 = one of your own devices), `people` (the others in it), `unread`, `last` (eagle time of its newest photon; absent when it has none).
-- `row` (from `messages`, oldest first): `time` (eagle-time oscillations; the row's identity), `out` (1 = we sent it), `delivered` (1 = acknowledged), `conv` (the conversation's name), `text`, `author` (who wrote an incoming row, by the name this device shows), and for a file row `file` (its name; empty for a picture or a sound) and `size`.
+- `conversation` (from `conversations`): `index`, `name`, `group` (1 = a group), `sibling` (1 = one of your own devices), `people` (the others in it), `device` (`ke`, a sibling's device key), `unread`, `last` (eagle time of its newest photon; absent when it has none).
+- `row` (from `messages`, oldest first): `time` (eagle-time oscillations; the row's identity), `out` (1 = we sent it), `delivered` (1 = acknowledged), `conv` (the conversation's name), `text`, `author` (who wrote an incoming row, by the name this device shows), and for a file row `file` (its name; empty for a picture or a sound), `size`, `role` (1 a file a person sent, 2 a kept wave recording), `kind` (the sniffed kind, types/attach_kind.rs) and `width`, `height` where it has pixels.
 
 The `reply` section of a `status` answer also carries `headless` (1 = the Photon that answered has no window).
 
@@ -61,13 +68,17 @@ Handles never appear in a reply, and contacts cannot be addressed by handle: han
 | `status` | attested?, contact count, what the launch screen is waiting for |
 | `contacts` | `index name clutch online/offline [(your device)] [N unread]`; clutch is `keying`, `keying (proof)` or `keyed` |
 | `conversations` | every conversation of any size: one per contact in contact order (a pair's index is its contact's), then the groups you stand in |
-| `messages <conversation> [n] [--today \| --hours N]` | one conversation's photons, each with its time and who wrote it: the newest 20, or the newest `n`, or every one since the start of today or since N hours ago. `me ✓:` = ours and acknowledged |
-| `photons [n] [--today \| --hours N]` | the same across every conversation, in time order, each line naming its conversation. A conversation whose stored rows are still loading is left out, and the answer says how many were |
+| `messages <conversation> [n] [when]` | one conversation's photons, each with its time and who wrote it: the newest 20, or the newest `n`, or every one in a time range. `me ✓:` = ours and acknowledged |
+| `photons [n] [when]` | the same across every conversation, in time order, each line naming its conversation. A conversation whose stored rows are still loading is left out, and the answer says how many were |
 | `send <conversation> <text…>` | send a photon to a pair or a group. Founds the pair conversation first if there is none (adding a friend creates only the bond; the window founds it on a Message tap). Says so if the key exchange is not finished |
 | `send <conversation> --file <path> [text…]` | send a file as it is (a picture, anything), then the words if there are any. Photon reads the file itself, with the same reader and size limit a dropped file gets; a file it cannot read or that is too large is refused in words and nothing is sent. A Markdown file goes as the file it is, never as a tuhinga |
 | `stop` | stop a Photon that has no window (the lifeline's `yield` handshake). Keeps the attested session; the handle and vault are untouched. Refused when the Photon that answers has a window |
 
-A row that is a wave card or a deleted row is never listed. A file row is listed by its name and size; fetching the file is not built.
+`[when]` is `--today`, `--yesterday`, `--hours N` (the last N hours), `--days N` (from the start of the local day N days back; 0 is today), or `--days N --to-days M` (up to the start of the day M days back). Days are counted, never typed as dates: a date in text is a format this codebase does not read.
+
+Each line starts at the margin with the row's local time and the clock's offset (`2026-12-31 07:52-08:00`). A photon's line breaks are kept and every line after the first is indented, so nothing a contact wrote can pass for a row of its own; every other control character is shown as its escape.
+A row that is a wave card or a deleted row is never listed, nor the parts of a wave the window never shows as rows (its envelope, its kept beam video); a kept wave recording is listed as one. A file row is listed by what it is (picture, sound, document…), its name where it travels with one, its pixels and its size; fetching the file is not built.
+In `conversations` one of your own devices shows the start of its key, which tells two machines of one name apart; a name two conversations share is addressed by index.
 
 ### The switch, and attesting
 
@@ -116,7 +127,6 @@ Two live pairs on the real network (2026-12-06): alice↔bob (existing conversat
 - Separate grants for reading, sending and working devices: one switch, device remote control, covers all three today.
 - Fetching a file someone sent.
 - Reading a row's reactions, edits and replies as such.
-- A release package that installs `photon-cli`; `scripts/dev.sh` installs it beside the app.
 - The window answering has never been run between two people as of this writing (2026-12-30).
 - Joining an existing handle from a new device (the `KnownHandle` launch state).
 - Waiting/notification for incoming messages (poll `contacts` for the unread count).

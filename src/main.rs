@@ -8,6 +8,9 @@ fn main() {
     // The copy root owns (root for remote commands) and its install verb are never Photon: they answer and exit before anything of Photon's starts.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     photon_messenger::platform::root::dispatch();
+    // The command line (docs/headless-cli.md) is this binary under another name or behind one word: it asks the running Photon and exits before anything of Photon's starts.
+    #[cfg(not(any(target_os = "android", target_os = "ferros")))]
+    photon_messenger::cli::dispatch();
     // A development stand-in device keeps a session of its own, named before anything reads one.
     photon_messenger::storage::standin_setup();
     // Initialize logging (redirects stdout/stderr to file on Windows GUI apps)

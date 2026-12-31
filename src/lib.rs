@@ -2107,6 +2107,9 @@ pub fn install_log_bridge() {}
 pub mod wave;
 pub mod crypto;
 pub mod linear_map;
+/// The command line, as the app's own binary answers it (docs/headless-cli.md).
+#[cfg(not(any(target_os = "android", target_os = "ferros")))]
+pub mod cli;
 pub mod network;
 pub mod platform;
 pub mod storage;

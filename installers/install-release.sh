@@ -126,6 +126,8 @@ echo ""
 echo "Installing to $INSTALL_DIR..."
 mkdir -p "$INSTALL_DIR"
 mv "$TMP_BINARY" "$INSTALL_DIR/$BINARY_NAME"
+# photon-cli is the same binary under another name (docs/headless-cli.md): a link, so an update to the app is an update to it. It answers nothing but status until device remote control is switched on in Photon.
+ln -sfn "$BINARY_NAME" "$INSTALL_DIR/photon-cli" 2>/dev/null || true
 
 # Clear all extended attributes from installed binary (macOS)
 if [ "$OS" = "Darwin" ]; then

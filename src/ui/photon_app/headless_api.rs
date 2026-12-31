@@ -159,6 +159,8 @@ struct Place {
     ci: Option<usize>,
     sibling: bool,
     people: usize,
+    /// The device a sibling's conversation is with: what tells two machines of one name apart.
+    device: Option<[u8; 32]>,
 }
 
 /// Verify and read a request. The refusal is the words the client is shown.
@@ -210,7 +212,16 @@ impl PhotonApp {
         match req.verb {
             Some(verb::STATUS) => self.cmd_status(),
             Some(verb::CONTACTS) => self.core.cmd_contacts(),
-            Some(verb::MESSAGES) => self.core.cmd_messages(to.as_deref(), req.index, req.count, req.since, req.until),
+            Some(verb::MESSAGES) => {
+                let (answer, heads) = self.core.cmd_messages(to.as_deref(), req.index, req.count, req.since, req.until);
+                // A file's name, kind and pixels live in its head, read when its row is first shown; a row the window never showed is asked for here, exactly as the render asks (`drain_head_wants` dedupes and reads off-thread), so the next answer carries them.
+                for (peer, head) in heads {
+                    if !self.head_pending.contains(&head) && !self.head_failed.contains(&head) && !self.head_wants.iter().any(|(_, h)| *h == head) {
+                        self.head_wants.push((peer, head));
+                    }
+                }
+                answer
+            }
             Some(verb::SEND) => self.cmd_send(to.as_deref(), req.index, req.text.as_deref(), req.file.as_deref()),
             Some(verb::CONVERSATIONS) => self.core.cmd_conversations(),
             _ => refuse("unknown verb"),
@@ -290,7 +301,7 @@ impl super::app_core::Core {
             .enumerate()
             .map(|(ci, c)| {
                 let us = self.our_party_id(c);
-                Place { id: us.map(|us| c.conversation(&us).id()), name: self.listed_name(c), ci: Some(ci), sibling: c.is_sibling, people: us.map_or(0, |us| c.remote_count(&us)) }
+                Place { id: us.map(|us| c.conversation(&us).id()), name: self.listed_name(c), ci: Some(ci), sibling: c.is_sibling, people: us.map_or(0, |us| c.remote_count(&us)), device: if c.is_sibling { c.device_key() } else { None } }
             })
             .collect();
         let us = self.own_party_id();
@@ -302,20 +313,21 @@ impl super::app_core::Core {
             }
             let title = roster.display_title();
             let people = roster.standing().into_iter().filter(|p| Some(*p) != us).count();
-            out.push(Place { id: Some(id), name: if title.is_empty() { "unnamed group".to_string() } else { title }, ci: None, sibling: false, people });
+            out.push(Place { id: Some(id), name: if title.is_empty() { "unnamed group".to_string() } else { title }, ci: None, sibling: false, people, device: None });
         }
         out
     }
 
-    /// The one conversation a request names: by its typed list index, else by exact (case-blind) name; a name two conversations share is refused rather than guessed.
+    /// The one conversation a request names: by its typed list index, else by exact name (case and the space around it ignored); a name two conversations share is refused rather than guessed.
     fn place_at(places: &[Place], index: Option<u64>, to: Option<&str>) -> Result<usize, String> {
         if let Some(i) = index {
             // WHY the check: the index is a number a program typed, and the list it counts into is this device's own.
             return if (i as usize) < places.len() { Ok(i as usize) } else { Err(format!("no conversation at index {i}")) };
         }
         let to = to.ok_or("no conversation named")?;
-        let want = to.to_lowercase();
-        let hits: Vec<usize> = (0..places.len()).filter(|&i| places[i].name.to_lowercase() == want).collect();
+        // The space around a name is not part of what a person types: a published name that ends in a line break is found by its words (field 2026-12-31).
+        let want = to.trim().to_lowercase();
+        let hits: Vec<usize> = (0..places.len()).filter(|&i| places[i].name.trim().to_lowercase() == want).collect();
         match hits.as_slice() {
             [one] => Ok(*one),
             [] => Err(format!("no conversation named '{to}'")),
@@ -323,9 +335,10 @@ impl super::app_core::Core {
         }
     }
 
-    /// A row that is words or a file: never a deleted row, a control row or a wave card.
+    /// A row that is words, a file a person sent, or a kept wave recording: never a deleted row, a control row, a wave card, or the parts of a wave the window never shows as rows of their own (its envelope, its kept beam video).
     fn listed(m: &crate::types::ChatMessage) -> bool {
-        !m.deleted && m.control.is_none() && (!m.content.is_empty() || m.file.is_some())
+        use crate::types::AttachRole;
+        !m.deleted && m.control.is_none() && (!m.content.is_empty() || m.file.as_ref().is_some_and(|f| matches!(f.role, AttachRole::File | AttachRole::WaveAudio)))
     }
 
     /// Who wrote an incoming row, by the name this device shows for them: the contact in a pair; in a group the contact if they are one, else the name they granted the group, else the pseudonym of their key.
@@ -362,6 +375,9 @@ impl super::app_core::Core {
                     f("people", uint(p.people as u64)),
                     f("unread", uint(conv.map_or(0, |v| v.unread_count) as u64)),
                 ];
+                if let Some(device) = p.device {
+                    fields.push(f("device", VsfType::ke(device.to_vec())));
+                }
                 // The newest row a person would read; absent for a conversation with none loaded.
                 if let Some(m) = conv.and_then(|v| v.messages.iter().rev().find(|m| Self::listed(m))) {
                     fields.push(f("last", stamp(m.timestamp)));
@@ -374,14 +390,15 @@ impl super::app_core::Core {
 
     /// The rows of one conversation, or of every conversation when none is named, oldest first.
     /// With no time bound the newest 20 answer unless `count` says otherwise; with a bound every row inside it answers unless `count` says otherwise.
-    fn cmd_messages(&self, to: Option<&str>, index: Option<u64>, count: Option<u64>, since: Option<i64>, until: Option<i64>) -> Vec<u8> {
+    /// Beside the answer: the head of every answered file row whose head has not been read, with the contact to fetch it from where the conversation is a pair.
+    fn cmd_messages(&self, to: Option<&str>, index: Option<u64>, count: Option<u64>, since: Option<i64>, until: Option<i64>) -> (Vec<u8>, Vec<([u8; 32], [u8; 32])>) {
         let places = self.places();
         let one = if to.is_none() && index.is_none() {
             None
         } else {
             match Self::place_at(&places, index, to) {
                 Ok(i) => Some(i),
-                Err(e) => return refuse(&e),
+                Err(e) => return (refuse(&e), Vec::new()),
             }
         };
         let mut loading = 0u64;
@@ -392,7 +409,7 @@ impl super::app_core::Core {
             }
             let Some(id) = place.id else {
                 if one.is_some() {
-                    return refuse("not attested yet");
+                    return (refuse("not attested yet"), Vec::new());
                 }
                 continue;
             };
@@ -401,7 +418,7 @@ impl super::app_core::Core {
             };
             if conv.rows_pending {
                 if one.is_some() {
-                    return refuse("this conversation's stored rows are still loading — try again in a moment");
+                    return (refuse("this conversation's stored rows are still loading — try again in a moment"), Vec::new());
                 }
                 loading += 1;
                 continue;
@@ -419,6 +436,7 @@ impl super::app_core::Core {
                 rows.drain(..rows.len() - most as usize);
             }
         }
+        let heads: Vec<([u8; 32], [u8; 32])> = rows.iter().filter_map(|(pi, m)| m.head_pending().map(|head| (places[*pi].ci.map_or([0u8; 32], |ci| self.contacts[ci].handle_hash), head))).collect();
         let items = rows
             .into_iter()
             .map(|(pi, m)| {
@@ -427,14 +445,30 @@ impl super::app_core::Core {
                     fields.push(f("author", VsfType::x(self.author_name(&places[pi], m))));
                 }
                 if let Some(file) = &m.file {
-                    fields.push(f("file", VsfType::x(file.name.clone())));
+                    // The name the row carries, else the one its head carried once read.
+                    fields.push(f("file", VsfType::x(if file.name.is_empty() { m.head_name.clone() } else { file.name.clone() })));
                     fields.push(f("size", uint(file.size)));
+                    fields.push(f("role", uint(file.role.code() as u64)));
+                    // What the bytes are, as sniffed when the row was made: a picture travels with no name, so its kind and size are all a reader has.
+                    if let Some(meta) = &m.attach {
+                        fields.push(f("kind", uint(meta.kind as u64)));
+                        if let Some((w, h)) = meta.dims {
+                            fields.push(f("width", uint(w as u64)));
+                            fields.push(f("height", uint(h as u64)));
+                        }
+                    }
                 }
                 (ROW_SECTION, fields)
             })
             .collect();
-        let msg = if loading > 0 { format!("{loading} conversation(s) are still loading their stored rows and are left out") } else { String::new() };
-        reply_doc(true, &msg, items)
+        let mut msg = if loading > 0 { format!("{loading} conversation(s) are still loading their stored rows and are left out") } else { String::new() };
+        if !heads.is_empty() {
+            if !msg.is_empty() {
+                msg.push_str("; ");
+            }
+            msg.push_str(&format!("{} file(s) are listed by size alone: their name and kind are being read now, ask again", heads.len()));
+        }
+        (reply_doc(true, &msg, items), heads)
     }
 }
 
@@ -518,10 +552,11 @@ mod tests {
     #[test]
     fn a_conversation_is_found_by_index_or_by_one_exact_name() {
         use crate::ui::photon_app::app_core::Core;
-        let place = |name: &str| Place { id: None, name: name.to_string(), ci: None, sibling: false, people: 0 };
-        let places = [place("Bob"), place("climbing"), place("bob")];
+        let place = |name: &str| Place { id: None, name: name.to_string(), ci: None, sibling: false, people: 0, device: None };
+        let places = [place("Bob"), place("climbing"), place("bob"), place("alias\n")];
+        assert_eq!(Core::place_at(&places, None, Some("alias")), Ok(3), "the space around a name is not typed");
         assert_eq!(Core::place_at(&places, Some(1), None), Ok(1));
-        assert!(Core::place_at(&places, Some(3), None).is_err());
+        assert!(Core::place_at(&places, Some(4), None).is_err());
         assert_eq!(Core::place_at(&places, None, Some("Climbing")), Ok(1));
         assert!(Core::place_at(&places, None, Some("bob")).is_err(), "two share the name");
         assert!(Core::place_at(&places, None, Some("1")).is_err(), "digits in a name are a name");
