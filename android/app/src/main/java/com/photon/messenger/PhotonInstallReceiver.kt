@@ -15,11 +15,18 @@ class PhotonInstallReceiver : BroadcastReceiver() {
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                 if (confirm != null) {
                     confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(confirm)
+                    // Android does not let an app with no screen showing open one, and says nothing when it refuses: the confirm is also left as a notification the person can tap.
+                    PhotonSelfUpdate.notifyConfirm(context, confirm)
+                    try {
+                        context.startActivity(confirm)
+                    } catch (e: Exception) {
+                        PhotonLog.e("Update", "the confirm could not be opened from here (${e.message}); the notification carries it")
+                    }
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 PhotonLog.i("Update", "self-update installed")
+                PhotonSelfUpdate.clearConfirm(context)
                 PhotonUpdateReceiver.bringBack(context)
             }
             else -> {

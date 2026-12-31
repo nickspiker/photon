@@ -53,6 +53,39 @@ object PhotonSelfUpdate {
         }
     }
 
+    /** THE CONFIRM NOBODY SAW (field 2026-12-31: a phone sat on v158 for weeks; every background install ended at "needs the one-time user confirm", and Android will not open that dialog for an app with no screen showing).
+     *  A notification that carries Android's own confirm dialog: tapping it opens the dialog, which a person's tap may always do. Replaced by each later attempt, so it always opens the newest session's confirm. */
+    private const val CONFIRM_ID = 7003
+
+    fun notifyConfirm(context: Context, confirm: android.content.Intent) {
+        try {
+            val nm = context.getSystemService(android.app.NotificationManager::class.java)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && nm.getNotificationChannel(PhotonActivity.CHANNEL_ID) == null) {
+                nm.createNotificationChannel(android.app.NotificationChannel(PhotonActivity.CHANNEL_ID, PhotonActivity.CHANNEL_NAME, android.app.NotificationManager.IMPORTANCE_HIGH))
+            }
+            val flags = if (android.os.Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE else android.app.PendingIntent.FLAG_UPDATE_CURRENT
+            val pi = android.app.PendingIntent.getActivity(context, 9, confirm, flags)
+            val n = androidx.core.app.NotificationCompat.Builder(context, PhotonActivity.CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("Photon has an update waiting")
+                .setContentText("Tap to install it.")
+                .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(
+                    "Your phone wants your OK before Photon updates itself. Until then you are on an older version that may not reach your friends or your other devices. Tap here, then choose Update."))
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                .build()
+            nm.notify(CONFIRM_ID, n)
+            PhotonLog.i("Update", "the install confirm is left as a notification, in case no screen is showing to carry it")
+        } catch (e: Exception) {
+            PhotonLog.e("Update", "confirm notification failed: ${e.message}")
+        }
+    }
+
+    fun clearConfirm(context: Context) {
+        context.getSystemService(android.app.NotificationManager::class.java).cancel(CONFIRM_ID)
+    }
+
     fun installSession(context: Context, path: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_STAGED, path).apply()
         val installer = context.packageManager.packageInstaller
