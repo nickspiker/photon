@@ -71,7 +71,10 @@ build_sign_install() {
     [ "$(uname -s)" = "Darwin" ] && [ -d "$HOME/Applications/Photon Messenger.app/Contents/MacOS" ] && cham_dirs+=("$HOME/Applications/Photon Messenger.app/Contents/MacOS")
     if [ -f "../chameleon/Cargo.toml" ]; then
         echo "Building chameleon (the Calibrate plugin)..."
-        (cd ../chameleon && cargo build --release --lib) || { echo "ERROR: chameleon build failed"; return 1; }
+        # On a Mac the linker is the system clang: chameleon's own cargo config names the osxcross wrapper for the Linux cross build, a path no Mac has (field 2027-01-01, the owner's MacBook: "linker ... aarch64-apple-darwin-clang-wrapper not found" and the dev install stopped here).
+        local cham_env=()
+        [ "$(uname -s)" = "Darwin" ] && cham_env=(CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=clang CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=clang)
+        (cd ../chameleon && env "${cham_env[@]}" cargo build --release --lib) || { echo "ERROR: chameleon build failed"; return 1; }
         local cham_built="${CARGO_TARGET_DIR:-../chameleon/target}/release/$cham_so"
         for d in "${cham_dirs[@]}"; do
             install -m644 "$cham_built" "$d/$cham_so.new"
