@@ -6,6 +6,8 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+
+## v167
 - **The window can be driven from the command line.** `photon-cli view` says what the window shows, `show` opens the list, a conversation or a settings page, `scale`, `window` and `scroll` set the zoom, the window's size and place, and the open pane's position, and `frame` writes the window as drawn to a VSF image. All of it sits behind the same remote control switch.
 - A beam that is turned off leaves the other screen: its last picture used to stay there for the rest of the wave. Both ends need this version.
 - Adding a device says why nothing happens. A new device that hears one of yours still on a Photon from before v164 tells you to update that one first, and a tap that finds no request says so. Both used to stay silent.
@@ -15,6 +17,8 @@ One sentence per line, however long; plain language for the person who installs 
 - The remote shell switch works: a press on it was taken as a press on Lock, so it locked the device and never turned the shell on.
 - **Save a file or a wave from the command line.** `photon-cli files <conversation>` lists a conversation's files, and `photon-cli save <conversation> [n]` saves one to Downloads; a wave recording is exported as WAV, or as VSF with `--as vsf`. `photon-cli read <conversation>` marks one read, and a wave now shows in the listings with how long it ran.
 - **A wave export that cannot finish says so.** Exporting a wave could end with no file and no word. Every way it can stop now shows that the save failed and writes the reason to the log.
+
+Built from photon 01ab955d · chameleon 54c7ce58 · chirp fdc25a82 · fgtw 256b4d5c · fluor ce90a894 · fn-dsa-spirix f335c09d · ihi 7c5e5dba · kete 496d2e08 · limbus e6af94d9 · manifestus d782c78c · nunc 15936740 · opsin 7e7f6171 · pt 355c1f45 · rarangi d0399637 · spirix 8728742d · tapuwae b5dd9996 · tohu 99463900 · voca 00b134a5 · vsf 8e653f3f
 
 ## v166
 - **A tuhinga you send can be opened.** A Markdown file sent as a tuhinga arrived as a row with no preview and nothing to tap. It is now a tile showing its first words, and a tap opens it in the reader.
