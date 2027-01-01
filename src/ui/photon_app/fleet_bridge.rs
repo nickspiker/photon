@@ -251,14 +251,20 @@ impl super::app_core::Core {
         if !self.bridge_shell {
             return self.fb_refuse(from, Why::RemoteOff);
         }
-        let (Some(chain), Some((_, fanout))) = (fleet::held_chain(&hp), fleet::held_fanout(&hp)) else {
+        // The epoch bundle comes from the fleet key this device holds itself: a host that holds the key needs nobody's document to know which bundle only a holder signs under.
+        // Until 2027-01-01 this read the held fan-out thru `verified_fanout`, which takes the document its rotator signed; what a Photon holds is the bare blob, so the check failed on "Invalid VSF magic" and every hello between two Photons was refused as a bad signature (the first run between two devices, the owner's MacBook).
+        let (Some(chain), Some(fleet_key)) = (fleet::held_chain(&hp), self.fleet_key_ram.lock().ok().and_then(|g| *g)) else {
+            crate::logf!("FLEET BRIDGE: a hello from {} cannot be checked: this device holds no chain or no fleet key in memory", crate::fp(&from));
             return self.fb_refuse(from, Why::Chain);
         };
-        let epoch = match bridge::verified_fanout(&chain, &fanout) {
-            Ok(f) => f.epoch_pub,
-            Err(r) => return self.fb_refuse(from, Why::of(r)),
+        // An operator signs under the bundle a new header names, or under the Falcon one when it read a header from before the lattice move: the key derives both, and a holder of the key is what either proves.
+        let signer = fleet::signer_for(&kp);
+        let moved = fgtw::pq::epoch_bundle(&fleet_key).public();
+        let welcomed = match bridge::welcome(&signer, &chain, &moved, hello) {
+            Err(bridge::Refusal::LockedOut) => bridge::welcome(&signer, &chain, &fgtw::pq::epoch_bundle_on(&fleet_key, !fgtw::pq::LATTICE_MOVE).public(), hello),
+            other => other,
         };
-        match bridge::welcome(&fleet::signer_for(&kp), &chain, &epoch, hello) {
+        match welcomed {
             // The hello proved a device; the envelope named one. They are the same device or the frame was not this operator's to send.
             Ok((host, operator, welcome)) if operator == from => {
                 // A new hello replaces the session this sibling had, and ends what that one was running.
@@ -277,8 +283,15 @@ impl super::app_core::Core {
                 crate::logf!("FLEET BRIDGE: session open, {} works this device", crate::fp(&from));
                 self.fb_send(from, vec![welcome]);
             }
-            Ok(_) => self.fb_refuse(from, Why::BadSignature),
-            Err(r) => self.fb_refuse(from, Why::of(r)),
+            Ok((_, operator, _)) => {
+                crate::logf!("FLEET BRIDGE: the hello proves device {} and came from {}: not the same device", crate::fp(&operator), crate::fp(&from));
+                self.fb_refuse(from, Why::BadSignature)
+            }
+            Err(r) => {
+                // Which check refused, in the log: the word sent back does not say.
+                crate::logf!("FLEET BRIDGE: the hello from {} did not check ({}); the chain held here names that device with scheme mask {}", crate::fp(&from), Why::of(r).words(), chain.declared_mask(&from));
+                self.fb_refuse(from, Why::of(r))
+            }
         }
     }
 
