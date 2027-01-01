@@ -41,6 +41,9 @@ struct Hosted {
     /// Which session this is, so a worker's answer for a session since replaced goes nowhere.
     serial: u64,
     host: bridge::Host,
+    /// The hash of the hello that opened this session and the welcome that answered it: the carrier sends one frame down two paths, so the same hello arrives twice.
+    hello: [u8; 32],
+    welcome: Vec<u8>,
     /// A request taken whose argument is not whole yet.
     waiting: Option<bridge::Hit>,
     /// The argument being put back together, by its request's count.
@@ -251,6 +254,13 @@ impl super::app_core::Core {
         if !self.bridge_shell {
             return self.fb_refuse(from, Why::RemoteOff);
         }
+        // THE SAME HELLO AGAIN is answered with the same welcome and opens nothing new.
+        // Field 2027-01-01, Leviathan to the owner's MacBook: the hello went by the relay and by the direct path, the second copy replaced the session the first had opened, the operator took the first welcome, and every request was then asked under keys the host no longer held, so no answer ever came.
+        let hello_hash = *blake3::hash(hello).as_bytes();
+        if let Some(h) = self.fleet_bridge.hosting.iter().find(|h| h.operator == from && h.hello == hello_hash) {
+            crate::logf!("FLEET BRIDGE: the same hello from {} again (a second path): the welcome is sent again, the session stands", crate::fp(&from));
+            return self.fb_send(from, vec![h.welcome.clone()]);
+        }
         // The epoch bundle comes from the fleet key this device holds itself: a host that holds the key needs nobody's document to know which bundle only a holder signs under.
         // Until 2027-01-01 this read the held fan-out thru `verified_fanout`, which takes the document its rotator signed; what a Photon holds is the bare blob, so the check failed on "Invalid VSF magic" and every hello between two Photons was refused as a bad signature (the first run between two devices, the owner's MacBook).
         let (Some(chain), Some(fleet_key)) = (fleet::held_chain(&hp), self.fleet_key_ram.lock().ok().and_then(|g| *g)) else {
@@ -275,6 +285,8 @@ impl super::app_core::Core {
                     operator,
                     serial,
                     host,
+                    hello: hello_hash,
+                    welcome: welcome.clone(),
                     waiting: None,
                     argument: None,
                     #[cfg(all(unix, not(target_os = "android")))]
@@ -306,7 +318,10 @@ impl super::app_core::Core {
             return self.fb_refuse(from, if self.bridge_shell { Why::NobodyHere } else { Why::RemoteOff });
         }
         match self.fleet_bridge.hosting[i].host.take(&table(self.remote_shell), ask) {
-            Err(miss) => self.fb_send(from, vec![miss]),
+            Err(miss) => {
+                crate::logf!("FLEET BRIDGE: a request from {} names nothing in this session at its count: answered as nothing", crate::fp(&from));
+                self.fb_send(from, vec![miss])
+            }
             Ok(hit) if hit.argument.is_some() => {
                 self.fleet_bridge.hosting[i].waiting = Some(hit);
                 self.fb_try_argument(from);
@@ -754,6 +769,7 @@ impl super::app_core::Core {
         };
         // Noise (another session's answer, a wrong count) changes nothing.
         let Some((verdict, value)) = operator.answered(answer) else {
+            crate::logf!("FLEET BRIDGE: an answer from {} is not this session's at this count: dropped, the request still waits", crate::fp(&from));
             return;
         };
         if verdict == bridge::Verdict::Done && job.verb.answers == bridge::Answers::Blob {

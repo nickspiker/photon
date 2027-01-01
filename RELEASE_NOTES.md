@@ -6,7 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
-- **`photon-cli on <device>` works between two Photons.** Every command sent to another of your computers was refused with "that device did not accept this one's signature". The receiving Photon checked the sender against the wrong form of a record it holds, so the check could never pass. The device being reached needs this version.
+- **`photon-cli on <device>` works between two Photons.** Every command sent to another of your computers was refused with "that device did not accept this one's signature". The receiving Photon checked the sender against the wrong form of a record it holds, so the check could never pass. Once past that, a request got no answer at all: the opening message reaches the other device by two paths, and the second copy threw away the session the first had opened. The device being reached needs this version.
 
 ## v167
 - **The window can be driven from the command line.** `photon-cli view` says what the window shows, `show` opens the list, a conversation or a settings page, `scale`, `window` and `scroll` set the zoom, the window's size and place, and the open pane's position, and `frame` writes the window as drawn to a VSF image. All of it sits behind the same remote control switch.
