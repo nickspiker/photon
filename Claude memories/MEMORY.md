@@ -84,6 +84,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [First-run steps](project_first_run_steps.md) — IDEA; permissions ask at use; nothing built
 - ferros: [phones](project_8a_identity.md) — 8a = Brittany's identity, Pro = Nick's · [UI round the circle](project_ferros_ui_circle.md) — glass look pending
 - ferros: [media latency](project_ferros_media_latency.md) — near-zero latency, no fallbacks · [kist warrant](project_ferros_kist_warrant.md) — each capsule needs one
+- ferros: [rights asking](project_ferros_rights_asking.md) — marks for udp + be_you in forge c81fdf74; next capsule carries them; bell later
 - ferros: [capsule deploy HOLD](project_ferros_capsule_deploy_hold.md) — delete once the 8a is reflashed · [deploy FERROS_DIR](project_deploy_ferros_dir_stale.md) — check ../ferros = forge
 - [Add device over LAN](project_add_device_lan_path.md) — WORKED 2026-11-22; the four faults
 - [desktop papers vault lost](project_desktop_papers_vault_lost.md) — original deletion NOT convicted
