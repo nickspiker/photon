@@ -317,6 +317,12 @@ impl super::app_core::Core {
             self.fleet_bridge.hosting.remove(i);
             return self.fb_refuse(from, if self.bridge_shell { Why::NobodyHere } else { Why::RemoteOff });
         }
+        // The request just taken, arriving again by the carrier's second path, is answered with nothing at all: its answer is already on its way.
+        // Field 2027-01-01, Leviathan to the owner's MacBook: the second copy was answered as a miss, the miss reached the operator before the real answer, the program was told "no such verb", and the session then asked every request one count behind.
+        if self.fleet_bridge.hosting[i].host.repeated(ask) {
+            crate::logf!("FLEET BRIDGE: the request just taken from {} again (a second path): nothing answered twice", crate::fp(&from));
+            return;
+        }
         match self.fleet_bridge.hosting[i].host.take(&table(self.remote_shell), ask) {
             Err(miss) => {
                 crate::logf!("FLEET BRIDGE: a request from {} names nothing in this session at its count: answered as nothing", crate::fp(&from));
