@@ -10,6 +10,7 @@ One sentence per line, however long; plain language for the person who installs 
 - A beam that is turned off leaves the other screen: its last picture used to stay there for the rest of the wave. Both ends need this version.
 - Adding a device says why nothing happens. A new device that hears one of yours still on a Photon from before v164 tells you to update that one first, and a tap that finds no request says so. Both used to stay silent.
 - On Android an update that needs your OK asks for it in a notification. With Photon closed the phone never showed its confirm, so the update waited unseen and the phone stayed on an old version.
+- On ferros, opening Photon asks for the network and for your identity. It used to ask for neither and wait on "waiting for your identity" with no way forward but its card.
 - On Android one press on Attest attests. The first press used to only close the keyboard.
 - The remote shell switch works: a press on it was taken as a press on Lock, so it locked the device and never turned the shell on.
 - **Save a file or a wave from the command line.** `photon-cli files <conversation>` lists a conversation's files, and `photon-cli save <conversation> [n]` saves one to Downloads; a wave recording is exported as WAV, or as VSF with `--as vsf`. `photon-cli read <conversation>` marks one read, and a wave now shows in the listings with how long it ran.
