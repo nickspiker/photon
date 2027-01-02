@@ -69,7 +69,7 @@ Hooks are reminders; read the topic file before acting on one.
 - [vault domain separation](project_vault_domain_separation.md) — STAGE 1 BUILT; grants, ferros minting OPEN
 - [vault salt](project_vault_salt.md) — BUILT on all four platforms; field tests pending · [vault seed stretch](project_vault_seed_stretch.md) — BUILT 2026-12-01
 - [Photon CLI](project_photon_cli.md) — owner: everything the window does except device bind/unbind; shipped v166, gaps listed
-- [FGTW bridge](project_fgtw_bridge.md) — CLI BUILT 2026-12-27, never run between two devices · [Photon's bridge](project_bridge.md) — invariants
+- [FGTW bridge](project_fgtw_bridge.md) — CLI WORKED between two Photons 2027-01-02; to a ferros device never run · [Photon's bridge](project_bridge.md) — invariants
 - [Carried small blob](project_carried_small_blob.md) — BUILT; never run between two devices
 - [Profile Pending](project_profile_pending.md) — P1 LANDED 9d7916f6; P2 open · [Attest→contacts 18 s](project_attest_to_contacts_latency.md) — SHELVED, MUST fix
 - [Fleet vault service](project_fleet_vault_service.md) — PINNED for after the flag day · [Fleet where verb](project_fleet_where_verb.md) — not built
