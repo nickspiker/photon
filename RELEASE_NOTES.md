@@ -6,6 +6,7 @@ The app shows the section for the version it runs, and the photon page on holdmy
 One sentence per line, however long; plain language for the person who installs it, not for the person who built it.
 
 ## Upcoming
+- On a phone the Attest button sits clear of the keyboard; it used to touch the top row of keys.
 
 ## v168
 - **`photon-cli on <device>` works between two Photons.** Every command sent to another of your computers was refused with "that device did not accept this one's signature". The receiving Photon checked the sender against the wrong form of a record it holds, so the check could never pass. Once past that, a request got no answer at all: the opening message reaches the other device by two paths, and the second copy threw away the session the first had opened. A request arriving twice the same way was answered "no such verb". The device being reached needs this version.

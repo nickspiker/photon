@@ -75,7 +75,9 @@ impl LaunchLayout {
         if keyboard_px <= 0.0 {
             return self;
         }
-        let bottom_limit = buf_h as f32 - keyboard_px;
+        // Air between the form and the keys: a quarter of the block's own height, so it scales with the form (owner 2027-01-02, Android: the Attest button touched the keyboard).
+        let air = ((self.attest_block.y1 - self.attest_block.y0) >> 2) as f32;
+        let bottom_limit = buf_h as f32 - keyboard_px - air;
         let overlap = self.attest_block.y1 as f32 - bottom_limit;
         if overlap > 0.0 {
             let lift = (overlap as usize).min(self.attest_block.y0);
